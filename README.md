@@ -198,8 +198,8 @@ make flash PORT=/dev/ttyUSB0    # прошить
 заливка optiboot и разбор ошибок — [docs/BUILD.md](docs/BUILD.md).
 
 Arduino IDE тоже работает: открыть `firmware/EV_Controller.ino`, плата Arduino
-Nano, процессор ATmega328P. Но ядро в ней линкуется мёртвым грузом, и цифры
-расхода памяти получаются не про эту прошивку.
+Nano, процессор ATmega328P. Бинарник получается тот же, что у Makefile: из ядра
+ничего не берётся, потому что у прошивки свой `main()`.
 
 > **Перед первым включением с моторами** прочитать
 > [docs/HARDWARE_BRINGUP.md](docs/HARDWARE_BRINGUP.md) — раздел A-4.
