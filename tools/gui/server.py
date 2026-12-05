@@ -175,11 +175,17 @@ def cobs_decode(data: bytes) -> Optional[bytes]:
 # ============================================================================
 
 def build_packet(cmd: int, payload: bytes = b"") -> bytes:
-    """Построить кадр v3: COBS(CMD | PAYLOAD | CRC16) + разделитель."""
+    """Собрать кадр: 0x00 + COBS(CMD | PAYLOAD | CRC16) + 0x00.
+
+    Ведущий разделитель закрывает обрывок, оставшийся в разборщике
+    контроллера от потерянных байт. Без него обрывок склеился бы
+    со следующим кадром и тот пропал бы, когда бы ни пришёл, даже
+    E-STOP через минуту (AUDIT S-14, ADR-0032).
+    """
     packet = bytes([cmd]) + payload
     crc = crc16_ccitt(packet)
     packet += struct.pack("<H", crc)
-    return cobs_encode(packet) + bytes([PROTO_DELIMITER])
+    return bytes([PROTO_DELIMITER]) + cobs_encode(packet) + bytes([PROTO_DELIMITER])
 
 
 def parse_telemetry(payload: bytes) -> Optional[dict]:

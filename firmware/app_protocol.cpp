@@ -74,19 +74,23 @@ static void send_packet(uint8_t cmd, const uint8_t *payload, uint8_t payload_len
     packet[n++] = (uint8_t)(crc & 0xFF);
     packet[n++] = (uint8_t)(crc >> 8);
 
-    int16_t enc = util_cobs_encode(packet, n, frame, PROTO_MAX_ENCODED);
+    /* Ведущий разделитель закрывает обрывок, который мог остаться
+       у приёмника от потерянных байт: без него обрывок съел бы этот кадр
+       (ADR-0032). Пустая единица между двумя 0x00 приёмнику безвредна. */
+    frame[0] = PROTO_DELIMITER;
+    int16_t enc = util_cobs_encode(packet, n, &frame[1], PROTO_MAX_ENCODED);
     if (enc < 0) {
         /* Недостижимо: PROTO_MAX_ENCODED посчитан из PROTO_MAX_PACKET с
            учётом прибавки COBS. Молчать всё равно нельзя. */
         rx_bad_frames++;
         return;
     }
-    frame[enc] = PROTO_DELIMITER;
+    frame[enc + 1] = PROTO_DELIMITER;
 
     /* Кадр уходит одним блоком: решение об отбрасывании принимается там,
        где известна его длина (ADR-0016). Побайтовая отправка при нехватке
        места оставила бы в линии обрывок. */
-    (void)hal_uart_write_buf(frame, (uint8_t)(enc + 1));
+    (void)hal_uart_write_buf(frame, (uint8_t)(enc + 2));
 }
 
 static void send_ack(uint8_t original_cmd)

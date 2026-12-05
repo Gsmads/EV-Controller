@@ -426,8 +426,11 @@ void test_zero_bytes_everywhere_in_a_long_payload(void) {
     uint8_t f[PROTO_MAX_FRAME];
     uint16_t n = build(f, CMD_SET_PARAM, payload, PROTO_MAX_PAYLOAD);
 
-    ASSERT_EQ(PROTO_MAX_FRAME, n,
-              "максимальный кадр занимает ровно PROTO_MAX_FRAME байт");
+    /* build() собирает кадр без ведущего разделителя — так шлёт старый
+       мост, и прошивка обязана такой кадр принимать. С ведущим 0x00
+       (ADR-0032) в линии ровно PROTO_MAX_FRAME байт. */
+    ASSERT_EQ(PROTO_MAX_FRAME - 1, n,
+              "максимальный кадр без ведущего разделителя — PROTO_MAX_FRAME - 1 байт");
     int zeros_inside = 0;
     for (uint16_t i = 0; i + 1 < n; i++) if (f[i] == PROTO_DELIMITER) zeros_inside++;
     ASSERT_EQ(0, zeros_inside, "ни одного разделителя внутри самого длинного кадра");
@@ -550,6 +553,45 @@ void test_set_telem_rate_is_not_implemented(void) {
               "SET_TELEM_RATE: NACK «не реализовано»");
 }
 
+/* ====================================================================
+ *  Ведущий разделитель (ADR-0032)
+ * ==================================================================== */
+
+void test_leading_delimiter_rescues_frame_after_fragment(void) {
+    printf("--- test_leading_delimiter_rescues_frame_after_fragment ---\n");
+    /* Обрывок кадра без закрывающего разделителя: так бывает, когда
+       кольцо приёма переполнилось и последний байт потерян (AUDIT S-14).
+       Без ведущего 0x00 следующий кадр склеится с обрывком и пропадёт,
+       когда бы он ни пришёл. С ведущим 0x00 обрывок закрывается, и кадр,
+       например E-STOP, проходит. */
+    reset_all();
+    uint8_t stream[32];
+    uint16_t n = build(stream, CMD_PING, NULL, 0);
+    n -= 2;                                 /* обрывок: хвост и разделитель потеряны */
+    stream[n++] = PROTO_DELIMITER;          /* ведущий разделитель нового кадра */
+    n += build(stream + n, CMD_EMERGENCY_STOP, NULL, 0);
+    feed(stream, n);
+    uint8_t pl[4]; uint8_t pl_len = 0;
+    ASSERT_EQ(1, find_response_ex(RSP_ACK, pl, &pl_len), "кадр после обрывка получил ACK");
+    ASSERT_EQ(CMD_EMERGENCY_STOP, pl[0], "подтверждён именно E-STOP");
+}
+
+void test_every_sent_frame_starts_with_delimiter(void) {
+    printf("--- test_every_sent_frame_starts_with_delimiter ---\n");
+    /* Правило симметрично: контроллер тоже открывает каждый кадр
+       разделителем, чтобы потерянный хвост предыдущего не съел ответ
+       (docs/ESP32_CONTRACT.md §2). Пустая единица между двумя 0x00
+       приёмнику безвредна. */
+    reset_all();
+    uint8_t f[8];
+    uint16_t n = build(f, CMD_PING, NULL, 0);
+    feed(f, n);
+    ASSERT_EQ(1, tx_len > 2, "ответ на PING отправлен");
+    ASSERT_EQ(PROTO_DELIMITER, tx[0], "кадр открывается разделителем");
+    ASSERT_EQ(PROTO_DELIMITER, tx[tx_len - 1], "и закрывается им же");
+    ASSERT_EQ(1, find_response(RSP_PONG) >= 0, "и по-прежнему разбирается как PONG");
+}
+
 int main(void) {
     printf("=========================================\n");
     printf("  app_protocol Unit Tests\n");
@@ -575,6 +617,8 @@ int main(void) {
     test_set_mode_is_not_implemented();
     test_set_mode_out_of_range_still_bad_mode();
     test_set_telem_rate_is_not_implemented();
+    test_leading_delimiter_rescues_frame_after_fragment();
+    test_every_sent_frame_starts_with_delimiter();
 
     printf("\n=========================================\n");
     printf("  Results: %d passed, %d failed\n", pass, fail);

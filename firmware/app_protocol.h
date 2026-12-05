@@ -46,7 +46,8 @@
    254 байта данных. 63 байта в 254 укладываются, значит ровно +1. */
 #define PROTO_MAX_ENCODED   (PROTO_MAX_PACKET + 1)        /* 64 */
 /* В линию уходит закодированный пакет плюс разделитель */
-#define PROTO_MAX_FRAME     (PROTO_MAX_ENCODED + 1)       /* 65 */
+/* Кадр в линии: ведущий 0x00, COBS, замыкающий 0x00 (ADR-0024, ADR-0032) */
+#define PROTO_MAX_FRAME     (PROTO_MAX_ENCODED + 2)       /* 66 */
 
 /* --- Команды Host → Controller --- */
 #define CMD_SET_GAS_VIRTUAL    0x01    /* uint16: виртуальный газ 0–1023 */
