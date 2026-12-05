@@ -10,13 +10,15 @@
  */
 
 const CMD_EMERGENCY_STOP = 0x04;
+const FAULT_ESTOP = 0x0001;
 const RETRY_MS  = 100;   // повтор, пока нет ACK
 const MAX_TRIES = 20;    // 2 с; дальше — явное «нет подтверждения»
 
 export class EStopWidget {
-  constructor(container, protocol, transport) {
+  constructor(container, protocol, transport, store) {
     this.container = container;
     this.protocol = protocol;
+    this.store = store;
     this.pedalWidgets = [];     // подключаются позже, см. attachPedals()
     this.retryTimer = null;
     this.tries = 0;
@@ -25,6 +27,19 @@ export class EStopWidget {
       const m = e.detail;
       if (m.type === 'ack' && m.cmd === CMD_EMERGENCY_STOP) this._confirmed();
     });
+    // Защёлка видна из телеметрии: снять её можно только отдельной кнопкой
+    // и только при отпущенном газе (ADR-0029). Контроллер откажет иначе,
+    // и отказ появится в журнале.
+    this._unsubscribe = store?.subscribe(() => this._renderLatch());
+  }
+
+  _renderLatch() {
+    const latched = (this.store.getTelemetry().faults & FAULT_ESTOP) !== 0;
+    this.$unlatch.disabled = !latched;
+    this.$unlatch.classList.toggle('latched', latched);
+    if (latched && !this.retryTimer) this._status('E-STOP защёлкнут', 'confirmed');
+    if (!latched && this.wasLatched) this._status('E-STOP снят', 'pending');
+    this.wasLatched = latched;
   }
 
   /** Педали создаются после E-STOP; кнопка RELEASE сбрасывает их ползунки. */
@@ -41,9 +56,12 @@ export class EStopWidget {
           E·STOP
         </button>
         <div class="estop-status mono" data-estop-status></div>
+        <button class="btn-unlatch" data-unlatch disabled>СНЯТЬ E-STOP</button>
       </div>
     `;
     this.$status = this.container.querySelector('[data-estop-status]');
+    this.$unlatch = this.container.querySelector('[data-unlatch]');
+    this.$unlatch.addEventListener('click', () => this.protocol.releaseEstop());
 
     this.container.querySelector('[data-release]').addEventListener('click', () => {
       this.protocol.releaseControl();
@@ -91,5 +109,5 @@ export class EStopWidget {
     this.$status.dataset.kind = kind;
   }
 
-  destroy() { this._stopRetry(); }
+  destroy() { this._stopRetry(); this._unsubscribe?.(); }
 }

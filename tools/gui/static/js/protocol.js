@@ -30,6 +30,20 @@ export class Protocol {
     return this.transport.send({ cmd: 'emergencyStop' });
   }
 
+  /** Снять защёлку E-STOP. Контроллер откажет, если газ нажат (ADR-0029). */
+  releaseEstop() {
+    return this.transport.send({ cmd: 'releaseEstop' });
+  }
+
+  /**
+   * Режим стенда: биты 595 вручную, только под E-STOP на стоянке (ADR-0028).
+   * @param {number|null} bits  байт Q7..Q0; null — выключить режим
+   */
+  benchOutputs(bits) {
+    return this.transport.send(bits === null ? { cmd: 'benchOutputs' }
+                                             : { cmd: 'benchOutputs', bits: bits & 0xFF });
+  }
+
   // ====== Режимы вождения ======
 
   setMode(modeId) {
@@ -102,7 +116,17 @@ export const NACK_ERROR_NAMES = {
   0x03: 'неверный режим',
   0x04: 'значение вне допустимых границ',
   0x05: 'не реализовано в прошивке',
+  0x06: 'только на стоянке',
+  0x07: 'газ нажат — сначала отпустите',
+  0x08: 'только под защёлкнутым E-STOP',
 };
+
+// Биты поля faults телеметрии (app_protocol.h)
+export const FAULT_BITS = [
+  { bit: 0x0001, name: 'E-STOP' },
+  { bit: 0x0002, name: 'ОТПУСТИТЕ ГАЗ' },
+  { bit: 0x0004, name: 'СТЕНД' },
+];
 
 // Имена команд для сообщений об отказе (app_protocol.h)
 export const COMMAND_NAMES = {
@@ -111,6 +135,8 @@ export const COMMAND_NAMES = {
   0x03: 'смена режима',
   0x04: 'E-STOP',
   0x05: 'возврат педалям',
+  0x06: 'снятие E-STOP',
+  0x30: 'режим стенда',
   0x10: 'запись параметра',
   0x11: 'сохранение настроек',
   0x12: 'сброс к заводским',

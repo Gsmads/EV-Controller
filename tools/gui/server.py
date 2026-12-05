@@ -66,6 +66,8 @@ CMD_SET_BRAKE_VIRTUAL  = 0x02
 CMD_SET_MODE           = 0x03
 CMD_EMERGENCY_STOP     = 0x04
 CMD_RELEASE_CTRL       = 0x05
+CMD_ESTOP_RELEASE      = 0x06
+CMD_BENCH_OUTPUTS      = 0x30
 CMD_SET_PARAM          = 0x10
 CMD_SAVE_SETTINGS      = 0x11
 CMD_RESET_DEFAULTS     = 0x12
@@ -90,6 +92,8 @@ COMMAND_MAP = {
     'setMode':         CMD_SET_MODE,
     'emergencyStop':   CMD_EMERGENCY_STOP,
     'releaseControl':  CMD_RELEASE_CTRL,
+    'releaseEstop':    CMD_ESTOP_RELEASE,
+    'benchOutputs':    CMD_BENCH_OUTPUTS,
     'setParam':        CMD_SET_PARAM,
     'saveSettings':    CMD_SAVE_SETTINGS,
     'resetDefaults':   CMD_RESET_DEFAULTS,
@@ -443,6 +447,11 @@ class EVServer:
 
         if cmd_name == 'setTelemRate':
             return bytes([int(msg.get('hz', 10)) & 0xFF])
+
+        if cmd_name == 'benchOutputs':
+            # Без битов — выключить режим стенда (ADR-0028)
+            bits = msg.get('bits')
+            return b"" if bits is None else bytes([int(bits) & 0xFF])
 
         # Все остальные команды без payload
         return b""

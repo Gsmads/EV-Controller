@@ -497,3 +497,23 @@ button { font: inherit; cursor: pointer; border: none; background: none; color: 
 ::-webkit-scrollbar-track { background: var(--bg-base); }
 ::-webkit-scrollbar-thumb { background: var(--border-emphasis); }
 ::-webkit-scrollbar-thumb:hover { background: var(--border-strong); }
+
+/* Снятие защёлки E-STOP (ADR-0029) */
+.btn-unlatch {
+  padding: 4px 8px; font-size: 10px; font-weight: 700; letter-spacing: 0.1em;
+  background: var(--bg-elevated); color: var(--text-dim);
+  border: 1px solid var(--border-emphasis);
+}
+.btn-unlatch.latched { color: var(--accent-warning); border-color: var(--accent-warning); }
+.btn-unlatch:disabled { opacity: 0.5; cursor: default; }
+
+/* Режим стенда (ADR-0028) */
+.bench-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 2px 8px; font-size: 10px; }
+.bench-bit { display: flex; gap: 4px; align-items: center; color: var(--text-secondary); }
+.bench-actions { display: flex; gap: 6px; margin-top: 6px; }
+.bench-actions button {
+  padding: 4px 8px; font-size: 10px; background: var(--bg-elevated);
+  color: var(--text-secondary); border: 1px solid var(--border-emphasis);
+}
+.bench-actions button:disabled { opacity: 0.5; }
+.bench-hint { margin-top: 4px; font-size: 10px; color: var(--text-dim); }

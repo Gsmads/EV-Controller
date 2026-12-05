@@ -1,6 +1,8 @@
 /**
  * header.js — верхняя строка статуса (порт, uptime, PWM-частота, ошибки)
  */
+import { FAULT_BITS } from '../protocol.js';
+
 export class HeaderWidget {
   constructor(container, store) {
     this.container = container;
@@ -27,7 +29,7 @@ export class HeaderWidget {
         </span>
         <span><span class="label">UPTIME</span><span class="value mono" data-uptime>00:00:00</span></span>
         <span><span class="label">PWM</span><span class="value mono" data-freq>— Hz</span></span>
-        <span class="faults-badge" data-faults>FAULTS · <span class="mono" data-faults-count>0</span></span>
+        <span class="faults-badge" data-faults>FAULTS · <span class="mono" data-faults-count>нет</span></span>
       </div>
     `;
     this.$dot       = this.container.querySelector('[data-conn-dot]');
@@ -54,12 +56,12 @@ export class HeaderWidget {
 
     this.$freq.textContent = t.pwmFreqHz ? `${t.pwmFreqHz} Hz` : '— Hz';
 
-    // Счёт активных faults
-    let count = 0;
-    let f = t.faults;
-    while (f) { count += f & 1; f >>= 1; }
-    this.$faultsCnt.textContent = count;
-    this.$faults.classList.toggle('has-faults', count > 0);
+    // Имена активных битов, а не их число: «E-STOP» понятнее, чем «1»
+    const names = FAULT_BITS.filter(f => t.faults & f.bit).map(f => f.name);
+    const known = FAULT_BITS.reduce((m, f) => m | f.bit, 0);
+    if (t.faults & ~known) names.push(`0x${(t.faults & ~known).toString(16)}`);
+    this.$faultsCnt.textContent = names.length ? names.join(' · ') : 'нет';
+    this.$faults.classList.toggle('has-faults', names.length > 0);
   }
 
   destroy() { this._unsubscribe?.(); }

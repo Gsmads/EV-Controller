@@ -12,6 +12,7 @@ import { ChartsWidget }       from './widgets/charts.js';
 import { PedalSliderWidget }  from './widgets/pedals.js';
 import { ModesWidget }        from './widgets/modes.js';
 import { EStopWidget }        from './widgets/estop.js';
+import { BenchWidget }        from './widgets/bench.js';
 import {
   SourceIndicatorWidget,
   ExternalInputsWidget,
@@ -92,7 +93,7 @@ function mount(name, region, create) {
 
 // E-STOP — первым и без зависимостей.
 const estop = mount('E-STOP', 'estop',
-  (c) => new EStopWidget(c, protocol, transport));
+  (c) => new EStopWidget(c, protocol, transport, store));
 
 mount('Header',  'header',  (c) => new HeaderWidget(c, store));
 mount('Sources', 'source',  (c) => new SourceIndicatorWidget(c, store));
@@ -111,6 +112,7 @@ const pedalBrake = mount('Brake', 'pedal-brake', (c) => new PedalSliderWidget({
 estop?.attachPedals([pedalGas, pedalBrake].filter(Boolean));
 
 mount('Modes',  'modes',  (c) => new ModesWidget(c, store, protocol));
+mount('Bench',  'bench',  (c) => new BenchWidget(c, store, protocol));
 
 // Графики — последними: они единственные зависят от внешней библиотеки.
 mount('Charts', 'charts', (c) => new ChartsWidget(c, store));
