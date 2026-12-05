@@ -179,6 +179,15 @@ static void handle_bench_outputs(const uint8_t *payload, uint8_t len)
         send_nack(CMD_BENCH_OUTPUTS, ERR_NEED_ESTOP);
         return;
     }
+    /* Стенд — удерживаемая команда: клиент повторяет её, иначе через
+       SVC_MOTOR_BENCH_TIMEOUT_MS стенд гаснет. Повтор тех же битов только
+       продлевает их: выходы не меняются, а на замере M1 колесо крутят
+       рукой, и проверка стоянки отвергла бы продление. */
+    if (svc_motor_bench_active() && svc_motor_bench_bits() == payload[0]) {
+        svc_motor_bench(1, payload[0]);
+        send_ack(CMD_BENCH_OUTPUTS);
+        return;
+    }
     if (!svc_safety_is_standstill()) {
         send_nack(CMD_BENCH_OUTPUTS, ERR_NOT_STOPPED);
         return;

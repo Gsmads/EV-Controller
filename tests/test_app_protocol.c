@@ -88,6 +88,7 @@ void    hal_nvm_write_byte(uint16_t a, uint8_t d) { if (a < sizeof(mock_nvm)) mo
 static uint8_t bench_on_mock, bench_bits_mock;
 void svc_motor_bench(uint8_t enable, uint8_t bits) { bench_on_mock = enable; bench_bits_mock = bits; }
 uint8_t svc_motor_bench_active(void) { return bench_on_mock; }
+uint8_t svc_motor_bench_bits(void) { return bench_on_mock ? bench_bits_mock : 0; }
 
 /* ====================================================================
  *  Помощники

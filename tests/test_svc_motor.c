@@ -63,6 +63,9 @@ void hal_nvm_write(uint16_t a, const uint8_t *b, uint16_t l) { if (a + l <= size
 uint8_t hal_nvm_read_byte(uint16_t a) { return a < sizeof(nvm) ? nvm[a] : 0xFF; }
 void hal_nvm_write_byte(uint16_t a, uint8_t d) { if (a < sizeof(nvm)) nvm[a] = d; }
 
+static uint32_t now_ms = 1000;
+uint32_t hal_system_millis(void) { return now_ms; }
+
 static void reset_all(void) {
     memset(nvm, 0xFF, sizeof(nvm));
     memset(pin_mode, 0, sizeof(pin_mode));
@@ -213,6 +216,36 @@ void test_bench_only_in_safe(void) {
     ASSERT_EQ(0x00, hc595, "после езды стенд не возвращается сам");
 }
 
+void test_bench_expires_without_repeat(void) {
+    printf("--- test_bench_expires_without_repeat ---\n");
+    /* 595 держит выходы через сброс MCU, а на нынешней плате сброс —
+       это полный газ на входе P (AUDIT H-1). Снятый на стенде ~STOP без
+       срока жизни переживал уход оператора, закрытие моста и следующий
+       DTR-сброс (ревью PR #38). Теперь стенд — удерживаемая команда:
+       без повтора он гаснет через SVC_MOTOR_BENCH_TIMEOUT_MS. */
+    reset_all();
+    svc_motor_safe_init();
+    uint8_t bits = (uint8_t)(BIT(HC595_BIT_STOP_LEFT) | BIT(HC595_BIT_STOP_RIGHT));
+    svc_motor_bench(1, bits);
+    for (int t = 0; t < 3000; t += 10) {
+        if (t % 100 == 0) svc_motor_bench(1, bits);     /* клиент повторяет */
+        now_ms += 10;
+        svc_motor_apply(MOTOR_OUT_SAFE, 0);
+    }
+    ASSERT_EQ(bits, hc595, "пока повторяют — биты стенда держатся");
+    ASSERT_EQ(bits, svc_motor_bench_bits(), "и читаются для сравнения");
+    int t_off = -1;
+    for (int t = 0; t < 1000; t += 10) {                /* повторы кончились */
+        now_ms += 10;
+        svc_motor_apply(MOTOR_OUT_SAFE, 0);
+        if (t_off < 0 && hc595 == 0x00) t_off = t + 10;
+    }
+    ASSERT_EQ(0x00, hc595, "без повтора — безопасный шаблон");
+    ASSERT_EQ(0, svc_motor_bench_active(), "режим стенда снят");
+    ASSERT_EQ(1, t_off > 0 && t_off <= (int)SVC_MOTOR_BENCH_TIMEOUT_MS + 10,
+              "и не позже срока жизни после последнего повтора");
+}
+
 int main(void) {
     printf("=========================================\n");
     printf("  svc_motor Unit Tests\n");
@@ -227,6 +260,7 @@ int main(void) {
     test_apply_safe_forces_zero_pwm_first();
     test_595_refreshed_every_call();
     test_bench_only_in_safe();
+    test_bench_expires_without_repeat();
 
     printf("\n=========================================\n");
     printf("  Results: %d passed, %d failed\n", pass, fail);

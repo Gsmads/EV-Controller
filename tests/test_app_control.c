@@ -428,6 +428,30 @@ void test_direction_polarity_only_at_standstill(void) {
               "новая полярность — со следующего старта");
 }
 
+void test_bench_is_a_held_command(void) {
+    printf("--- test_bench_is_a_held_command ---\n");
+    /* Стенд держится, пока клиент повторяет команду. Повтор тех же битов
+       проверяет только E-STOP: на замере M1 колесо крутят рукой, датчики
+       видят движение, а выходы при этом не меняются. Новые биты при
+       движении — отказ. */
+    power_on(10, 10);
+    settle();
+    send(CMD_EMERGENCY_STOP, NULL, 0); ticks(20);
+    uint8_t bits = (uint8_t)(BIT(HC595_BIT_STOP_LEFT) | BIT(HC595_BIT_STOP_RIGHT));
+    send(CMD_BENCH_OUTPUTS, &bits, 1); ticks(1);
+    ASSERT_EQ(bits, q595, "стенд включён");
+    enc_mode = ENC_MOVING;                      /* колесо крутят рукой */
+    for (int i = 0; i < 30; i++) { send(CMD_BENCH_OUTPUTS, &bits, 1); ticks(10); }
+    ASSERT_EQ(bits, q595, "3 с повторов при вращении — стенд держится");
+    uint8_t brake = (uint8_t)(BIT(HC595_BIT_BRAKE_LEFT));
+    tx_len = 0;
+    send(CMD_BENCH_OUTPUTS, &brake, 1); ticks(1);
+    ASSERT_EQ(ERR_NOT_STOPPED, last_nack(CMD_BENCH_OUTPUTS), "новые биты при вращении — отказ");
+    ticks(100);                                 /* клиент пропал */
+    ASSERT_EQ(0x00, q595, "без повтора стенд погас: 595 в безопасном шаблоне");
+    ASSERT_EQ(0, app_control_get_faults() & CONTROL_FAULT_BENCH, "и в телеметрии");
+}
+
 void test_reset_defaults_at_standstill_rearms(void) {
     printf("--- test_reset_defaults_at_standstill_rearms ---\n");
     power_on(10, 10);
@@ -461,6 +485,7 @@ int main(void) {
     test_reset_defaults_at_standstill_rearms();
     test_virtual_gas_held_across_reset_does_not_drive();
     test_direction_polarity_only_at_standstill();
+    test_bench_is_a_held_command();
 
     printf("\n=========================================\n");
     printf("  Results: %d passed, %d failed\n", pass, fail);

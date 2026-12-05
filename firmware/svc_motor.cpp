@@ -5,6 +5,7 @@
 #include "svc_motor.h"
 #include "hal_pwm.h"
 #include "hal_gpio.h"
+#include "hal_system.h"
 #include "drv_hc595.h"
 #include "cfg_board.h"
 #include "cfg_settings.h"
@@ -16,6 +17,7 @@
 static uint16_t current_norm[MOTOR_COUNT] = {0, 0};
 static uint8_t  bench_on;
 static uint8_t  bench_bits;
+static uint32_t bench_ms;       /* последний повтор команды стенда */
 /* Полярность DIR, зафиксированная на безопасных выходах. На ходу
    шаблон «ехать» берёт её отсюда, а не из настроек: смена 0x0702 под
    газом — это реверс, а ZS-X11H реверсирует без задержки. */
@@ -122,6 +124,11 @@ void svc_motor_apply(motor_out_t out, uint16_t pwm_normalized)
     } else {
         set_pwm(0);                         /* ноль ШИМ — первым */
         fwd_dir = cfg_settings_get()->motor_fwd_dir_high;   /* только здесь */
+        if (bench_on &&
+            (uint32_t)(hal_system_millis() - bench_ms) >= SVC_MOTOR_BENCH_TIMEOUT_MS) {
+            bench_on = 0;                   /* клиент пропал — стенд гаснет */
+            bench_bits = 0;
+        }
         drv_hc595_write(bench_on ? bench_bits : (uint8_t)0x00);
     }
 }
@@ -130,11 +137,17 @@ void svc_motor_bench(uint8_t enable, uint8_t bits)
 {
     bench_on = enable ? 1 : 0;
     bench_bits = enable ? bits : 0;
+    bench_ms = hal_system_millis();
 }
 
 uint8_t svc_motor_bench_active(void)
 {
     return bench_on;
+}
+
+uint8_t svc_motor_bench_bits(void)
+{
+    return bench_on ? bench_bits : (uint8_t)0;
 }
 
 uint16_t svc_motor_get_pwm(motor_id_t id)
