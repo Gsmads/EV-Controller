@@ -54,7 +54,9 @@ void svc_motor_apply(motor_out_t out, uint16_t pwm_normalized);
 /**
  * @brief Шаблон 595 «ехать вперёд»
  * STOP обоих колёс снят, DIR — по настройке motor_fwd_dir_high,
- * BRAKE и EN руля выключены.
+ * BRAKE и EN руля выключены. Полярность берётся из настроек только
+ * на безопасных выходах (svc_motor_init и такты SAFE): смена настройки
+ * действует со следующего старта, а не под газом.
  */
 uint8_t svc_motor_drive_pattern(void);
 

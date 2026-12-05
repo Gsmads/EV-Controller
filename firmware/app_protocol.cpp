@@ -21,6 +21,7 @@
 #include "svc_pedals.h"
 #include "svc_speed.h"
 #include "svc_safety.h"
+#include "cfg_params.h"
 #include "svc_motor.h"
 #include "util_crc.h"
 #include "util_cobs.h"
@@ -202,6 +203,15 @@ static void handle_set_param(const uint8_t *payload, uint8_t len)
 
     if (size == 0 || size > 4 || (3 + size) > len) {
         send_nack(CMD_SET_PARAM, ERR_BAD_PAYLOAD);
+        return;
+    }
+
+    /* Поля, смена которых на ходу опасна (полярность DIR — реверс под
+       газом), пишутся только на стоянке. */
+    param_desc_t desc;
+    if (cfg_params_find_by_offset(offset, &desc) &&
+        (desc.flags & PARAM_FLAG_REQUIRES_STOP) && !svc_safety_is_standstill()) {
+        send_nack(CMD_SET_PARAM, ERR_NOT_STOPPED);
         return;
     }
 

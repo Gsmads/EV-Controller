@@ -69,6 +69,8 @@ static void reset_all(void) {
     memset(pin_level, 0xAA, sizeof(pin_level));
     ev_n = 0; hc595 = 0xFF; hc595_inits = 0; pwm_a = pwm_b = 0;
     cfg_settings_init();
+    svc_motor_init();       /* полярность DIR — из только что прочитанных настроек */
+    ev_n = 0;
 }
 
 #define BIT(n) (1u << (n))
@@ -102,12 +104,37 @@ void test_drive_pattern_default(void) {
 void test_drive_pattern_polarity(void) {
     printf("--- test_drive_pattern_polarity ---\n");
     reset_all();
+    svc_motor_safe_init();
+    svc_motor_init();
     cfg_settings_get_mutable()->motor_fwd_dir_high = MOTOR_FWD_DIR_HIGH_LEFT | MOTOR_FWD_DIR_HIGH_RIGHT;
+    svc_motor_apply(MOTOR_OUT_SAFE, 0);         /* полярность берётся на стоянке */
     ASSERT_EQ(STOP_BOTH | BIT(HC595_BIT_DIR_LEFT) | BIT(HC595_BIT_DIR_RIGHT),
               svc_motor_drive_pattern(), "«вперёд» = DIR высокий на обоих колёсах");
     cfg_settings_get_mutable()->motor_fwd_dir_high = MOTOR_FWD_DIR_HIGH_RIGHT;
+    svc_motor_apply(MOTOR_OUT_SAFE, 0);
     ASSERT_EQ(STOP_BOTH | BIT(HC595_BIT_DIR_RIGHT), svc_motor_drive_pattern(),
               "полярность задаётся для каждого колеса отдельно");
+}
+
+void test_polarity_latched_only_while_safe(void) {
+    printf("--- test_polarity_latched_only_while_safe ---\n");
+    /* Полярность DIR из настроек берётся только на безопасных выходах.
+       Раньше запись 0x0702 на ходу на следующем же такте переворачивала
+       колесо под газом, а ZS-X11H реверсирует без задержки (паспорт,
+       «TAKE CARE»; ревью PR #38). */
+    reset_all();
+    svc_motor_safe_init();
+    svc_motor_init();
+    svc_motor_apply(MOTOR_OUT_DRIVE, 357);
+    ASSERT_EQ(STOP_BOTH, hc595, "едем вперёд, DIR низкий");
+    cfg_settings_get_mutable()->motor_fwd_dir_high = MOTOR_FWD_DIR_HIGH_LEFT | MOTOR_FWD_DIR_HIGH_RIGHT;
+    svc_motor_apply(MOTOR_OUT_DRIVE, 353);
+    ASSERT_EQ(STOP_BOTH, hc595, "на ходу полярность не меняется");
+    svc_motor_apply(MOTOR_OUT_SAFE, 0);
+    ASSERT_EQ(0x00, hc595, "встали — STOP");
+    svc_motor_apply(MOTOR_OUT_DRIVE, 10);
+    ASSERT_EQ(STOP_BOTH | BIT(HC595_BIT_DIR_LEFT) | BIT(HC595_BIT_DIR_RIGHT), hc595,
+              "новая полярность — со следующего старта");
 }
 
 void test_drive_pattern_safe_under_block_diagram_mapping(void) {
@@ -194,6 +221,7 @@ int main(void) {
     test_safe_init();
     test_drive_pattern_default();
     test_drive_pattern_polarity();
+    test_polarity_latched_only_while_safe();
     test_drive_pattern_safe_under_block_diagram_mapping();
     test_apply_drive_orders_595_before_pwm();
     test_apply_safe_forces_zero_pwm_first();

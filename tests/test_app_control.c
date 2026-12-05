@@ -12,6 +12,7 @@
  */
 #include <stdio.h>
 #include <string.h>
+#include <stddef.h>
 #include "../firmware/app_control.h"
 #include "../firmware/app_protocol.h"
 #include "../firmware/svc_pedals.h"
@@ -394,6 +395,39 @@ void test_virtual_gas_held_across_reset_does_not_drive(void) {
     ASSERT_TRUE(pwm_out > 0, "новое нажатие — едем");
 }
 
+static void set_param_u8(uint16_t off, uint8_t v) {
+    uint8_t pl[4] = { (uint8_t)(off & 0xFF), (uint8_t)(off >> 8), 1, v };
+    send(CMD_SET_PARAM, pl, 4);
+}
+
+void test_direction_polarity_only_at_standstill(void) {
+    printf("--- test_direction_polarity_only_at_standstill ---\n");
+    /* Запись 0x0702 на ходу переворачивала DIR на следующем такте при
+       ШИМ 353 и снятом STOP — 890 мс реверса под газом (ревью PR #38). */
+    uint16_t off = (uint16_t)offsetof(settings_t, motor_fwd_dir_high);
+    power_on(10, 10);
+    settle();
+    adc[ANALOG_PEDAL_GAS] = 900; enc_mode = ENC_MOVING; ticks(200);
+    ASSERT_TRUE(pwm_out > 300, "едем");
+    tx_len = 0;
+    set_param_u8(off, 3); ticks(1);
+    ASSERT_EQ(ERR_NOT_STOPPED, last_nack(CMD_SET_PARAM), "полярность на ходу — отказ");
+    int flipped = 0;
+    for (int i = 0; i < 100; i++) { ticks(1); if (q595 & (BIT(HC595_BIT_DIR_LEFT) | BIT(HC595_BIT_DIR_RIGHT))) flipped = 1; }
+    ASSERT_EQ(0, flipped, "DIR на ходу не менялся");
+    ASSERT_EQ(0, cfg_settings_get()->motor_fwd_dir_high, "настройка не записана");
+
+    adc[ANALOG_PEDAL_GAS] = 10; ticks(100);
+    enc_mode = ENC_STOPPED; ticks(20);
+    tx_len = 0;
+    set_param_u8(off, 3); ticks(1);
+    ASSERT_TRUE(acked(CMD_SET_PARAM), "на стоянке — принято");
+    settle();
+    adc[ANALOG_PEDAL_GAS] = 900; ticks(20);
+    ASSERT_EQ(DRIVE | BIT(HC595_BIT_DIR_LEFT) | BIT(HC595_BIT_DIR_RIGHT), q595,
+              "новая полярность — со следующего старта");
+}
+
 void test_reset_defaults_at_standstill_rearms(void) {
     printf("--- test_reset_defaults_at_standstill_rearms ---\n");
     power_on(10, 10);
@@ -426,6 +460,7 @@ int main(void) {
     test_bench_at_known_standstill_and_motion();
     test_reset_defaults_at_standstill_rearms();
     test_virtual_gas_held_across_reset_does_not_drive();
+    test_direction_polarity_only_at_standstill();
 
     printf("\n=========================================\n");
     printf("  Results: %d passed, %d failed\n", pass, fail);

@@ -16,6 +16,10 @@
 static uint16_t current_norm[MOTOR_COUNT] = {0, 0};
 static uint8_t  bench_on;
 static uint8_t  bench_bits;
+/* Полярность DIR, зафиксированная на безопасных выходах. На ходу
+   шаблон «ехать» берёт её отсюда, а не из настроек: смена 0x0702 под
+   газом — это реверс, а ZS-X11H реверсирует без задержки. */
+static uint8_t  fwd_dir;
 
 #define BIT(n) ((uint8_t)(1u << (n)))
 
@@ -95,6 +99,7 @@ void svc_motor_init(void)
 
     current_norm[MOTOR_LEFT]  = 0;
     current_norm[MOTOR_RIGHT] = 0;
+    fwd_dir = cfg_settings_get()->motor_fwd_dir_high;
 }
 
 uint8_t svc_motor_drive_pattern(void)
@@ -102,10 +107,9 @@ uint8_t svc_motor_drive_pattern(void)
     /* Шаблон выбран так, что при раскладке битов из блок-схемы (AUDIT H-6)
        он не разрешает ни один драйвер: биты 2 и 5 там — DIR, а STOP,
        BRAKE и EN остаются нулями. Поэтому DIR по умолчанию низкий. */
-    uint8_t fwd = cfg_settings_get()->motor_fwd_dir_high;
     uint8_t p = (uint8_t)(BIT(HC595_BIT_STOP_LEFT) | BIT(HC595_BIT_STOP_RIGHT));
-    if (fwd & MOTOR_FWD_DIR_HIGH_LEFT)  p |= BIT(HC595_BIT_DIR_LEFT);
-    if (fwd & MOTOR_FWD_DIR_HIGH_RIGHT) p |= BIT(HC595_BIT_DIR_RIGHT);
+    if (fwd_dir & MOTOR_FWD_DIR_HIGH_LEFT)  p |= BIT(HC595_BIT_DIR_LEFT);
+    if (fwd_dir & MOTOR_FWD_DIR_HIGH_RIGHT) p |= BIT(HC595_BIT_DIR_RIGHT);
     return p;
 }
 
@@ -117,6 +121,7 @@ void svc_motor_apply(motor_out_t out, uint16_t pwm_normalized)
         set_pwm(pwm_normalized);
     } else {
         set_pwm(0);                         /* ноль ШИМ — первым */
+        fwd_dir = cfg_settings_get()->motor_fwd_dir_high;   /* только здесь */
         drv_hc595_write(bench_on ? bench_bits : (uint8_t)0x00);
     }
 }

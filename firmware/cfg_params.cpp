@@ -92,8 +92,9 @@ static const param_desc_t UTIL_ROM scalar_params[] = {
 
     /* --- Мотор --- */
     { 0x0701, S(motor_deadzone), PARAM_U8, PARAM_FLAG_NONE, 0, 255 },
-    /* Полярность DIR «вперёд» по колёсам: два бита (ADR-0028) */
-    { 0x0702, S(motor_fwd_dir_high), PARAM_U8, PARAM_FLAG_NONE, 0, 3 },
+    /* Полярность DIR «вперёд» по колёсам: два бита (ADR-0028). На ходу
+       её смена — реверс под газом, поэтому только на стоянке. */
+    { 0x0702, S(motor_fwd_dir_high), PARAM_U8, PARAM_FLAG_REQUIRES_STOP, 0, 3 },
 
     /* --- Комбинаторы педалей (ADR-0004) --- */
     { 0x0801, S(gas_combinator),   PARAM_U8, PARAM_FLAG_NONE, 0, PEDAL_COMBINE_COUNT - 1 },
