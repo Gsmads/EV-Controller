@@ -56,11 +56,10 @@ void app_control_step(void)
     motor_out_t out = (pwm > 0 || target > 0) ? MOTOR_OUT_DRIVE : MOTOR_OUT_SAFE;
     svc_motor_apply(out, pwm);
 
-    /* 7. Признак стоянки — по выходам, которые только что выставлены.
-       Колёса «едут», пока svc_speed видит импульсы: накат без ШИМ — тоже
-       не стоянка. */
-    uint8_t moving = svc_speed_is_stopped() ? 0 : 1;
-    svc_safety_outputs(pwm, target, moving);
+    /* 7. Признак стоянки — по выходам, которые только что выставлены,
+       и по датчикам скорости: накат без ШИМ — тоже не стоянка, а молчащие
+       датчики — не повод считать колёса стоящими. */
+    svc_safety_outputs(pwm, target, svc_speed_get_motion());
 
     last_target = target;
 }

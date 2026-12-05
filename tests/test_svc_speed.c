@@ -103,7 +103,8 @@ void test_no_data_before_any_pulse(void) {
     ASSERT_EQ(SPEED_NO_DATA, svc_speed_get_state(SPEED_WHEEL_RIGHT), "и второе колесо");
     ASSERT_EQ(0, svc_speed_get_rpm(SPEED_WHEEL_LEFT), "оборотов нет");
     ASSERT_EQ(0, svc_speed_get_kmh_x10(), "скорости нет");
-    ASSERT_EQ(1, svc_speed_is_stopped(), "машина считается стоящей");
+    ASSERT_EQ(SPEED_MOTION_UNKNOWN, svc_speed_get_motion(),
+              "до первого импульса движение неизвестно, а не «стоит»");
 }
 
 void test_stopped_is_not_no_data(void) {
@@ -119,7 +120,7 @@ void test_stopped_is_not_no_data(void) {
               "колесо встало — это STOPPED, а не NO_DATA: измерения были");
     ASSERT_EQ(0, svc_speed_get_rpm(SPEED_WHEEL_LEFT), "оборотов нет");
     ASSERT_EQ(0, svc_speed_get_kmh_x10(), "скорость ноль");
-    ASSERT_EQ(1, svc_speed_is_stopped(), "машина стоит");
+    ASSERT_EQ(SPEED_MOTION_STOPPED, svc_speed_get_motion(), "машина стоит: измерения были");
 }
 
 /* ====================================================================
@@ -294,7 +295,14 @@ void test_one_silent_wheel_does_not_halve_speed(void) {
     ASSERT_EQ(SPEED_NO_DATA, svc_speed_get_state(SPEED_WHEEL_RIGHT), "правое молчит");
     ASSERT_EQ(151, svc_speed_get_kmh_x10(),
               "молчащее колесо в среднее не входит — иначе скорость занизилась бы вдвое");
-    ASSERT_EQ(0, svc_speed_is_stopped(), "машина не стоит: одно колесо крутится");
+    ASSERT_EQ(SPEED_MOTION_MOVING, svc_speed_get_motion(), "машина едет: одно колесо крутится");
+
+    /* Левое встало, правое так и молчит: стоит ли машина — неизвестно */
+    mock_now_us += ENCODER_STOP_TIMEOUT_US + 1;
+    svc_speed_update();
+    ASSERT_EQ(SPEED_STOPPED, svc_speed_get_state(SPEED_WHEEL_LEFT), "левое стоит");
+    ASSERT_EQ(SPEED_MOTION_UNKNOWN, svc_speed_get_motion(),
+              "одно колесо стоит, другое без данных — движение неизвестно");
 }
 
 /* ====================================================================

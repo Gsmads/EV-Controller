@@ -18,12 +18,24 @@
  */
 #pragma once
 #include <stdint.h>
+#include "svc_speed.h"      /* speed_motion_t */
 
 typedef enum {
     SAFETY_LOCKED = 0,
     SAFETY_DRIVE  = 1,
     SAFETY_ESTOP  = 2
 } safety_state_t;
+
+/**
+ * Сколько ждать после остановки ШИМ, если датчики скорости молчат.
+ *
+ * Без данных датчиков неизвестно, катится ли машина. Оценка пути наката
+ * на ровном: 6 км/ч = 1,67 м/с; сопротивление качению пластиковых колёс
+ * Crr ≈ 0,02–0,05, замедление Crr·g = 0,20–0,49 м/с², до остановки
+ * 1,67 / 0,20 = 8,5 с в худшем случае. Берём 10 с. На уклоне машина
+ * может катиться и дольше — замеры M1, M2 и строка 9 REVIEW §6.
+ */
+#define SAFETY_COAST_MS         10000u
 
 /* Биты поля faults телеметрии, которые выставляет супервизор */
 #define SAFETY_FAULT_ESTOP      0x0001  /**< E-STOP защёлкнут */
@@ -46,11 +58,11 @@ safety_state_t svc_safety_update(uint16_t gas_effective);
  * выходы, которые действуют прямо сейчас, и команды следующего такта
  * (SAVE, сброс настроек, стенд) проверяют именно их. Раньше признак
  * считался в начале такта по ШИМ позапрошлого такта и отставал на такт.
- * @param pwm            ШИМ этого такта после рампы
- * @param target         цель ШИМ этого такта
- * @param wheels_moving  1, если хоть одно колесо даёт импульсы скорости
+ * @param pwm     ШИМ этого такта после рампы
+ * @param target  цель ШИМ этого такта
+ * @param motion  движение по датчикам скорости (svc_speed_get_motion)
  */
-void svc_safety_outputs(uint16_t pwm, uint16_t target, uint8_t wheels_moving);
+void svc_safety_outputs(uint16_t pwm, uint16_t target, speed_motion_t motion);
 
 /** Защёлкнуть E-STOP. Из любого состояния. */
 void svc_safety_estop(void);
@@ -69,7 +81,15 @@ void svc_safety_rearm(void);
 /** Текущее состояние */
 safety_state_t svc_safety_get_state(void);
 
-/** @return 1, если ШИМ и цель ноль и колёса не крутятся (конец прошлого такта) */
+/**
+ * @brief Стоит ли машина
+ *
+ * Стоянка — ШИМ и цель ноль (конец прошлого такта) и одно из двух:
+ *   - датчики скорости видят, что колёса стоят;
+ *   - датчики молчат, и с остановки ШИМ прошло SAFETY_COAST_MS.
+ * Колёса едут по датчикам — не стоянка, даже при нулевом ШИМ (накат).
+ * @return 1 — стоянка
+ */
 uint8_t svc_safety_is_standstill(void);
 
 /** Биты SAFETY_FAULT_* для телеметрии */

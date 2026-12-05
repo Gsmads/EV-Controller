@@ -41,6 +41,13 @@ typedef enum {
     SPEED_MOVING        /**< есть свежий период, скорость измерена */
 } speed_state_t;
 
+/** Движение машины в целом, см. svc_speed_get_motion() */
+typedef enum {
+    SPEED_MOTION_UNKNOWN = 0,  /**< ни одно колесо не едет, но хоть одно без данных */
+    SPEED_MOTION_STOPPED,      /**< все колёса измерены и стоят */
+    SPEED_MOTION_MOVING        /**< хоть одно колесо едет */
+} speed_motion_t;
+
 /** Инициализация. Вызывает hal_encoder_init() */
 void svc_speed_init(void);
 
@@ -73,8 +80,20 @@ uint16_t svc_speed_get_kmh_x10(void);
 /** Пройденный путь в метрах (одометр) */
 uint32_t svc_speed_get_odometer_m(void);
 
-/** Машина стоит? (ни одно колесо не в состоянии SPEED_MOVING) */
-uint8_t svc_speed_is_stopped(void);
+/**
+ * @brief Что известно о движении машины в целом
+ *
+ * Раньше был вопрос «машина стоит?» с ответом да/нет, и колесо без данных
+ * считалось стоящим. Это тот самый ноль, выданный за данные (CLAUDE.md §7):
+ * без датчиков стоянкой выходил любой момент с нулевым ШИМ, в том числе
+ * накат после E-STOP на скорости (ревью PR #38).
+ *
+ * @return SPEED_MOTION_MOVING  — хоть одно колесо едет;
+ *         SPEED_MOTION_STOPPED — все колёса измерены и стоят;
+ *         SPEED_MOTION_UNKNOWN — ни одно не едет, но хоть одно без данных:
+ *         стоит оно или датчик не подключён, различить нельзя.
+ */
+speed_motion_t svc_speed_get_motion(void);
 
 /** Сбросить одометр в 0 */
 void svc_speed_reset_odometer(void);

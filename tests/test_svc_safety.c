@@ -13,6 +13,9 @@
 #include "../firmware/svc_safety.h"
 
 static int pass = 0, fail = 0;
+
+static uint32_t now_ms = 1000;
+uint32_t hal_system_millis(void) { return now_ms; }
 #define ASSERT_EQ(a, b, msg) do { if ((a)==(b)) pass++; else { printf("  FAIL: %s (exp=%d got=%d)\n", msg, (int)(a), (int)(b)); fail++; } } while(0)
 
 void test_power_up_with_gas_pressed_stays_locked(void) {
@@ -86,16 +89,41 @@ void test_rearm_does_not_clear_estop(void) {
 void test_standstill(void) {
     printf("--- test_standstill ---\n");
     svc_safety_init();
-    ASSERT_EQ(1, svc_safety_is_standstill(), "после включения — стоянка");
-    svc_safety_outputs(0, 0, 0);
+    svc_safety_outputs(0, 0, SPEED_MOTION_STOPPED);
     ASSERT_EQ(1, svc_safety_is_standstill(), "ШИМ и цель 0, колёса стоят — стоянка");
-    svc_safety_outputs(120, 200, 0);
+    svc_safety_outputs(120, 200, SPEED_MOTION_MOVING);
     ASSERT_EQ(0, svc_safety_is_standstill(), "ШИМ не ноль — не стоянка");
-    svc_safety_outputs(0, 200, 0);
+    svc_safety_outputs(0, 200, SPEED_MOTION_STOPPED);
     ASSERT_EQ(0, svc_safety_is_standstill(),
               "ШИМ ещё ноль, но цель уже есть — драйверы разрешены, не стоянка");
-    svc_safety_outputs(0, 0, 1);
+    svc_safety_outputs(0, 0, SPEED_MOTION_MOVING);
     ASSERT_EQ(0, svc_safety_is_standstill(), "колёса катятся накатом — не стоянка");
+}
+
+void test_standstill_with_silent_sensors(void) {
+    printf("--- test_standstill_with_silent_sensors ---\n");
+    /* Датчики скорости молчат: колесо без данных — не «стоит». Стоянкой
+       считается момент через SAFETY_COAST_MS после остановки ШИМ. */
+    now_ms = 1000;
+    svc_safety_init();
+    svc_safety_outputs(0, 0, SPEED_MOTION_UNKNOWN);
+    ASSERT_EQ(0, svc_safety_is_standstill(),
+              "сразу после включения — неизвестно, катится ли машина (сброс на ходу)");
+    now_ms += SAFETY_COAST_MS;
+    svc_safety_outputs(0, 0, SPEED_MOTION_UNKNOWN);
+    ASSERT_EQ(1, svc_safety_is_standstill(), "через время наката — стоянка");
+
+    svc_safety_outputs(300, 300, SPEED_MOTION_UNKNOWN);      /* поехали */
+    now_ms += 5000;
+    svc_safety_outputs(0, 0, SPEED_MOTION_UNKNOWN);          /* ШИМ ноль */
+    ASSERT_EQ(0, svc_safety_is_standstill(), "ШИМ только что стал нулём — ещё не стоянка");
+    now_ms += SAFETY_COAST_MS - 10;
+    svc_safety_outputs(0, 0, SPEED_MOTION_UNKNOWN);
+    ASSERT_EQ(0, svc_safety_is_standstill(), "за 10 мс до конца наката — ещё нет");
+    now_ms += 10;
+    ASSERT_EQ(1, svc_safety_is_standstill(), "отсчёт идёт от остановки ШИМ, а не от вызова");
+    svc_safety_outputs(0, 0, SPEED_MOTION_MOVING);
+    ASSERT_EQ(0, svc_safety_is_standstill(), "датчики ожили и видят движение — не стоянка");
 }
 
 int main(void) {
@@ -110,6 +138,7 @@ int main(void) {
     test_rearm_on_settings_change();
     test_rearm_does_not_clear_estop();
     test_standstill();
+    test_standstill_with_silent_sensors();
 
     printf("\n=========================================\n");
     printf("  Results: %d passed, %d failed\n", pass, fail);

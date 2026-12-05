@@ -46,8 +46,16 @@ uint16_t hal_adc_read(uint8_t c) { (void)c; return 0; }
 void     hal_adc_init(void) {}
 
 void     hal_encoder_init(void) {}
+/* Датчики скорости: нет данных (не подключены), колёса стоят или едут.
+   Раньше мок всегда отвечал «нет данных», и ни один тест не проходил
+   через ветку «колёса крутятся» (ревью PR #38). */
+enum { ENC_NONE, ENC_STOPPED, ENC_MOVING };
+static int enc_mode;
 void     hal_encoder_take(encoder_channel_t c, encoder_sample_t *o) {
-    (void)c; o->period_us = 0; o->last_pulse_us = 0; o->pulses = 0; o->has_period = 0;
+    (void)c; o->pulses = 0;
+    o->has_period    = (enc_mode != ENC_NONE);
+    o->period_us     = 12500;                         /* 15 км/ч, если едет */
+    o->last_pulse_us = (enc_mode == ENC_MOVING) ? now_ms * 1000UL : 0;
 }
 uint16_t hal_encoder_glitch_count(encoder_channel_t c) { (void)c; return 0; }
 
@@ -110,6 +118,7 @@ static void power_on(uint16_t gas_adc, uint16_t brake_adc) {
     now_ms = 1000;
     adc[ANALOG_PEDAL_GAS] = gas_adc;
     adc[ANALOG_PEDAL_BRAKE] = brake_adc;
+    enc_mode = ENC_STOPPED;           /* датчики есть, машина стоит */
     /* тот же порядок, что в setup() */
     svc_motor_safe_init();
     cfg_settings_init();
@@ -122,7 +131,12 @@ static void power_on(uint16_t gas_adc, uint16_t brake_adc) {
 }
 
 static void ticks(int n) {
-    for (int i = 0; i < n; i++) { now_ms += 10; app_control_step(); }
+    /* Как планировщик: такт управления 100 Гц, скорость 10 Гц */
+    for (int i = 0; i < n; i++) {
+        now_ms += 10;
+        app_control_step();
+        if ((now_ms / 10) % 10 == 0) svc_speed_update();
+    }
 }
 
 static void send(uint8_t cmd, const uint8_t *pl, uint8_t n) {
@@ -278,7 +292,9 @@ void test_bench_outputs_under_estop(void) {
     tx_len = 0;
     send(CMD_BENCH_OUTPUTS, &bits, 1); ticks(1);
     ASSERT_EQ(ERR_NEED_ESTOP, last_nack(CMD_BENCH_OUTPUTS), "без E-STOP — отказ");
-    send(CMD_EMERGENCY_STOP, NULL, 0); ticks(2);
+    /* Датчики скорости опрашиваются 10 раз в секунду: до первого опроса
+       движение неизвестно и стенд ждал бы время наката. */
+    send(CMD_EMERGENCY_STOP, NULL, 0); ticks(20);
     send(CMD_BENCH_OUTPUTS, &bits, 1); ticks(2);
     ASSERT_EQ(bits, q595, "под E-STOP биты стенда на выходах 595");
     ASSERT_EQ(0, pwm_out, "ШИМ при этом ноль");
@@ -295,10 +311,56 @@ void test_bench_outputs_under_estop(void) {
     ASSERT_EQ(0x00, q595, "снятие E-STOP вернуло безопасный шаблон");
 }
 
+void test_bench_waits_when_speed_unknown(void) {
+    printf("--- test_bench_waits_when_speed_unknown ---\n");
+    /* Датчики скорости не подключены: «колёса стоят» узнать неоткуда.
+       Раньше отсутствие данных считалось стоянкой, и BRAKE через стенд
+       принимался через 0,3 с после E-STOP на скорости, пока машина ещё
+       катилась (ревью PR #38). Теперь без данных стоянка — не раньше
+       чем через SAFETY_COAST_MS после остановки ШИМ. */
+    power_on(10, 10);
+    enc_mode = ENC_NONE;
+    ticks(5);
+    adc[ANALOG_PEDAL_GAS] = 900; ticks(200);
+    ASSERT_TRUE(pwm_out > 0, "едем");
+    send(CMD_EMERGENCY_STOP, NULL, 0); ticks(40);
+    ASSERT_EQ(0, pwm_out, "через 0,4 с после E-STOP ШИМ ноль");
+    uint8_t brake = (uint8_t)(BIT(HC595_BIT_BRAKE_LEFT) | BIT(HC595_BIT_BRAKE_RIGHT));
+    tx_len = 0;
+    send(CMD_BENCH_OUTPUTS, &brake, 1); ticks(1);
+    ASSERT_EQ(ERR_NOT_STOPPED, last_nack(CMD_BENCH_OUTPUTS),
+              "скорость неизвестна, ШИМ ноль только что — машина может катиться");
+    ASSERT_EQ(0x00, q595, "BRAKE не выставлен");
+    send(CMD_SAVE_SETTINGS, NULL, 0); ticks(1);
+    ASSERT_EQ(ERR_NOT_STOPPED, last_nack(CMD_SAVE_SETTINGS), "SAVE — тоже");
+    ticks((int)(SAFETY_COAST_MS / 10));
+    tx_len = 0;
+    send(CMD_BENCH_OUTPUTS, &brake, 1); ticks(1);
+    ASSERT_TRUE(acked(CMD_BENCH_OUTPUTS), "после времени наката — стоянка, стенд принят");
+    ASSERT_EQ(brake, q595, "биты стенда на выходах");
+}
+
+void test_bench_at_known_standstill_and_motion(void) {
+    printf("--- test_bench_at_known_standstill_and_motion ---\n");
+    power_on(10, 10);
+    ticks(5);
+    adc[ANALOG_PEDAL_GAS] = 900; enc_mode = ENC_MOVING; ticks(200);
+    send(CMD_EMERGENCY_STOP, NULL, 0); ticks(40);
+    ASSERT_EQ(0, pwm_out, "ШИМ ноль");
+    uint8_t brake = (uint8_t)(BIT(HC595_BIT_BRAKE_LEFT) | BIT(HC595_BIT_BRAKE_RIGHT));
+    tx_len = 0;
+    send(CMD_BENCH_OUTPUTS, &brake, 1); ticks(1);
+    ASSERT_EQ(ERR_NOT_STOPPED, last_nack(CMD_BENCH_OUTPUTS), "датчики видят накат — отказ");
+    enc_mode = ENC_STOPPED; ticks(20);
+    tx_len = 0;
+    send(CMD_BENCH_OUTPUTS, &brake, 1); ticks(1);
+    ASSERT_TRUE(acked(CMD_BENCH_OUTPUTS), "датчики видят остановку — ждать не нужно");
+}
+
 void test_reset_defaults_at_standstill_rearms(void) {
     printf("--- test_reset_defaults_at_standstill_rearms ---\n");
     power_on(10, 10);
-    ticks(5);
+    ticks(20);                         /* первый опрос датчиков скорости */
     send(CMD_RESET_DEFAULTS, NULL, 0); ticks(1);
     ASSERT_TRUE(acked(CMD_RESET_DEFAULTS), "на стоянке сброс принят");
     adc[ANALOG_PEDAL_GAS] = 900; ticks(100);
@@ -323,6 +385,8 @@ int main(void) {
     test_save_refused_while_driving();
     test_save_refused_on_first_tick_of_gas();
     test_bench_outputs_under_estop();
+    test_bench_waits_when_speed_unknown();
+    test_bench_at_known_standstill_and_motion();
     test_reset_defaults_at_standstill_rearms();
 
     printf("\n=========================================\n");

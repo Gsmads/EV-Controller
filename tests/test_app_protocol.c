@@ -103,7 +103,7 @@ static void reset_all(void) {
     svc_speed_init();
     svc_safety_init();
     svc_safety_update(0);                /* газ отпущен: DRIVE */
-    svc_safety_outputs(0, 0, 0);         /* стоим */
+    svc_safety_outputs(0, 0, SPEED_MOTION_STOPPED);   /* стоим */
     bench_on_mock = bench_bits_mock = 0;
     app_protocol_set_telemetry_source(NULL);
     app_protocol_init();
@@ -652,15 +652,15 @@ void test_estop_release_refused_with_gas(void) {
 void test_save_and_reset_only_at_standstill(void) {
     printf("--- test_save_and_reset_only_at_standstill ---\n");
     reset_all();
-    svc_safety_outputs(250, 300, 0);            /* ШИМ 250: едем */
+    svc_safety_outputs(250, 300, SPEED_MOTION_MOVING); /* ШИМ 250: едем */
     send_cmd(CMD_SAVE_SETTINGS, NULL, 0);
     ASSERT_EQ(ERR_NOT_STOPPED, nack_code_for(CMD_SAVE_SETTINGS), "SAVE на ходу — отказ");
     send_cmd(CMD_RESET_DEFAULTS, NULL, 0);
     ASSERT_EQ(ERR_NOT_STOPPED, nack_code_for(CMD_RESET_DEFAULTS), "сброс на ходу — отказ");
-    svc_safety_outputs(0, 0, 1);                /* ШИМ 0, но катимся накатом */
+    svc_safety_outputs(0, 0, SPEED_MOTION_MOVING);    /* ШИМ 0, но катимся накатом */
     send_cmd(CMD_SAVE_SETTINGS, NULL, 0);
     ASSERT_EQ(ERR_NOT_STOPPED, nack_code_for(CMD_SAVE_SETTINGS), "накат — тоже не стоянка");
-    svc_safety_outputs(0, 0, 0);                /* стоим */
+    svc_safety_outputs(0, 0, SPEED_MOTION_STOPPED);   /* стоим */
     send_cmd(CMD_SAVE_SETTINGS, NULL, 0);
     ASSERT_EQ(1, find_response(RSP_ACK) >= 0, "на стоянке SAVE принят");
     send_cmd(CMD_RESET_DEFAULTS, NULL, 0);
@@ -688,7 +688,7 @@ void test_bench_only_under_estop(void) {
     ASSERT_EQ(ERR_NEED_ESTOP, nack_code_for(CMD_BENCH_OUTPUTS), "без E-STOP стенд запрещён");
     ASSERT_EQ(0, bench_on_mock, "режим стенда не включился");
     send_cmd(CMD_EMERGENCY_STOP, NULL, 0);
-    svc_safety_outputs(0, 0, 0);
+    svc_safety_outputs(0, 0, SPEED_MOTION_STOPPED);
     send_cmd(CMD_BENCH_OUTPUTS, &bits, 1);
     ASSERT_EQ(1, bench_on_mock, "под E-STOP на стоянке — включён");
     ASSERT_EQ(0x04, bench_bits_mock, "с переданными битами");
@@ -703,7 +703,7 @@ void test_bench_refusal_names_the_reason(void) {
        нажал и видит (CLAUDE.md §7: показывать настоящую причину). */
     reset_all();
     send_cmd(CMD_EMERGENCY_STOP, NULL, 0);
-    svc_safety_outputs(0, 0, 1);                /* ШИМ 0, катимся накатом */
+    svc_safety_outputs(0, 0, SPEED_MOTION_MOVING);    /* ШИМ 0, катимся накатом */
     uint8_t bits = 0x04;
     send_cmd(CMD_BENCH_OUTPUTS, &bits, 1);
     ASSERT_EQ(ERR_NOT_STOPPED, nack_code_for(CMD_BENCH_OUTPUTS), "E-STOP есть, но катимся — 0x06");
