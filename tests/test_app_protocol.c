@@ -696,6 +696,20 @@ void test_bench_only_under_estop(void) {
     ASSERT_EQ(0, bench_on_mock, "снятие E-STOP выключает стенд");
 }
 
+void test_bench_refusal_names_the_reason(void) {
+    printf("--- test_bench_refusal_names_the_reason ---\n");
+    /* E-STOP уже защёлкнут, но колёса ещё катятся: отказ должен говорить
+       «не стоим» (0x06), а не «нужен E-STOP» (0x08) — его оператор уже
+       нажал и видит (CLAUDE.md §7: показывать настоящую причину). */
+    reset_all();
+    send_cmd(CMD_EMERGENCY_STOP, NULL, 0);
+    svc_safety_outputs(0, 0, 1);                /* ШИМ 0, катимся накатом */
+    uint8_t bits = 0x04;
+    send_cmd(CMD_BENCH_OUTPUTS, &bits, 1);
+    ASSERT_EQ(ERR_NOT_STOPPED, nack_code_for(CMD_BENCH_OUTPUTS), "E-STOP есть, но катимся — 0x06");
+    ASSERT_EQ(0, bench_on_mock, "режим стенда не включился");
+}
+
 static void fake_telemetry(telemetry_packet_t *t) {
     memset(t, 0, sizeof(*t));
     t->faults = 0x0001;
@@ -750,6 +764,7 @@ int main(void) {
     test_save_and_reset_only_at_standstill();
     test_set_param_rearms_interlock();
     test_bench_only_under_estop();
+    test_bench_refusal_names_the_reason();
     test_get_telemetry();
 
     printf("\n=========================================\n");

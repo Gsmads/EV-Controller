@@ -172,9 +172,14 @@ static void handle_bench_outputs(const uint8_t *payload, uint8_t len)
     }
     /* Произвольные биты 595 — только под защёлкнутым E-STOP и на стоянке:
        BRAKE на ходу жжёт ключи драйвера (паспорт ZS-X11H), а снятый STOP
-       при ненулевом ШИМ — это езда. */
-    if (svc_safety_get_state() != SAFETY_ESTOP || !svc_safety_is_standstill()) {
+       при ненулевом ШИМ — это езда. Причины отказа разные, и оператор
+       должен видеть настоящую: E-STOP он, может быть, уже нажал. */
+    if (svc_safety_get_state() != SAFETY_ESTOP) {
         send_nack(CMD_BENCH_OUTPUTS, ERR_NEED_ESTOP);
+        return;
+    }
+    if (!svc_safety_is_standstill()) {
+        send_nack(CMD_BENCH_OUTPUTS, ERR_NOT_STOPPED);
         return;
     }
     svc_motor_bench(1, payload[0]);
