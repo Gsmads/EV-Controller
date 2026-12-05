@@ -34,10 +34,8 @@ void app_control_step(void)
     svc_pedals_update();
     uint16_t gas = svc_pedals_get_gas();
 
-    /* 3. Супервизор. Колёса «едут», пока svc_speed видит импульсы:
-       накат без ШИМ — тоже не стоянка. */
-    uint8_t moving = svc_speed_is_stopped() ? 0 : 1;
-    safety_state_t st = svc_safety_update(gas, svc_ramp_get_current(), moving);
+    /* 3. Супервизор: можно ли ехать. */
+    safety_state_t st = svc_safety_update(gas);
 
     /* 4. Цель. Решает супервизор, а не педаль: в LOCKED и ESTOP цель 0,
        в ESTOP ещё и максимальный темп тормоза мимо комбинатора. */
@@ -57,6 +55,12 @@ void app_control_step(void)
        во время спада после E-STOP; стоим и газа нет — STOP. */
     motor_out_t out = (pwm > 0 || target > 0) ? MOTOR_OUT_DRIVE : MOTOR_OUT_SAFE;
     svc_motor_apply(out, pwm);
+
+    /* 7. Признак стоянки — по выходам, которые только что выставлены.
+       Колёса «едут», пока svc_speed видит импульсы: накат без ШИМ — тоже
+       не стоянка. */
+    uint8_t moving = svc_speed_is_stopped() ? 0 : 1;
+    svc_safety_outputs(pwm, target, moving);
 
     last_target = target;
 }

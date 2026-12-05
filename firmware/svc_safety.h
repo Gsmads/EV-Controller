@@ -33,14 +33,24 @@ typedef enum {
 void svc_safety_init(void);
 
 /**
- * @brief Обновить супервизор (100 Гц, в начале такта управления)
+ * @brief Начало такта: переходы состояний по газу (100 Гц)
  * @param gas_effective  газ после комбинатора, 0–1023
- * @param pwm_current    текущий ШИМ после рампы (прошлый такт)
- * @param wheels_moving  1, если хоть одно колесо даёт импульсы скорости
  * @return состояние на этот такт
  */
-safety_state_t svc_safety_update(uint16_t gas_effective, uint16_t pwm_current,
-                                 uint8_t wheels_moving);
+safety_state_t svc_safety_update(uint16_t gas_effective);
+
+/**
+ * @brief Конец такта: что выставлено на выходах (100 Гц)
+ *
+ * Вызывается после svc_motor_apply. Поэтому признак стоянки описывает
+ * выходы, которые действуют прямо сейчас, и команды следующего такта
+ * (SAVE, сброс настроек, стенд) проверяют именно их. Раньше признак
+ * считался в начале такта по ШИМ позапрошлого такта и отставал на такт.
+ * @param pwm            ШИМ этого такта после рампы
+ * @param target         цель ШИМ этого такта
+ * @param wheels_moving  1, если хоть одно колесо даёт импульсы скорости
+ */
+void svc_safety_outputs(uint16_t pwm, uint16_t target, uint8_t wheels_moving);
 
 /** Защёлкнуть E-STOP. Из любого состояния. */
 void svc_safety_estop(void);
@@ -59,7 +69,7 @@ void svc_safety_rearm(void);
 /** Текущее состояние */
 safety_state_t svc_safety_get_state(void);
 
-/** @return 1, если ШИМ ноль и колёса не крутятся (по последнему update) */
+/** @return 1, если ШИМ и цель ноль и колёса не крутятся (конец прошлого такта) */
 uint8_t svc_safety_is_standstill(void);
 
 /** Биты SAFETY_FAULT_* для телеметрии */

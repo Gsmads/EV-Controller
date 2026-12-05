@@ -249,6 +249,27 @@ void test_save_refused_while_driving(void) {
     ASSERT_TRUE(acked(CMD_SAVE_SETTINGS), "на стоянке — принят");
 }
 
+void test_save_refused_on_first_tick_of_gas(void) {
+    printf("--- test_save_refused_on_first_tick_of_gas ---\n");
+    /* Признак стоянки должен описывать выходы, которые действуют сейчас.
+       Раньше он считался в начале такта по ШИМ позапрошлого такта, и SAVE
+       в первом такте после нажатия газа получал ACK при ШИМ > 0 и снятом
+       STOP, а запись EEPROM замораживала этот ШИМ до 0,7 с (AUDIT S-9). */
+    power_on(10, 10);
+    ticks(5);
+    adc[ANALOG_PEDAL_GAS] = 900;
+    int n = 0;
+    while (pwm_out == 0 && n < 20) { ticks(1); n++; }
+    ASSERT_TRUE(pwm_out > 0, "газ нажат — ШИМ пошёл");
+    ASSERT_EQ(DRIVE, q595, "драйверы разрешены");
+    tx_len = 0;
+    send(CMD_SAVE_SETTINGS, NULL, 0); ticks(1);
+    ASSERT_EQ(ERR_NOT_STOPPED, last_nack(CMD_SAVE_SETTINGS),
+              "первый же такт с ШИМ > 0 — уже не стоянка");
+    send(CMD_RESET_DEFAULTS, NULL, 0); ticks(1);
+    ASSERT_EQ(ERR_NOT_STOPPED, last_nack(CMD_RESET_DEFAULTS), "сброс настроек — тоже");
+}
+
 void test_bench_outputs_under_estop(void) {
     printf("--- test_bench_outputs_under_estop ---\n");
     power_on(10, 10);
@@ -300,6 +321,7 @@ int main(void) {
     test_estop_holds_against_gas();
     test_estop_release_rules();
     test_save_refused_while_driving();
+    test_save_refused_on_first_tick_of_gas();
     test_bench_outputs_under_estop();
     test_reset_defaults_at_standstill_rearms();
 

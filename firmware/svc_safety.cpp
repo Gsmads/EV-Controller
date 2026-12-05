@@ -13,17 +13,21 @@ void svc_safety_init(void)
     standstill = 1;
 }
 
-safety_state_t svc_safety_update(uint16_t gas_effective, uint16_t pwm_current,
-                                 uint8_t wheels_moving)
+safety_state_t svc_safety_update(uint16_t gas_effective)
 {
-    standstill = (pwm_current == 0 && !wheels_moving) ? 1 : 0;
-
     /* Блокировка снимается, когда газ хоть раз стал нулём. E-STOP так
        не снимается: только svc_safety_estop_release(). */
     if (state == SAFETY_LOCKED && gas_effective == 0) {
         state = SAFETY_DRIVE;
     }
     return state;
+}
+
+void svc_safety_outputs(uint16_t pwm, uint16_t target, uint8_t wheels_moving)
+{
+    /* Цель тоже учитывается: в такте, где газ уже нажат, а рампа ещё
+       не сдвинула ШИМ с нуля, драйверы уже разрешены (svc_motor). */
+    standstill = (pwm == 0 && target == 0 && !wheels_moving) ? 1 : 0;
 }
 
 void svc_safety_estop(void)
