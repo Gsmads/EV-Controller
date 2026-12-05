@@ -127,8 +127,10 @@ static void handle_set_mode(const uint8_t *payload, uint8_t len)
         send_nack(CMD_SET_MODE, ERR_BAD_MODE);
         return;
     }
-    /* TODO: интеграция с svc_drive_mode в MVP-3+ */
-    send_ack(CMD_SET_MODE);
+    /* Автомата режимов ещё нет: машина всегда едет по профилю Eco.
+       Раньше здесь был ACK, и веб показывал режим, которого нет (AUDIT
+       B-4). Честный ответ — «не реализовано» (заход 2). */
+    send_nack(CMD_SET_MODE, ERR_NOT_IMPLEMENTED);
 }
 
 static void handle_emergency_stop(void)
@@ -210,6 +212,7 @@ static void dispatch_packet(const uint8_t *packet, uint8_t len)
         case CMD_RESET_DEFAULTS:    handle_reset_defaults();                         break;
         case CMD_RESET_ODOMETER:    handle_reset_odometer();                         break;
         case CMD_GET_TELEMETRY:     send_ack(CMD_GET_TELEMETRY);                    break;
+        case CMD_SET_TELEM_RATE:    send_nack(cmd, ERR_NOT_IMPLEMENTED);            break;
         case CMD_PING:              send_packet(RSP_PONG, NULL, 0);                 break;
         default:                    send_nack(cmd, ERR_UNKNOWN_CMD);                break;
     }

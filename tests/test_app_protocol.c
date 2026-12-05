@@ -497,6 +497,59 @@ void test_two_frames_back_to_back(void) {
     ASSERT_EQ(2, count, "два кадра подряд дали два ответа");
 }
 
+
+/* ====================================================================
+ *  Честные отказы (CLAUDE.md §7: не отвечать ACK на невыполненное)
+ * ==================================================================== */
+
+/** Найти NACK и вернуть его код ошибки; -1, если NACK нет. */
+static int nack_code_for(uint8_t cmd) {
+    uint8_t pl[8]; uint8_t pl_len = 0;
+    if (!find_response_ex(RSP_NACK, pl, &pl_len) || pl_len != 2 || pl[0] != cmd) return -1;
+    return pl[1];
+}
+
+void test_set_mode_is_not_implemented(void) {
+    printf("--- test_set_mode_is_not_implemented ---\n");
+    /* Режим из допустимого диапазона: раньше команда получала ACK и не
+       делала ничего (AUDIT B-4). Пока режимов нет, честный ответ —
+       «не реализовано», и веб обязан его показать. */
+    reset_all();
+    uint8_t f[16];
+    uint8_t mode = DRIVE_MODE_SPORT;
+    uint16_t n = build(f, CMD_SET_MODE, &mode, 1);
+    feed(f, n);
+    ASSERT_EQ(-1, find_response(RSP_ACK), "на смену режима нет ACK");
+    ASSERT_EQ(ERR_NOT_IMPLEMENTED, nack_code_for(CMD_SET_MODE),
+              "смена режима: NACK «не реализовано»");
+}
+
+void test_set_mode_out_of_range_still_bad_mode(void) {
+    printf("--- test_set_mode_out_of_range_still_bad_mode ---\n");
+    /* Неверный аргумент остаётся ошибкой аргумента: код «не реализовано»
+       не должен маскировать испорченную команду. */
+    reset_all();
+    uint8_t f[16];
+    uint8_t mode = DRIVE_MODE_COUNT;
+    uint16_t n = build(f, CMD_SET_MODE, &mode, 1);
+    feed(f, n);
+    ASSERT_EQ(ERR_BAD_MODE, nack_code_for(CMD_SET_MODE),
+              "режим вне таблицы: NACK «неверный режим»");
+}
+
+void test_set_telem_rate_is_not_implemented(void) {
+    printf("--- test_set_telem_rate_is_not_implemented ---\n");
+    /* Команда объявлена в протоколе и вызывается из веба, но не
+       исполняется. Это не «неизвестная команда», а «не реализовано». */
+    reset_all();
+    uint8_t f[16];
+    uint8_t hz = 10;
+    uint16_t n = build(f, CMD_SET_TELEM_RATE, &hz, 1);
+    feed(f, n);
+    ASSERT_EQ(ERR_NOT_IMPLEMENTED, nack_code_for(CMD_SET_TELEM_RATE),
+              "SET_TELEM_RATE: NACK «не реализовано»");
+}
+
 int main(void) {
     printf("=========================================\n");
     printf("  app_protocol Unit Tests\n");
@@ -519,6 +572,9 @@ int main(void) {
     test_set_param_out_of_range_nacked();
     test_set_param_valid_acked();
     test_two_frames_back_to_back();
+    test_set_mode_is_not_implemented();
+    test_set_mode_out_of_range_still_bad_mode();
+    test_set_telem_rate_is_not_implemented();
 
     printf("\n=========================================\n");
     printf("  Results: %d passed, %d failed\n", pass, fail);

@@ -445,6 +445,11 @@ button { font: inherit; cursor: pointer; border: none; background: none; color: 
   background: var(--bg-deep); color: var(--accent-current);
   border-color: var(--accent-current);
 }
+/* Отказ контроллера на последнюю смену режима */
+.mode-nack {
+  grid-column: 1 / -1; min-height: 14px;
+  font-size: 10px; color: var(--accent-warning);
+}
 
 /* Action buttons */
 .action-buttons { display: flex; gap: 16px; align-items: stretch; }

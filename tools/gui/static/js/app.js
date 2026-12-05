@@ -2,7 +2,7 @@
  * app.js — точка входа: собирает виджеты, подключает транспорт к store
  */
 import { Transport } from './transport.js';
-import { Protocol }  from './protocol.js';
+import { Protocol, describeNack }  from './protocol.js';
 import { Store }     from './store.js';
 
 import { HeaderWidget }       from './widgets/header.js';
@@ -51,9 +51,14 @@ transport.addEventListener('message', (e) => {
     case 'ack':
       // тихо
       break;
-    case 'nack':
-      store.appendLog(`[NACK] cmd=0x${msg.cmd.toString(16)} err=0x${msg.err.toString(16)}`);
+    case 'nack': {
+      const text = describeNack(msg.cmd, msg.err);
+      store.appendLog(`[NACK] ${text}`);
+      // Последний отказ виден виджетам: кнопка, получившая отказ, обязана
+      // показать его, а не делать вид, что команда выполнена.
+      store.update({ ui: { lastNack: { cmd: msg.cmd, err: msg.err, text, at: Date.now() } } });
       break;
+    }
     case 'pong':
       store.appendLog('[PONG]');
       break;
