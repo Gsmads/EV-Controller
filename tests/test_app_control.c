@@ -421,11 +421,19 @@ void test_direction_polarity_only_at_standstill(void) {
     enc_mode = ENC_STOPPED; ticks(20);
     tx_len = 0;
     set_param_u8(off, 3); ticks(1);
+#if BOARD_595_LAYOUT_CONFIRMED
     ASSERT_TRUE(acked(CMD_SET_PARAM), "на стоянке — принято");
     settle();
     adc[ANALOG_PEDAL_GAS] = 900; ticks(20);
     ASSERT_EQ(DRIVE | BIT(HC595_BIT_DIR_LEFT) | BIT(HC595_BIT_DIR_RIGHT), q595,
               "новая полярность — со следующего старта");
+#else
+    /* Раскладка 595 не подтверждена прозвонкой A-2: полярность заперта
+       в нуле (BOARD_595_LAYOUT_CONFIRMED). Защёлку полярности на стоянке
+       проверяет test_svc_motor. */
+    ASSERT_EQ(ERR_PARAM_RANGE, last_nack(CMD_SET_PARAM),
+              "до прозвонки A-2 полярность не меняется и на стоянке");
+#endif
 }
 
 void test_bench_is_a_held_command(void) {

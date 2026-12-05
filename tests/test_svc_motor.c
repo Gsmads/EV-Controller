@@ -12,6 +12,7 @@
  */
 #include <stdio.h>
 #include <string.h>
+#include <stddef.h>
 #include "../firmware/svc_motor.h"
 #include "../firmware/hal_pwm.h"
 #include "../firmware/hal_gpio.h"
@@ -144,15 +145,34 @@ void test_drive_pattern_safe_under_block_diagram_mapping(void) {
     printf("--- test_drive_pattern_safe_under_block_diagram_mapping ---\n");
     /* Блок-схема раскладывает биты иначе, чем лист (AUDIT H-6):
        Q0 R_EN, Q1 L_EN, Q2..Q4 ~DIR/BRAKE/~STOP верхнего, Q5..Q7 — нижнего.
-       Если права блок-схема, шаблон «ехать» с умолчаниями не должен
-       разрешить ни один драйвер и не включить ни один тормоз или EN. */
-    reset_all();
-    uint8_t p = svc_motor_drive_pattern();
-    ASSERT_EQ(0, (p >> 4) & 1, "~STOP верхнего (Q4) остаётся активным");
-    ASSERT_EQ(0, (p >> 7) & 1, "~STOP нижнего (Q7) остаётся активным");
-    ASSERT_EQ(0, (p >> 3) & 1, "BRAKE верхнего (Q3) выключен");
-    ASSERT_EQ(0, (p >> 6) & 1, "BRAKE нижнего (Q6) выключен");
-    ASSERT_EQ(0, p & 0x03, "R_EN и L_EN (Q0, Q1) выключены");
+       Если права блок-схема, шаблон «ехать» не должен разрешить ни один
+       драйвер и не включить ни один тормоз или EN — при любой полярности,
+       которую примет реестр. Значения 1 и 3 сняли бы ~STOP верхнего (Q4),
+       2 и 3 включили бы L_EN руля (Q1): одно колесо поехало бы, машина
+       развернулась на месте (ревью PR #38). Пока раскладка не подтверждена
+       прозвонкой A-2, реестр принимает только 0. */
+    for (uint8_t v = 0; v <= 3; v++) {
+        reset_all();
+        uint8_t accepted = (cfg_settings_set_field(
+            (uint16_t)offsetof(settings_t, motor_fwd_dir_high), &v, 1) == 0);
+        svc_motor_apply(MOTOR_OUT_SAFE, 0);         /* полярность берётся на стоянке */
+        uint8_t p = svc_motor_drive_pattern();
+        char msg[96];
+        snprintf(msg, sizeof msg, "0x0702=%u: ~STOP верхнего (Q4) активен", v);
+        ASSERT_EQ(0, (p >> 4) & 1, msg);
+        snprintf(msg, sizeof msg, "0x0702=%u: ~STOP нижнего (Q7) активен", v);
+        ASSERT_EQ(0, (p >> 7) & 1, msg);
+        snprintf(msg, sizeof msg, "0x0702=%u: BRAKE (Q3, Q6) выключены", v);
+        ASSERT_EQ(0, p & 0x48, msg);
+        snprintf(msg, sizeof msg, "0x0702=%u: R_EN и L_EN (Q0, Q1) выключены", v);
+        ASSERT_EQ(0, p & 0x03, msg);
+#if !BOARD_595_LAYOUT_CONFIRMED
+        snprintf(msg, sizeof msg, "0x0702=%u: до прозвонки A-2 реестр принимает только 0", v);
+        ASSERT_EQ(v == 0, accepted, msg);
+#else
+        (void)accepted;
+#endif
+    }
 }
 
 void test_apply_drive_orders_595_before_pwm(void) {
