@@ -25,7 +25,7 @@ Nano через USB-UART, отображает телеметрию в реал�
 ```
   ┌────────────┐   USB-UART     ┌──────────┐   WebSocket    ┌─────────┐
   │  Arduino   │ ◀═══════════▶  │  server  │ ◀════════════▶ │ browser │
-  │  Nano      │  9600 baud     │  (.py)   │  port 8765     │  (JS)   │
+  │  Nano      │ 250000 baud    │  (.py)   │  port 8765     │  (JS)   │
   │            │  binary proto  │          │  JSON          │         │
   └────────────┘                │ + HTTP   │                │         │
                                 │  :8000   │ ────statics─▶  │         │
@@ -144,7 +144,7 @@ python server.py                   # автопоиск Arduino
 
 Опции:
 ```bash
-python server.py --port /dev/ttyUSB0 --baud 9600
+python server.py --port /dev/ttyUSB0             # 250000 бод, как в прошивке
 python server.py --port COM3                    # Windows
 python server.py --ws-port 8765 --http-port 8000
 python server.py -v                              # verbose log

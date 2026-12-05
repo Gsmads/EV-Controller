@@ -9,7 +9,7 @@ EV Controller — WebSocket Server
 
     ┌──────────────┐   USB-UART    ┌──────────┐   WebSocket   ┌─────────┐
     │  Arduino     │ ◀══════════▶  │  server  │ ◀══════════▶  │ browser │
-    │  Nano        │  9600 baud    │  (this)  │  port 8765    │  (JS)   │
+    │  Nano        │ 250000 baud   │  (this)  │  port 8765    │  (JS)   │
     │  binary proto│               │          │  JSON proto   │         │
     └──────────────┘               └──────────┘               └─────────┘
 
@@ -26,7 +26,7 @@ EV Controller — WebSocket Server
 Запуск:
     python server.py                          # автопоиск порта
     python server.py --port /dev/ttyUSB0      # явный порт
-    python server.py --port COM3 --baud 9600  # Windows
+    python server.py --port COM3              # Windows; скорость 250000 (ADR-0015)
     python server.py --ws-port 8765           # другой порт WebSocket
 """
 
@@ -54,6 +54,7 @@ except ImportError:
 # ============================================================================
 
 PROTO_DELIMITER = 0x00
+UART_BAUD_DEFAULT = 250000        # cfg_board.h, ADR-0015
 PROTO_MAX_PAYLOAD = 60
 PROTO_MAX_PACKET = 1 + PROTO_MAX_PAYLOAD + 2      # cmd + payload + CRC = 63
 PROTO_MAX_ENCODED = PROTO_MAX_PACKET + 1          # COBS: +1 байт = 64
@@ -457,6 +458,7 @@ class EVServer:
             'type': 'status',
             'state': state,
             'port': self.port_name,
+            'baud': self.baud,
             'error': error,
         })
 
@@ -517,8 +519,10 @@ def main():
         description="EV Controller WebSocket server (Serial ↔ WebSocket bridge)")
     parser.add_argument("--port", "-p", type=str, default=None,
                         help="Serial-порт (автопоиск если не указан)")
-    parser.add_argument("--baud", "-b", type=int, default=9600,
-                        help="Скорость Serial (по умолчанию 9600)")
+    # Скорость обязана совпадать с прошивкой: UART_BAUD_DEFAULT в
+    # firmware/cfg_board.h (ADR-0015). При 9600 мост с платой не говорит.
+    parser.add_argument("--baud", "-b", type=int, default=UART_BAUD_DEFAULT,
+                        help=f"Скорость Serial (по умолчанию {UART_BAUD_DEFAULT}, как в прошивке)")
     parser.add_argument("--ws-host", type=str, default="localhost",
                         help="Хост WebSocket-сервера")
     parser.add_argument("--ws-port", type=int, default=8765,

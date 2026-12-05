@@ -42,7 +42,8 @@ transport.addEventListener('message', (e) => {
       break;
     case 'status':
       store.update({
-        connection: { connected: msg.state === 'connected', port: msg.port, error: msg.error }
+        connection: { connected: msg.state === 'connected', port: msg.port,
+                      baud: msg.baud, error: msg.error }
       });
       break;
     case 'log':
