@@ -484,6 +484,13 @@ button { font: inherit; cursor: pointer; border: none; background: none; color: 
   0%, 100% { opacity: 0; transform: scale(1); }
   50%      { opacity: 0.6; transform: scale(1.04); }
 }
+/* Дошла ли команда E-STOP до контроллера */
+.estop-wrap { display: flex; flex-direction: column; gap: 4px; height: 100%; }
+.estop-wrap .btn-estop { flex: 1; height: auto; }
+.estop-status { min-height: 14px; font-size: 10px; color: var(--text-secondary); text-align: center; }
+.estop-status[data-kind="confirmed"] { color: var(--accent-success); }
+.estop-status[data-kind="pending"]   { color: var(--accent-warning); }
+.estop-status[data-kind="failed"]    { color: var(--accent-danger); font-weight: 700; }
 
 /* Scrollbars */
 ::-webkit-scrollbar { width: 8px; height: 8px; }

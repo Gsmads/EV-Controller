@@ -46,6 +46,11 @@ export class ChartsWidget {
     this.container = container;
     this.store = store;
     this.charts = [];
+    if (typeof Chart === 'undefined') {
+      // Chart.js грузится с CDN и без интернета недоступен. Это не повод
+      // ронять остальной интерфейс: графики просто не показываются.
+      throw new Error('Chart.js не загрузился (нет интернета?)');
+    }
     this._build();
     this._unsubscribe = store.subscribe((s) => this._push(s));
   }

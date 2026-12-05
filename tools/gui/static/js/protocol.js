@@ -25,8 +25,9 @@ export class Protocol {
     this.transport.send({ cmd: 'releaseControl' });
   }
 
+  /** @returns {boolean} false — мост недоступен, команда не ушла */
   emergencyStop() {
-    this.transport.send({ cmd: 'emergencyStop' });
+    return this.transport.send({ cmd: 'emergencyStop' });
   }
 
   // ====== Режимы вождения ======
