@@ -517,3 +517,4 @@ button { font: inherit; cursor: pointer; border: none; background: none; color: 
 }
 .bench-actions button:disabled { opacity: 0.5; }
 .bench-hint { margin-top: 4px; font-size: 10px; color: var(--text-dim); }
+.bench-warn { margin-top: 4px; font-size: 10px; color: var(--accent-warning); }

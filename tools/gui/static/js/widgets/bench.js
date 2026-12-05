@@ -45,6 +45,9 @@ export class BenchWidget {
         <button data-bench-off>Выключить</button>
       </div>
       <div class="bench-hint" data-bench-hint></div>
+      <div class="bench-warn">Снятый ~STOP 595 держит и через сброс MCU.
+        На нынешней плате сброс — это полный газ (AUDIT H-1): колёса
+        вывешены, мост во время замера не переподключать.</div>
     `;
     this.$boxes = [...this.container.querySelectorAll('[data-q]')];
     this.$apply = this.container.querySelector('[data-bench-apply]');
