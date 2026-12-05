@@ -208,7 +208,8 @@ typedef struct __attribute__((packed)) {
 typedef enum {
     ADC_MAP_OK          = 0,  /**< Карта каналов пригодна */
     ADC_MAP_OUT_OF_RANGE= 1,  /**< Канал больше либо равен ADC_CHANNEL_COUNT */
-    ADC_MAP_DUPLICATE   = 2   /**< Два сигнала на одном канале */
+    ADC_MAP_DUPLICATE   = 2,  /**< Два сигнала на одном канале */
+    ADC_MAP_RESERVED    = 3   /**< Канал занят платой (A4/A5 — I2C) */
 } adc_map_status_t;
 
 /**
