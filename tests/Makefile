@@ -53,7 +53,7 @@ test_svc_motor: test_svc_motor.c $(FW)/svc_motor.cpp $(FW)/cfg_settings.cpp $(FW
 test_app_control: test_app_control.c $(FW)/app_control.cpp $(FW)/app_protocol.cpp $(FW)/svc_safety.cpp $(FW)/svc_motor.cpp $(FW)/drv_hc595.cpp $(FW)/svc_pedals.cpp $(FW)/svc_ramp.cpp $(FW)/svc_speed.cpp $(FW)/cfg_settings.cpp $(FW)/cfg_params.cpp $(FW)/util_crc.cpp $(FW)/util_cobs.cpp $(FW)/util_math.cpp $(FW)/util_rom.cpp
 	$(CXX) $(CXXFLAGS) -I$(FW) -o $@ $^
 
-test_svc_safety: test_svc_safety.c $(FW)/svc_safety.cpp
+test_svc_safety: test_svc_safety.c $(FW)/svc_safety.cpp $(FW)/cfg_settings.cpp $(FW)/cfg_params.cpp $(FW)/util_crc.cpp $(FW)/util_rom.cpp
 	$(CXX) $(CXXFLAGS) -I$(FW) -o $@ $^
 
 test_drv_hc595: test_drv_hc595.c $(FW)/drv_hc595.cpp

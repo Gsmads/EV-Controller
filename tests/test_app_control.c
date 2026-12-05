@@ -139,6 +139,9 @@ static void ticks(int n) {
     }
 }
 
+/** Газ отпущен дольше паузы блокировки старта (0,2 с): можно ехать */
+static void settle(void) { ticks(25); }
+
 static void send(uint8_t cmd, const uint8_t *pl, uint8_t n) {
     uint8_t pk[PROTO_MAX_PACKET]; uint8_t k = 0;
     pk[k++] = cmd; for (uint8_t i = 0; i < n; i++) pk[k++] = pl[i];
@@ -204,7 +207,7 @@ void test_gas_held_at_power_up_does_not_drive(void) {
 void test_release_gas_returns_to_stop(void) {
     printf("--- test_release_gas_returns_to_stop ---\n");
     power_on(10, 10);
-    ticks(5);
+    settle();
     adc[ANALOG_PEDAL_GAS] = 900; ticks(200);
     ASSERT_TRUE(pwm_out > 300, "газ в полу — ШИМ около потолка Eco");
     adc[ANALOG_PEDAL_GAS] = 10; ticks(200);
@@ -215,7 +218,7 @@ void test_release_gas_returns_to_stop(void) {
 void test_estop_holds_against_gas(void) {
     printf("--- test_estop_holds_against_gas ---\n");
     power_on(10, 10);
-    ticks(5);
+    settle();
     adc[ANALOG_PEDAL_GAS] = 900; ticks(200);
     uint16_t before = pwm_out;
     send(CMD_EMERGENCY_STOP, NULL, 0);
@@ -233,7 +236,7 @@ void test_estop_holds_against_gas(void) {
 void test_estop_release_rules(void) {
     printf("--- test_estop_release_rules ---\n");
     power_on(10, 10);
-    ticks(5);
+    settle();
     send(CMD_EMERGENCY_STOP, NULL, 0); ticks(2);
     adc[ANALOG_PEDAL_GAS] = 900; ticks(30);
     tx_len = 0;
@@ -251,7 +254,7 @@ void test_estop_release_rules(void) {
 void test_save_refused_while_driving(void) {
     printf("--- test_save_refused_while_driving ---\n");
     power_on(10, 10);
-    ticks(5);
+    settle();
     adc[ANALOG_PEDAL_GAS] = 900; ticks(100);
     tx_len = 0;
     send(CMD_SAVE_SETTINGS, NULL, 0); ticks(1);
@@ -270,7 +273,7 @@ void test_save_refused_on_first_tick_of_gas(void) {
        в первом такте после нажатия газа получал ACK при ШИМ > 0 и снятом
        STOP, а запись EEPROM замораживала этот ШИМ до 0,7 с (AUDIT S-9). */
     power_on(10, 10);
-    ticks(5);
+    settle();
     adc[ANALOG_PEDAL_GAS] = 900;
     int n = 0;
     while (pwm_out == 0 && n < 20) { ticks(1); n++; }
@@ -287,7 +290,7 @@ void test_save_refused_on_first_tick_of_gas(void) {
 void test_bench_outputs_under_estop(void) {
     printf("--- test_bench_outputs_under_estop ---\n");
     power_on(10, 10);
-    ticks(5);
+    settle();
     uint8_t bits = (uint8_t)(BIT(HC595_BIT_STOP_RIGHT));
     tx_len = 0;
     send(CMD_BENCH_OUTPUTS, &bits, 1); ticks(1);
@@ -320,7 +323,7 @@ void test_bench_waits_when_speed_unknown(void) {
        чем через SAFETY_COAST_MS после остановки ШИМ. */
     power_on(10, 10);
     enc_mode = ENC_NONE;
-    ticks(5);
+    settle();
     adc[ANALOG_PEDAL_GAS] = 900; ticks(200);
     ASSERT_TRUE(pwm_out > 0, "едем");
     send(CMD_EMERGENCY_STOP, NULL, 0); ticks(40);
@@ -343,7 +346,7 @@ void test_bench_waits_when_speed_unknown(void) {
 void test_bench_at_known_standstill_and_motion(void) {
     printf("--- test_bench_at_known_standstill_and_motion ---\n");
     power_on(10, 10);
-    ticks(5);
+    settle();
     adc[ANALOG_PEDAL_GAS] = 900; enc_mode = ENC_MOVING; ticks(200);
     send(CMD_EMERGENCY_STOP, NULL, 0); ticks(40);
     ASSERT_EQ(0, pwm_out, "ШИМ ноль");
@@ -355,6 +358,40 @@ void test_bench_at_known_standstill_and_motion(void) {
     tx_len = 0;
     send(CMD_BENCH_OUTPUTS, &brake, 1); ticks(1);
     ASSERT_TRUE(acked(CMD_BENCH_OUTPUTS), "датчики видят остановку — ждать не нужно");
+}
+
+void test_virtual_gas_held_across_reset_does_not_drive(void) {
+    printf("--- test_virtual_gas_held_across_reset_does_not_drive ---\n");
+    /* Клиент держит виртуальный газ и повторяет команду раз в 100 мс
+       (ESP32_CONTRACT §3.1), E-STOP защёлкнут. MCU сбрасывается: провал
+       питания от реле или мотора, DTR при переоткрытии порта мостом.
+       После сброса защёлки нет, виртуальный газ обнулён инициализацией,
+       и блокировка старта снималась в первом же такте — следующий повтор
+       газа вёз машину (ревью PR #38). Теперь блокировка снимается, только
+       когда газ отпущен непрерывно дольше сторожа виртуальной педали. */
+    uint8_t g600[2] = { 0x58, 0x02 };           /* 600 */
+    power_on(10, 10);
+    ticks(30);
+    send(CMD_EMERGENCY_STOP, NULL, 0); ticks(1);
+    for (int i = 0; i < 10; i++) { send(CMD_SET_GAS_VIRTUAL, g600, 2); ticks(10); }
+    ASSERT_EQ(0, pwm_out, "E-STOP держит против повторов");
+
+    power_on(10, 10);                           /* сброс; клиент повторяет дальше */
+    ticks(5);                                   /* первый повтор — через 50 мс */
+    int max_pwm = 0;
+    for (int i = 0; i < 30; i++) {              /* 3 с повторов */
+        send(CMD_SET_GAS_VIRTUAL, g600, 2);
+        for (int k = 0; k < 10; k++) { ticks(1); if (pwm_out > max_pwm) max_pwm = pwm_out; }
+    }
+    ASSERT_EQ(0, max_pwm, "повторы виртуального газа после сброса машину не двигают");
+    ASSERT_EQ(0x00, q595, "драйверы в STOP");
+    ASSERT_TRUE(app_control_get_faults() & SAFETY_FAULT_INTERLOCK,
+                "в телеметрии видно: ждём отпускания газа");
+
+    ticks(50);                                  /* клиент отпустил: сторож + 0,2 с */
+    ASSERT_EQ(0, app_control_get_faults() & SAFETY_FAULT_INTERLOCK, "газ отпущен — блокировки нет");
+    send(CMD_SET_GAS_VIRTUAL, g600, 2); ticks(10);
+    ASSERT_TRUE(pwm_out > 0, "новое нажатие — едем");
 }
 
 void test_reset_defaults_at_standstill_rearms(void) {
@@ -388,6 +425,7 @@ int main(void) {
     test_bench_waits_when_speed_unknown();
     test_bench_at_known_standstill_and_motion();
     test_reset_defaults_at_standstill_rearms();
+    test_virtual_gas_held_across_reset_does_not_drive();
 
     printf("\n=========================================\n");
     printf("  Results: %d passed, %d failed\n", pass, fail);

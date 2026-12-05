@@ -4,8 +4,11 @@
  */
 #include "svc_safety.h"
 #include "hal_system.h"
+#include "cfg_settings.h"
 
 static safety_state_t state;
+static uint8_t        gas_zero;         /* газ сейчас ноль */
+static uint32_t       gas_zero_since_ms;/* с какого момента */
 static uint8_t        idle;           /* ШИМ и цель — ноль */
 static uint32_t       idle_since_ms;  /* с какого момента */
 static speed_motion_t motion;
@@ -13,6 +16,7 @@ static speed_motion_t motion;
 void svc_safety_init(void)
 {
     state = SAFETY_LOCKED;      /* газ в полу при включении — не едем */
+    gas_zero = 0;               /* отпущен ли газ, покажет первый такт */
     /* После сброса машина может катиться (сброс по питанию на ходу),
        поэтому отсчёт наката начинается с включения, а движение —
        неизвестно, пока не скажут датчики. */
@@ -21,11 +25,32 @@ void svc_safety_init(void)
     motion = SPEED_MOTION_UNKNOWN;
 }
 
+uint16_t svc_safety_release_ms(void)
+{
+    uint16_t t = cfg_settings_get()->uart_pedal_timeout_ms;
+    return (t > SAFETY_RELEASE_MIN_MS) ? t : (uint16_t)SAFETY_RELEASE_MIN_MS;
+}
+
 safety_state_t svc_safety_update(uint16_t gas_effective)
 {
-    /* Блокировка снимается, когда газ хоть раз стал нулём. E-STOP так
-       не снимается: только svc_safety_estop_release(). */
-    if (state == SAFETY_LOCKED && gas_effective == 0) {
+    uint32_t now = hal_system_millis();
+
+    /* Сколько газ уже отпущен. Считается во всех состояниях, поэтому
+       после снятия E-STOP при давно отпущенном газе пауза не нужна. */
+    if (gas_effective != 0) {
+        gas_zero = 0;
+    } else if (!gas_zero) {
+        gas_zero = 1;
+        gas_zero_since_ms = now;
+    }
+
+    /* Блокировка снимается, когда газ отпущен непрерывно дольше сторожа
+       виртуальной педали. Одного нулевого такта мало: после сброса MCU
+       виртуальный газ обнулён инициализацией, а клиент продолжает его
+       повторять, и следующий повтор вёз бы машину. E-STOP так не
+       снимается: только svc_safety_estop_release(). */
+    if (state == SAFETY_LOCKED && gas_zero &&
+        (uint32_t)(now - gas_zero_since_ms) >= svc_safety_release_ms()) {
         state = SAFETY_DRIVE;
     }
     return state;

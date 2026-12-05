@@ -102,7 +102,9 @@ static void reset_all(void) {
     svc_pedals_init();
     svc_speed_init();
     svc_safety_init();
-    svc_safety_update(0);                /* газ отпущен: DRIVE */
+    svc_safety_update(0);                /* газ отпущен… */
+    mock_millis_value += svc_safety_release_ms();
+    svc_safety_update(0);                /* …дольше паузы блокировки: DRIVE */
     svc_safety_outputs(0, 0, SPEED_MOTION_STOPPED);   /* стоим */
     bench_on_mock = bench_bits_mock = 0;
     app_protocol_set_telemetry_source(NULL);
