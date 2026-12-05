@@ -1,0 +1,310 @@
+/**
+ * @file test_app_control.c
+ * @brief Сквозная цепочка «педаль / команда → супервизор → рампа → выходы»
+ *
+ * Настоящие app_control, app_protocol, svc_pedals, svc_safety, svc_ramp,
+ * svc_motor, drv_hc595, cfg_settings. Подменено только железо: АЦП,
+ * UART, таймер, EEPROM, энкодеры, ШИМ и выводы. Выводы 595 моделируются
+ * регистром, поэтому проверяется то, что увидит драйвер ZS-X11H: ШИМ
+ * и биты STOP/DIR/BRAKE.
+ *
+ * Компиляция: см. tests/Makefile
+ */
+#include <stdio.h>
+#include <string.h>
+#include "../firmware/app_control.h"
+#include "../firmware/app_protocol.h"
+#include "../firmware/svc_pedals.h"
+#include "../firmware/svc_ramp.h"
+#include "../firmware/svc_motor.h"
+#include "../firmware/svc_speed.h"
+#include "../firmware/svc_safety.h"
+#include "../firmware/cfg_settings.h"
+#include "../firmware/cfg_board.h"
+#include "../firmware/hal_adc.h"
+#include "../firmware/hal_pwm.h"
+#include "../firmware/hal_gpio.h"
+#include "../firmware/hal_encoder.h"
+#include "../firmware/util_crc.h"
+#include "../firmware/util_cobs.h"
+
+static int pass = 0, fail = 0;
+#define ASSERT_EQ(a, b, msg) do { if ((a)==(b)) pass++; else { printf("  FAIL: %s (exp=%d got=%d)\n", msg, (int)(a), (int)(b)); fail++; } } while(0)
+#define ASSERT_TRUE(c, msg) ASSERT_EQ(1, (c) ? 1 : 0, msg)
+
+/* ====================================================================
+ *  Железо
+ * ==================================================================== */
+
+static uint32_t now_ms;
+uint32_t hal_system_millis(void) { return now_ms; }
+uint32_t hal_system_micros(void) { return now_ms * 1000UL; }
+
+static uint16_t adc[ANALOG_SIGNAL_COUNT];
+uint16_t hal_adc_read_signal(analog_signal_t s) { return s < ANALOG_SIGNAL_COUNT ? adc[s] : 0; }
+uint16_t hal_adc_read(uint8_t c) { (void)c; return 0; }
+void     hal_adc_init(void) {}
+
+void     hal_encoder_init(void) {}
+void     hal_encoder_take(encoder_channel_t c, encoder_sample_t *o) {
+    (void)c; o->period_us = 0; o->last_pulse_us = 0; o->pulses = 0; o->has_period = 0;
+}
+uint16_t hal_encoder_glitch_count(encoder_channel_t c) { (void)c; return 0; }
+
+static uint8_t nvm[1024];
+void hal_nvm_read(uint16_t a, uint8_t *b, uint16_t l) { if (a + l <= sizeof(nvm)) memcpy(b, nvm + a, l); }
+void hal_nvm_write(uint16_t a, const uint8_t *b, uint16_t l) { if (a + l <= sizeof(nvm)) memcpy(nvm + a, b, l); }
+uint8_t hal_nvm_read_byte(uint16_t a) { return a < sizeof(nvm) ? nvm[a] : 0xFF; }
+void hal_nvm_write_byte(uint16_t a, uint8_t d) { if (a < sizeof(nvm)) nvm[a] = d; }
+
+/* UART */
+static uint8_t  rx[512]; static uint16_t rx_len, rx_pos;
+static uint8_t  tx[2048]; static uint16_t tx_len;
+int16_t hal_uart_read(void) { return rx_pos < rx_len ? (int16_t)rx[rx_pos++] : -1; }
+uint8_t hal_uart_write_buf(const uint8_t *b, uint8_t n) {
+    for (uint8_t i = 0; i < n && tx_len < sizeof(tx); i++) tx[tx_len++] = b[i];
+    return 1;
+}
+void    hal_uart_write(uint8_t d) { (void)hal_uart_write_buf(&d, 1); }
+void    hal_uart_init(uint32_t b) { (void)b; }
+uint8_t hal_uart_available(void) { return (uint8_t)(rx_len - rx_pos); }
+void    hal_uart_flush_rx(void) { rx_pos = rx_len; }
+uint16_t hal_uart_tx_dropped(void) { return 0; }
+
+/* ШИМ: что ушло на драйвер */
+static uint16_t pwm_out;
+void hal_pwm_init(pwm_timer_id_t t, const pwm_config_t *c) { (void)t; (void)c; pwm_out = 0; }
+void hal_pwm_set(pwm_timer_id_t t, pwm_channel_t ch, uint16_t v) { (void)t; (void)ch; (void)v; }
+uint16_t hal_pwm_get(pwm_timer_id_t t, pwm_channel_t ch) { (void)t; (void)ch; return pwm_out; }
+void hal_pwm_set_both(pwm_timer_id_t t, uint16_t a, uint16_t b) { (void)t; (void)b; pwm_out = a; }
+void hal_pwm_reconfigure(pwm_timer_id_t t, const pwm_config_t *c) { (void)t; (void)c; }
+uint16_t hal_pwm_calc_top(uint32_t f, pwm_mode_t m, uint8_t p) { (void)f; (void)m; (void)p; return 1023; }
+uint16_t hal_pwm_get_frequency(pwm_timer_id_t t) { (void)t; return 7812; }
+uint16_t hal_pwm_get_top(pwm_timer_id_t t) { (void)t; return 1023; }
+
+/* Выводы и модель 74HC595 */
+static uint8_t lvl[32], is_out[32], shreg, q595;
+static uint8_t iso(uint8_t p) { return is_out[p] ? lvl[p] : 1; }
+static void edge(uint8_t p, uint8_t b, uint8_t a) {
+    if (b == 0 && a == 1) {
+        if (p == PIN_SPI_SCK) shreg = (uint8_t)((shreg << 1) | iso(PIN_SPI_MOSI));
+        if (p == PIN_HC595_LATCH) q595 = shreg;
+    }
+}
+void hal_gpio_mode(uint8_t p, gpio_mode_t m) { uint8_t b = iso(p); is_out[p] = (m == GPIO_OUTPUT); edge(p, b, iso(p)); }
+void hal_gpio_write(uint8_t p, gpio_state_t s) { uint8_t b = iso(p); lvl[p] = (s == GPIO_HIGH); edge(p, b, iso(p)); }
+gpio_state_t hal_gpio_read(uint8_t p) { return lvl[p] ? GPIO_HIGH : GPIO_LOW; }
+
+/* ====================================================================
+ *  Помощники
+ * ==================================================================== */
+
+#define BIT(n) (1u << (n))
+static const uint8_t DRIVE = BIT(HC595_BIT_STOP_LEFT) | BIT(HC595_BIT_STOP_RIGHT);
+
+static void power_on(uint16_t gas_adc, uint16_t brake_adc) {
+    memset(nvm, 0xFF, sizeof(nvm));
+    memset(lvl, 0, sizeof(lvl)); memset(is_out, 0, sizeof(is_out));
+    shreg = 0xFF; q595 = 0xFF;        /* мусор после подачи питания */
+    rx_len = rx_pos = tx_len = 0;
+    now_ms = 1000;
+    adc[ANALOG_PEDAL_GAS] = gas_adc;
+    adc[ANALOG_PEDAL_BRAKE] = brake_adc;
+    /* тот же порядок, что в setup() */
+    svc_motor_safe_init();
+    cfg_settings_init();
+    svc_motor_init();
+    svc_pedals_init();
+    svc_speed_init();
+    svc_ramp_init(100);
+    app_protocol_init();
+    app_control_init();
+}
+
+static void ticks(int n) {
+    for (int i = 0; i < n; i++) { now_ms += 10; app_control_step(); }
+}
+
+static void send(uint8_t cmd, const uint8_t *pl, uint8_t n) {
+    uint8_t pk[PROTO_MAX_PACKET]; uint8_t k = 0;
+    pk[k++] = cmd; for (uint8_t i = 0; i < n; i++) pk[k++] = pl[i];
+    uint16_t crc = 0xFFFF; for (uint8_t i = 0; i < k; i++) crc = util_crc16_update(crc, pk[i]);
+    pk[k++] = (uint8_t)crc; pk[k++] = (uint8_t)(crc >> 8);
+    rx[rx_len++] = 0;
+    int16_t e = util_cobs_encode(pk, k, &rx[rx_len], PROTO_MAX_ENCODED);
+    rx_len += (uint16_t)e; rx[rx_len++] = 0;
+}
+
+/** Последний отказ на команду: код ошибки или -1 */
+static int last_nack(uint8_t cmd) {
+    int code = -1; uint16_t start = 0;
+    for (uint16_t i = 0; i < tx_len; i++) {
+        if (tx[i] != 0) continue;
+        if (i > start) {
+            uint8_t d[PROTO_MAX_PACKET];
+            int16_t n = util_cobs_decode(&tx[start], (uint8_t)(i - start), d, sizeof(d));
+            if (n >= 5 && d[0] == RSP_NACK && d[1] == cmd) code = d[2];
+        }
+        start = i + 1;
+    }
+    return code;
+}
+static int acked(uint8_t cmd) {
+    uint16_t start = 0; int ok = 0;
+    for (uint16_t i = 0; i < tx_len; i++) {
+        if (tx[i] != 0) continue;
+        if (i > start) {
+            uint8_t d[PROTO_MAX_PACKET];
+            int16_t n = util_cobs_decode(&tx[start], (uint8_t)(i - start), d, sizeof(d));
+            if (n >= 4 && d[0] == RSP_ACK && d[1] == cmd) ok = 1;
+        }
+        start = i + 1;
+    }
+    return ok;
+}
+
+/* ====================================================================
+ *  Сценарии
+ * ==================================================================== */
+
+void test_safe_outputs_from_first_instant(void) {
+    printf("--- test_safe_outputs_from_first_instant ---\n");
+    power_on(10, 10);
+    ASSERT_EQ(0x00, q595, "сразу после старта в 595 безопасный шаблон, мусора нет");
+    ASSERT_EQ(0, pwm_out, "ШИМ ноль");
+}
+
+void test_gas_held_at_power_up_does_not_drive(void) {
+    printf("--- test_gas_held_at_power_up_does_not_drive ---\n");
+    power_on(900, 10);                 /* газ в полу при включении */
+    ticks(300);                        /* 3 с */
+    ASSERT_EQ(0, pwm_out, "3 с с газом в полу — ШИМ ноль (блокировка старта)");
+    ASSERT_EQ(0x00, q595, "драйверы в STOP");
+    ASSERT_TRUE(app_control_get_faults() & SAFETY_FAULT_INTERLOCK, "в телеметрии: ждём отпускания");
+    adc[ANALOG_PEDAL_GAS] = 10;  ticks(50);
+    adc[ANALOG_PEDAL_GAS] = 900; ticks(100);
+    ASSERT_TRUE(pwm_out > 150, "отпустил и нажал — поехали");
+    ASSERT_EQ(DRIVE, q595, "драйверы разрешены, DIR по умолчанию низкий");
+}
+
+void test_release_gas_returns_to_stop(void) {
+    printf("--- test_release_gas_returns_to_stop ---\n");
+    power_on(10, 10);
+    ticks(5);
+    adc[ANALOG_PEDAL_GAS] = 900; ticks(200);
+    ASSERT_TRUE(pwm_out > 300, "газ в полу — ШИМ около потолка Eco");
+    adc[ANALOG_PEDAL_GAS] = 10; ticks(200);
+    ASSERT_EQ(0, pwm_out, "газ отпущен — ШИМ ноль");
+    ASSERT_EQ(0x00, q595, "стоим — драйверы снова в STOP");
+}
+
+void test_estop_holds_against_gas(void) {
+    printf("--- test_estop_holds_against_gas ---\n");
+    power_on(10, 10);
+    ticks(5);
+    adc[ANALOG_PEDAL_GAS] = 900; ticks(200);
+    uint16_t before = pwm_out;
+    send(CMD_EMERGENCY_STOP, NULL, 0);
+    ticks(1);
+    ASSERT_TRUE(acked(CMD_EMERGENCY_STOP), "E-STOP подтверждён");
+    ticks(40);                         /* 0,4 с: Eco 400 / 1500 в с ≈ 0,27 с */
+    ASSERT_EQ(0, pwm_out, "ШИМ сведён к нулю максимальным темпом тормоза");
+    ASSERT_TRUE(before > 0, "до этого ехали");
+    ASSERT_EQ(0x00, q595, "после нуля ШИМ драйверы в STOP");
+    ticks(500);                        /* 5 с, газ всё ещё в полу */
+    ASSERT_EQ(0, pwm_out, "через 5 с с газом в полу E-STOP держит");
+    ASSERT_TRUE(app_control_get_faults() & SAFETY_FAULT_ESTOP, "в телеметрии виден E-STOP");
+}
+
+void test_estop_release_rules(void) {
+    printf("--- test_estop_release_rules ---\n");
+    power_on(10, 10);
+    ticks(5);
+    send(CMD_EMERGENCY_STOP, NULL, 0); ticks(2);
+    adc[ANALOG_PEDAL_GAS] = 900; ticks(30);
+    tx_len = 0;
+    send(CMD_ESTOP_RELEASE, NULL, 0); ticks(1);
+    ASSERT_EQ(ERR_GAS_PRESSED, last_nack(CMD_ESTOP_RELEASE), "газ нажат — снять нельзя");
+    ASSERT_EQ(0, pwm_out, "машина стоит");
+    adc[ANALOG_PEDAL_GAS] = 10; ticks(50);
+    tx_len = 0;
+    send(CMD_ESTOP_RELEASE, NULL, 0); ticks(1);
+    ASSERT_TRUE(acked(CMD_ESTOP_RELEASE), "газ отпущен — снят");
+    adc[ANALOG_PEDAL_GAS] = 900; ticks(100);
+    ASSERT_TRUE(pwm_out > 150, "после снятия нажатие газа — едем");
+}
+
+void test_save_refused_while_driving(void) {
+    printf("--- test_save_refused_while_driving ---\n");
+    power_on(10, 10);
+    ticks(5);
+    adc[ANALOG_PEDAL_GAS] = 900; ticks(100);
+    tx_len = 0;
+    send(CMD_SAVE_SETTINGS, NULL, 0); ticks(1);
+    ASSERT_EQ(ERR_NOT_STOPPED, last_nack(CMD_SAVE_SETTINGS),
+              "SAVE на ходу — отказ: запись заморозила бы управление до 0,7 с");
+    adc[ANALOG_PEDAL_GAS] = 10; ticks(200);
+    tx_len = 0;
+    send(CMD_SAVE_SETTINGS, NULL, 0); ticks(1);
+    ASSERT_TRUE(acked(CMD_SAVE_SETTINGS), "на стоянке — принят");
+}
+
+void test_bench_outputs_under_estop(void) {
+    printf("--- test_bench_outputs_under_estop ---\n");
+    power_on(10, 10);
+    ticks(5);
+    uint8_t bits = (uint8_t)(BIT(HC595_BIT_STOP_RIGHT));
+    tx_len = 0;
+    send(CMD_BENCH_OUTPUTS, &bits, 1); ticks(1);
+    ASSERT_EQ(ERR_NEED_ESTOP, last_nack(CMD_BENCH_OUTPUTS), "без E-STOP — отказ");
+    send(CMD_EMERGENCY_STOP, NULL, 0); ticks(2);
+    send(CMD_BENCH_OUTPUTS, &bits, 1); ticks(2);
+    ASSERT_EQ(bits, q595, "под E-STOP биты стенда на выходах 595");
+    ASSERT_EQ(0, pwm_out, "ШИМ при этом ноль");
+    ASSERT_TRUE(app_control_get_faults() & CONTROL_FAULT_BENCH, "в телеметрии видно: стенд");
+    adc[ANALOG_PEDAL_GAS] = 900; ticks(50);
+    ASSERT_EQ(0, pwm_out, "газ под E-STOP не действует и на стенде");
+    /* Фильтр педали (EMA, τ ≈ 60 мс) возвращает газ к нулю не мгновенно:
+       через 0,1 с после отпускания он ещё около 18 %, и снятие было бы
+       правильно отклонено. Ждём 0,5 с. */
+    adc[ANALOG_PEDAL_GAS] = 10; ticks(50);
+    tx_len = 0;
+    send(CMD_ESTOP_RELEASE, NULL, 0); ticks(2);
+    ASSERT_TRUE(acked(CMD_ESTOP_RELEASE), "газ отпущен — E-STOP снят");
+    ASSERT_EQ(0x00, q595, "снятие E-STOP вернуло безопасный шаблон");
+}
+
+void test_reset_defaults_at_standstill_rearms(void) {
+    printf("--- test_reset_defaults_at_standstill_rearms ---\n");
+    power_on(10, 10);
+    ticks(5);
+    send(CMD_RESET_DEFAULTS, NULL, 0); ticks(1);
+    ASSERT_TRUE(acked(CMD_RESET_DEFAULTS), "на стоянке сброс принят");
+    adc[ANALOG_PEDAL_GAS] = 900; ticks(100);
+    ASSERT_TRUE(pwm_out > 0, "газ отпущен до нажатия — едем");
+    /* а вот если газ уже был нажат в момент сброса — нет */
+    adc[ANALOG_PEDAL_GAS] = 10; ticks(200);
+    adc[ANALOG_PEDAL_GAS] = 900; ticks(2);
+    send(CMD_RESET_DEFAULTS, NULL, 0); ticks(1);
+    ASSERT_EQ(ERR_NOT_STOPPED, last_nack(CMD_RESET_DEFAULTS), "газ нажат, ШИМ растёт — не стоянка");
+}
+
+int main(void) {
+    printf("=========================================\n");
+    printf("  app_control (end-to-end) Unit Tests\n");
+    printf("=========================================\n\n");
+
+    test_safe_outputs_from_first_instant();
+    test_gas_held_at_power_up_does_not_drive();
+    test_release_gas_returns_to_stop();
+    test_estop_holds_against_gas();
+    test_estop_release_rules();
+    test_save_refused_while_driving();
+    test_bench_outputs_under_estop();
+    test_reset_defaults_at_standstill_rearms();
+
+    printf("\n=========================================\n");
+    printf("  Results: %d passed, %d failed\n", pass, fail);
+    printf("=========================================\n");
+    return fail > 0 ? 1 : 0;
+}

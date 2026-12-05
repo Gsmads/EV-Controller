@@ -7,7 +7,7 @@
  *   physical_gas (ADC) ─┐
  *                       ├─> combinator() ─> effective_gas ──┐
  *   uart_gas (cmd)     ─┘                                    │
- *                                                            ├─> ramp ─> motor
+ *                                                            ├─> супервизор ─> ramp ─> motor
  *   physical_brake (ADC)─┐                                   │
  *                        ├─> combinator() ─> effective_brake┘
  *   uart_brake (cmd)    ─┘
@@ -15,9 +15,11 @@
  * Никакой бинарной "control_source" — физические педали ВСЕГДА live.
  * UART просто накладывается сверху через комбинатор (по умолчанию MAX).
  * Watchdog svc_pedals: если UART-команд нет uart_pedal_timeout_ms — сброс в 0.
+ * Ехать или нет, решает супервизор svc_safety: блокировка старта и защёлка
+ * E-STOP (ADR-0029, ADR-0030). Такт управления — app_control.
  *
  * Задачи планировщика:
- *   10  мс (100 Гц): педали + протокол + рампа + моторы
+ *   10  мс (100 Гц): app_control_step — протокол, педали, супервизор, рампа, выходы
  *   100 мс (10 Гц):  скорость колёс + бинарная телеметрия
  *   200 мс (5 Гц):   текстовая телеметрия (Serial Monitor)
  *
@@ -44,6 +46,7 @@
 #include "app_main.h"
 #include "app_debug.h"
 #include "app_protocol.h"
+#include "app_control.h"
 #include "PRINT.h"
 #include "util_rom.h"
 
@@ -55,36 +58,46 @@
 #define SPEED_INTERVAL_MS   100
 #define DEBUG_INTERVAL_MS   200
 
-static const drive_profile_t *current_profile = NULL;
-
 /* ====================================================================
- *  Задача: цикл управления (100 Гц)
+ *  Телеметрия
  * ==================================================================== */
 
-static void task_control(void)
+/**
+ * @brief Собрать пакет телеметрии
+ *
+ * Одна функция на два пути: периодическая отправка (10 Гц) и ответ
+ * на GET_TELEMETRY (app_protocol_set_telemetry_source).
+ */
+static void fill_telemetry(telemetry_packet_t *t)
 {
-    /* 1. Парсинг входящих UART-пакетов (неблокирующий)
-     *    Команды SET_GAS_VIRTUAL / SET_BRAKE_VIRTUAL направляются в svc_pedals.
-     *    Watchdog svc_pedals сам сбросит виртуальные педали при отсутствии команд. */
-    app_protocol_update();
+    /* Педали — раздельно по источникам */
+    t->gas_physical   = svc_pedals_get_gas_physical();
+    t->gas_uart       = svc_pedals_get_gas_uart();
+    t->gas_effective  = svc_pedals_get_gas();
+    t->brake_physical = svc_pedals_get_brake_physical();
+    t->brake_uart     = svc_pedals_get_brake_uart();
+    t->brake_effective= svc_pedals_get_brake();
 
-    /* 2. Чтение и обработка педалей (АЦП + EMA + калибровка + кривая + watchdog) */
-    svc_pedals_update();
+    /* PWM: цель — та, что решил супервизор, а не педаль */
+    t->target_pwm   = app_control_get_target();
+    t->current_pwm  = svc_ramp_get_current();
+    t->pwm_freq_hz  = svc_motor_get_frequency();
 
-    /* 3. Эффективные значения после комбинатора (physical + uart) */
-    uint16_t target = svc_pedals_get_target_pwm(
-        current_profile->max_pwm,
-        cfg_settings_get()->motor_deadzone);
-    uint16_t brake = svc_pedals_get_brake();
+    /* Скорость */
+    t->speed_rpm_l   = svc_speed_get_rpm(SPEED_WHEEL_LEFT);
+    t->speed_rpm_r   = svc_speed_get_rpm(SPEED_WHEEL_RIGHT);
+    t->speed_kmh_x10 = svc_speed_get_kmh_x10();
 
-    /* 4. Рампа: плавное изменение PWM */
-    uint16_t pwm = svc_ramp_update(target, brake, current_profile);
+    /* Токи — заглушка до защиты по току (заход 3) */
+    t->current_ma_l = 0;
+    t->current_ma_r = 0;
 
-    /* 5. Вывод на моторы. Пока машина стоит и газа нет, драйверы в STOP:
-       595 держит это через сброс MCU, и сброс на стоянке газа не даёт
-       (ADR-0028, AUDIT H-1). */
-    motor_out_t out = (pwm > 0 || target > 0) ? MOTOR_OUT_DRIVE : MOTOR_OUT_SAFE;
-    svc_motor_apply(out, pwm);
+    /* Статус. Режим — Eco: автомата режимов ещё нет, и машина едет
+       именно по этому профилю (app_control_init). */
+    t->drive_mode        = DRIVE_MODE_ECO;
+    t->uart_active_flags = svc_pedals_get_uart_active_flags();
+    t->faults            = app_control_get_faults();
+    t->uptime_ms         = hal_system_millis();
 }
 
 /* ====================================================================
@@ -93,42 +106,10 @@ static void task_control(void)
 
 static void task_speed_telemetry(void)
 {
-    /* 1. Обновить расчёт скорости из энкодеров */
     svc_speed_update();
 
-    /* 2. Собрать пакет телеметрии (v2 — расширенный) */
     telemetry_packet_t t;
-
-    /* Педали — раздельно по источникам */
-    t.gas_physical   = svc_pedals_get_gas_physical();
-    t.gas_uart       = svc_pedals_get_gas_uart();
-    t.gas_effective  = svc_pedals_get_gas();
-    t.brake_physical = svc_pedals_get_brake_physical();
-    t.brake_uart     = svc_pedals_get_brake_uart();
-    t.brake_effective= svc_pedals_get_brake();
-
-    /* PWM */
-    t.target_pwm   = svc_pedals_get_target_pwm(
-        current_profile->max_pwm,
-        cfg_settings_get()->motor_deadzone);
-    t.current_pwm  = svc_ramp_get_current();
-    t.pwm_freq_hz  = svc_motor_get_frequency();
-
-    /* Скорость */
-    t.speed_rpm_l   = svc_speed_get_rpm(SPEED_WHEEL_LEFT);
-    t.speed_rpm_r   = svc_speed_get_rpm(SPEED_WHEEL_RIGHT);
-    t.speed_kmh_x10 = svc_speed_get_kmh_x10();
-
-    /* Токи — заглушка до MVP-3 */
-    t.current_ma_l = 0;
-    t.current_ma_r = 0;
-
-    /* Статус */
-    t.drive_mode        = DRIVE_MODE_ECO;  /* TODO: svc_drive_mode в MVP-3 */
-    t.uart_active_flags = svc_pedals_get_uart_active_flags();
-    t.faults            = 0;                /* TODO: svc_safety в MVP-3 */
-    t.uptime_ms         = hal_system_millis();
-
+    fill_telemetry(&t);
     app_protocol_send_telemetry(&t);
 }
 
@@ -142,9 +123,7 @@ static void task_debug(void)
     app_debug_telemetry(
         svc_pedals_get_gas(),
         svc_pedals_get_brake(),
-        svc_pedals_get_target_pwm(
-            current_profile->max_pwm,
-            cfg_settings_get()->motor_deadzone),
+        app_control_get_target(),
         svc_ramp_get_current(),
         svc_motor_get_frequency());
 }
@@ -183,7 +162,6 @@ void setup()
        а EEPROM от порта не зависит. Обратный порядок означал бы, что порт
        открывается на одной скорости, а настройки требуют другой. */
     cfg_settings_init();
-    current_profile = cfg_settings_get_profile(DRIVE_MODE_ECO);
 
     const settings_t *cfg = cfg_settings_get();
     uint32_t baud = cfg_settings_baud_from_code(cfg->uart_baud_code);
@@ -214,9 +192,11 @@ void setup()
     svc_speed_init();  /* инициализирует hal_encoder ISR */
     svc_ramp_init(CONTROL_FREQ_HZ);
     app_protocol_init();
+    app_protocol_set_telemetry_source(fill_telemetry);
+    app_control_init();         /* супервизор: LOCKED до отпускания газа */
 
     app_scheduler_init();
-    app_scheduler_add(task_control,         CONTROL_INTERVAL_MS);
+    app_scheduler_add(app_control_step,     CONTROL_INTERVAL_MS);
     app_scheduler_add(task_speed_telemetry, SPEED_INTERVAL_MS);
     app_scheduler_add(task_debug,           DEBUG_INTERVAL_MS);
 

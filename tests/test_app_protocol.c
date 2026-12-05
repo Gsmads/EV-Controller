@@ -24,6 +24,8 @@
 #include "../firmware/hal_encoder.h"
 #include "../firmware/svc_pedals.h"
 #include "../firmware/svc_speed.h"
+#include "../firmware/svc_safety.h"
+#include "../firmware/svc_motor.h"
 
 static int pass = 0, fail = 0;
 #define ASSERT_EQ(a, b, msg) do { if ((a)==(b)) pass++; else { printf("  FAIL: %s (exp=%d got=%d)\n", msg, (int)(a), (int)(b)); fail++; } } while(0)
@@ -82,6 +84,11 @@ void hal_nvm_write(uint16_t a, const uint8_t *b, uint16_t l) {
 uint8_t hal_nvm_read_byte(uint16_t a) { return (a < sizeof(mock_nvm)) ? mock_nvm[a] : 0xFF; }
 void    hal_nvm_write_byte(uint16_t a, uint8_t d) { if (a < sizeof(mock_nvm)) mock_nvm[a] = d; }
 
+/* svc_motor: протоколу нужен только режим стенда — запоминаем вызовы */
+static uint8_t bench_on_mock, bench_bits_mock;
+void svc_motor_bench(uint8_t enable, uint8_t bits) { bench_on_mock = enable; bench_bits_mock = bits; }
+uint8_t svc_motor_bench_active(void) { return bench_on_mock; }
+
 /* ====================================================================
  *  Помощники
  * ==================================================================== */
@@ -94,6 +101,10 @@ static void reset_all(void) {
     cfg_settings_init();
     svc_pedals_init();
     svc_speed_init();
+    svc_safety_init();
+    svc_safety_update(0, 0, 0);          /* стоим, газ отпущен: DRIVE */
+    bench_on_mock = bench_bits_mock = 0;
+    app_protocol_set_telemetry_source(NULL);
     app_protocol_init();
 }
 
@@ -592,6 +603,120 @@ void test_every_sent_frame_starts_with_delimiter(void) {
     ASSERT_EQ(1, find_response(RSP_PONG) >= 0, "и по-прежнему разбирается как PONG");
 }
 
+
+/* ====================================================================
+ *  E-STOP, стоянка, стенд, телеметрия по запросу (ADR-0028…0030)
+ * ==================================================================== */
+
+static void send_cmd(uint8_t cmd, const uint8_t *pl, uint8_t n) {
+    uint8_t f[PROTO_MAX_FRAME];
+    tx_len = 0;
+    uint16_t len = build(f, cmd, pl, n);
+    feed(f, len);
+}
+
+void test_estop_latches_beyond_pedal_watchdog(void) {
+    printf("--- test_estop_latches_beyond_pedal_watchdog ---\n");
+    /* AUDIT S-1: раньше E-STOP был виртуальным тормозом 1023, и через
+       200 мс его снимал сторож педалей. Теперь — защёлка. */
+    reset_all();
+    send_cmd(CMD_EMERGENCY_STOP, NULL, 0);
+    ASSERT_EQ(1, find_response(RSP_ACK) >= 0, "E-STOP подтверждён");
+    mock_millis_value += 5000;
+    svc_pedals_update();
+    svc_safety_update(0, 0, 0);
+    ASSERT_EQ(SAFETY_ESTOP, svc_safety_get_state(), "через 5 с E-STOP держится");
+}
+
+void test_estop_release_refused_with_gas(void) {
+    printf("--- test_estop_release_refused_with_gas ---\n");
+    reset_all();
+    send_cmd(CMD_EMERGENCY_STOP, NULL, 0);
+    uint8_t gas[2] = { 0x00, 0x02 };            /* виртуальный газ 512 */
+    send_cmd(CMD_SET_GAS_VIRTUAL, gas, 2);
+    svc_pedals_update();
+    send_cmd(CMD_ESTOP_RELEASE, NULL, 0);
+    ASSERT_EQ(ERR_GAS_PRESSED, nack_code_for(CMD_ESTOP_RELEASE), "газ нажат — отказ");
+    ASSERT_EQ(SAFETY_ESTOP, svc_safety_get_state(), "E-STOP остался");
+    uint8_t zero[2] = { 0, 0 };
+    send_cmd(CMD_SET_GAS_VIRTUAL, zero, 2);
+    svc_pedals_update();
+    send_cmd(CMD_ESTOP_RELEASE, NULL, 0);
+    uint8_t pl[4]; uint8_t pl_len = 0;
+    ASSERT_EQ(1, find_response_ex(RSP_ACK, pl, &pl_len) && pl[0] == CMD_ESTOP_RELEASE,
+              "газ отпущен — снят, ACK");
+    ASSERT_EQ(SAFETY_LOCKED, svc_safety_get_state(), "после снятия — блокировка старта");
+}
+
+void test_save_and_reset_only_at_standstill(void) {
+    printf("--- test_save_and_reset_only_at_standstill ---\n");
+    reset_all();
+    svc_safety_update(0, 250, 0);               /* ШИМ 250: едем */
+    send_cmd(CMD_SAVE_SETTINGS, NULL, 0);
+    ASSERT_EQ(ERR_NOT_STOPPED, nack_code_for(CMD_SAVE_SETTINGS), "SAVE на ходу — отказ");
+    send_cmd(CMD_RESET_DEFAULTS, NULL, 0);
+    ASSERT_EQ(ERR_NOT_STOPPED, nack_code_for(CMD_RESET_DEFAULTS), "сброс на ходу — отказ");
+    svc_safety_update(0, 0, 1);                 /* ШИМ 0, но катимся накатом */
+    send_cmd(CMD_SAVE_SETTINGS, NULL, 0);
+    ASSERT_EQ(ERR_NOT_STOPPED, nack_code_for(CMD_SAVE_SETTINGS), "накат — тоже не стоянка");
+    svc_safety_update(0, 0, 0);                 /* стоим */
+    send_cmd(CMD_SAVE_SETTINGS, NULL, 0);
+    ASSERT_EQ(1, find_response(RSP_ACK) >= 0, "на стоянке SAVE принят");
+    send_cmd(CMD_RESET_DEFAULTS, NULL, 0);
+    ASSERT_EQ(1, find_response(RSP_ACK) >= 0, "на стоянке сброс принят");
+    ASSERT_EQ(SAFETY_LOCKED, svc_safety_get_state(), "после сброса — блокировка старта");
+}
+
+void test_set_param_rearms_interlock(void) {
+    printf("--- test_set_param_rearms_interlock ---\n");
+    reset_all();
+    ASSERT_EQ(SAFETY_DRIVE, svc_safety_get_state(), "до записи — можно ехать");
+    uint8_t pl[5];
+    uint16_t off = (uint16_t)offsetof(settings_t, motor_deadzone);
+    pl[0] = (uint8_t)(off & 0xFF); pl[1] = (uint8_t)(off >> 8); pl[2] = 1; pl[3] = 25;
+    send_cmd(CMD_SET_PARAM, pl, 4);
+    ASSERT_EQ(1, find_response(RSP_ACK) >= 0, "параметр принят");
+    ASSERT_EQ(SAFETY_LOCKED, svc_safety_get_state(), "запись настроек взвела блокировку");
+}
+
+void test_bench_only_under_estop(void) {
+    printf("--- test_bench_only_under_estop ---\n");
+    reset_all();
+    uint8_t bits = 0x04;
+    send_cmd(CMD_BENCH_OUTPUTS, &bits, 1);
+    ASSERT_EQ(ERR_NEED_ESTOP, nack_code_for(CMD_BENCH_OUTPUTS), "без E-STOP стенд запрещён");
+    ASSERT_EQ(0, bench_on_mock, "режим стенда не включился");
+    send_cmd(CMD_EMERGENCY_STOP, NULL, 0);
+    svc_safety_update(0, 0, 0);
+    send_cmd(CMD_BENCH_OUTPUTS, &bits, 1);
+    ASSERT_EQ(1, bench_on_mock, "под E-STOP на стоянке — включён");
+    ASSERT_EQ(0x04, bench_bits_mock, "с переданными битами");
+    send_cmd(CMD_ESTOP_RELEASE, NULL, 0);
+    ASSERT_EQ(0, bench_on_mock, "снятие E-STOP выключает стенд");
+}
+
+static void fake_telemetry(telemetry_packet_t *t) {
+    memset(t, 0, sizeof(*t));
+    t->faults = 0x0001;
+    t->uptime_ms = 1234;
+}
+
+void test_get_telemetry(void) {
+    printf("--- test_get_telemetry ---\n");
+    reset_all();
+    send_cmd(CMD_GET_TELEMETRY, NULL, 0);
+    ASSERT_EQ(ERR_NOT_IMPLEMENTED, nack_code_for(CMD_GET_TELEMETRY),
+              "без источника — «не реализовано», а не пустой ACK");
+    app_protocol_set_telemetry_source(fake_telemetry);
+    send_cmd(CMD_GET_TELEMETRY, NULL, 0);
+    uint8_t pl[64]; uint8_t pl_len = 0;
+    ASSERT_EQ(1, find_response_ex(RSP_TELEMETRY, pl, &pl_len), "по запросу пришла телеметрия");
+    ASSERT_EQ((int)sizeof(telemetry_packet_t), pl_len, "полный пакет");
+    /* 14 полей по 2 байта, режим и флаги по байту: faults — с 30-го */
+    ASSERT_EQ((int)offsetof(telemetry_packet_t, faults), 30, "faults на смещении 30");
+    ASSERT_EQ(1, pl[30], "faults из источника");
+}
+
 int main(void) {
     printf("=========================================\n");
     printf("  app_protocol Unit Tests\n");
@@ -619,6 +744,12 @@ int main(void) {
     test_set_telem_rate_is_not_implemented();
     test_leading_delimiter_rescues_frame_after_fragment();
     test_every_sent_frame_starts_with_delimiter();
+    test_estop_latches_beyond_pedal_watchdog();
+    test_estop_release_refused_with_gas();
+    test_save_and_reset_only_at_standstill();
+    test_set_param_rearms_interlock();
+    test_bench_only_under_estop();
+    test_get_telemetry();
 
     printf("\n=========================================\n");
     printf("  Results: %d passed, %d failed\n", pass, fail);
