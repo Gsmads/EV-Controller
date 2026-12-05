@@ -80,8 +80,11 @@ static void task_control(void)
     /* 4. Рампа: плавное изменение PWM */
     uint16_t pwm = svc_ramp_update(target, brake, current_profile);
 
-    /* 5. Вывод на моторы */
-    svc_motor_set_pwm(pwm);
+    /* 5. Вывод на моторы. Пока машина стоит и газа нет, драйверы в STOP:
+       595 держит это через сброс MCU, и сброс на стоянке газа не даёт
+       (ADR-0028, AUDIT H-1). */
+    motor_out_t out = (pwm > 0 || target > 0) ? MOTOR_OUT_DRIVE : MOTOR_OUT_SAFE;
+    svc_motor_apply(out, pwm);
 }
 
 /* ====================================================================
@@ -168,6 +171,12 @@ static void task_watchdog(void)
 
 void setup()
 {
+    /* Первым делом — безопасные выходы: ШИМ-выводы в нулевом газе, в 595
+       шаблон «оба драйвера в STOP». До этой строки выводы в Hi-Z, а на
+       нынешней плате это полный газ (AUDIT H-1, ADR-0028). Настройки ещё
+       не прочитаны и не нужны. */
+    svc_motor_safe_init();
+
     hal_system_init();
 
     /* Настройки читаются ДО порта: в них лежит скорость обмена (ADR-0019),

@@ -92,7 +92,8 @@ static const param_desc_t UTIL_ROM scalar_params[] = {
 
     /* --- Мотор --- */
     { 0x0701, S(motor_deadzone), PARAM_U8, PARAM_FLAG_NONE, 0, 255 },
-    { 0x0702, S(_pad2),          PARAM_U8, PARAM_FLAG_READONLY, 0, 0 },
+    /* Полярность DIR «вперёд» по колёсам: два бита (ADR-0028) */
+    { 0x0702, S(motor_fwd_dir_high), PARAM_U8, PARAM_FLAG_NONE, 0, 3 },
 
     /* --- Комбинаторы педалей (ADR-0004) --- */
     { 0x0801, S(gas_combinator),   PARAM_U8, PARAM_FLAG_NONE, 0, PEDAL_COMBINE_COUNT - 1 },

@@ -117,7 +117,8 @@ svc_pedals_update();     // Читает физические педали, пр
 uint16_t target = svc_pedals_get_target_pwm(...);  // ← после комбинатора
 uint16_t brake  = svc_pedals_get_brake();
 uint16_t pwm    = svc_ramp_update(target, brake, profile);
-svc_motor_set_pwm(pwm);
+// стоим и газа нет — драйверы в STOP (ADR-0028)
+svc_motor_apply((pwm || target) ? MOTOR_OUT_DRIVE : MOTOR_OUT_SAFE, pwm);
 ```
 
 ## 6. Что НЕ сделано / план MVP-2

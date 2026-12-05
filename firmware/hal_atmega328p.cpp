@@ -234,11 +234,14 @@ static const uint16_t prescaler_values[] = { 0, 1, 8, 64, 256, 1024 };
 void hal_pwm_init(pwm_timer_id_t timer, const pwm_config_t *config)
 {
     if (timer == PWM_TIMER_MOTORS) {
-        /* --- Timer1: D9 (OC1A) + D10 (OC1B) --- */
+        /* --- Timer1: D9 (OC1A) + D10 (OC1B) ---
+         * Уровень до направления: вывод становится выходом сразу в уровне
+         * нулевого газа (BOARD_PWM_SAFE_HIGH, AUDIT H-1). */
+        const gpio_state_t safe = BOARD_PWM_SAFE_HIGH ? GPIO_HIGH : GPIO_LOW;
+        hal_gpio_write(PIN_MOTOR_LEFT_PWM,  safe);
+        hal_gpio_write(PIN_MOTOR_RIGHT_PWM, safe);
         hal_gpio_mode(PIN_MOTOR_LEFT_PWM,  GPIO_OUTPUT);
         hal_gpio_mode(PIN_MOTOR_RIGHT_PWM, GPIO_OUTPUT);
-        hal_gpio_write(PIN_MOTOR_LEFT_PWM,  GPIO_LOW);
-        hal_gpio_write(PIN_MOTOR_RIGHT_PWM, GPIO_LOW);
 
         uint8_t sreg = SREG;
         cli();
@@ -256,6 +259,13 @@ void hal_pwm_init(pwm_timer_id_t timer, const pwm_config_t *config)
             TCCR1A = (1 << COM1A1) | (1 << COM1B1) | (1 << WGM11);
             TCCR1B = (1 << WGM13) | (1 << WGM12);
         }
+
+#if BOARD_PWM_INVERTED
+        /* Плата с инвертором на изолированной стороне (вариант Б правки
+           H-1): выход инверсный. При OCR = 0 он постоянно HIGH — ноль газа
+           после инвертора. */
+        TCCR1A |= (1 << COM1A0) | (1 << COM1B0);
+#endif
 
         /* Прескалер */
         uint8_t cs = config->prescaler & 0x07;
