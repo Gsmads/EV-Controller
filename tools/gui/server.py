@@ -34,6 +34,7 @@ import argparse
 import asyncio
 import json
 import logging
+import socket
 import struct
 import sys
 import time
@@ -464,15 +465,22 @@ class EVServer:
 
     # ---- Main ----
 
-    async def run(self, ws_host: str, ws_port: int, http_port: int):
+    async def run(self, ws_host: str, ws_port: int, http_port: int,
+                  extra_origins: list = ()):
         # Запускаем Serial-цикл в фоне
         serial_task = asyncio.create_task(self.serial_read_loop())
 
         # Запускаем простой HTTP-сервер для статических файлов
         http_task = asyncio.create_task(self.run_http_server(ws_host, http_port))
 
-        # Запускаем WebSocket-сервер
-        async with websockets.serve(self.handle_client, ws_host, ws_port):
+        # Запускаем WebSocket-сервер. Браузер пускает к ws://localhost любую
+        # открытую в нём страницу: политика одного источника на WebSocket
+        # не действует. Поэтому сервер сам сверяет заголовок Origin и
+        # принимает только страницы своего же HTTP-сервера (AUDIT S-15, W-3).
+        origins = allowed_origins(ws_host, http_port, extra_origins)
+        self.log.info("Allowed origins: " + ", ".join(o or "<без Origin>" for o in origins))
+        async with websockets.serve(self.handle_client, ws_host, ws_port,
+                                    origins=origins):
             self.log.info(f"WebSocket listening on ws://{ws_host}:{ws_port}")
             self.log.info(f"GUI:    http://{ws_host}:{http_port}/")
             await asyncio.gather(serial_task, http_task)
@@ -499,6 +507,45 @@ class EVServer:
 # ============================================================================
 #  Утилиты
 # ============================================================================
+
+def allowed_origins(host: str, http_port: int, extra=()) -> list:
+    """Список допустимых значений Origin для WebSocket.
+
+    Принимаются страницы, отданные нашим же HTTP-сервером: http://<хост>:<порт>.
+    Для localhost — все три написания. Если сервер слушает все интерфейсы
+    (0.0.0.0), добавляются имя машины и её адреса, чтобы открыть веб
+    с телефона по адресу в сети. Свои адреса можно добавить ключом
+    --allow-origin.
+
+    None в списке разрешает клиентов без Origin. Браузер присылает Origin
+    всегда, поэтому чужая страница этим путём не пройдёт; без Origin
+    подключаются только программы на этой машине, а они могут подделать
+    любой заголовок и так.
+    """
+    hosts = {'localhost', '127.0.0.1', '[::1]'}
+    if host and host not in ('0.0.0.0', '::'):
+        hosts.add(f'[{host}]' if ':' in host else host)
+    else:
+        try:
+            name = socket.gethostname()
+            hosts.add(name)
+            for info in socket.getaddrinfo(name, None, socket.AF_INET):
+                hosts.add(info[4][0])
+        except OSError:
+            pass
+        try:
+            # Пакет не отправляется: connect у UDP только выбирает интерфейс,
+            # и getsockname возвращает адрес машины в сети.
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+                s.connect(('10.255.255.255', 1))
+                hosts.add(s.getsockname()[0])
+        except OSError:
+            pass
+    origins = [f'http://{h}:{http_port}' for h in sorted(hosts)]
+    origins += [o for o in extra if o not in origins]
+    origins.append(None)
+    return origins
+
 
 def find_arduino_port() -> Optional[str]:
     """Найти Arduino Nano на COM/USB портах."""
@@ -529,6 +576,10 @@ def main():
                         help="Порт WebSocket-сервера")
     parser.add_argument("--http-port", type=int, default=8000,
                         help="Порт HTTP-сервера (для статических файлов GUI)")
+    parser.add_argument("--allow-origin", action="append", default=[],
+                        metavar="URL",
+                        help="Дополнительный допустимый Origin, например "
+                             "http://192.168.4.2:8000 (можно повторять)")
     parser.add_argument("--verbose", "-v", action="store_true",
                         help="Подробный лог")
     args = parser.parse_args()
@@ -546,7 +597,8 @@ def main():
 
     server = EVServer(port, args.baud)
     try:
-        asyncio.run(server.run(args.ws_host, args.ws_port, args.http_port))
+        asyncio.run(server.run(args.ws_host, args.ws_port, args.http_port,
+                               args.allow_origin))
     except KeyboardInterrupt:
         print("\nServer stopped.")
 
