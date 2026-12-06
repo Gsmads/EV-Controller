@@ -67,6 +67,7 @@
 
 typedef struct {
     speed_state_t state;
+    uint16_t      pulses;   /* с включения, по модулю 65536 (П-6) */
     uint16_t      rpm;
     uint16_t      kmh_x100;
 } wheel_state_t;
@@ -117,6 +118,7 @@ void svc_speed_init(void)
 {
     for (uint8_t i = 0; i < SPEED_WHEEL_COUNT; i++) {
         wheel[i].state    = SPEED_NO_DATA;
+        wheel[i].pulses   = 0;
         wheel[i].rpm      = 0;
         wheel[i].kmh_x100 = 0;
     }
@@ -138,6 +140,7 @@ void svc_speed_update(void)
         hal_encoder_take(channel_of((speed_wheel_t)i), &s);
 
         pulses += s.pulses;
+        wheel[i].pulses = (uint16_t)(wheel[i].pulses + s.pulses);   /* по модулю */
 
         if (!s.has_period) {
             /* Ни одного измерения с запуска. Стоящее колесо и молчащий
@@ -252,6 +255,12 @@ void svc_speed_reset_odometer(void)
 {
     odometer_mm         = 0;
     odometer_frac_x1000 = 0;
+}
+
+uint16_t svc_speed_get_pulses(speed_wheel_t w)
+{
+    if (w >= SPEED_WHEEL_COUNT) return 0;
+    return wheel[w].pulses;
 }
 
 uint16_t svc_speed_get_glitch_count(speed_wheel_t w)
