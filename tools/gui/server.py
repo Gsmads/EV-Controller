@@ -56,6 +56,15 @@ except ImportError:
 
 PROTO_DELIMITER = 0x00
 UART_BAUD_DEFAULT = 250000        # cfg_board.h, ADR-0015
+
+# Пауза перед повторным открытием порта после ошибки. Каждое открытие
+# сбрасывает Nano через DTR (автосброс платы), а 595 держит выходы через
+# сброс. Пауза обязана быть заметно больше срока жизни режима стенда
+# (SVC_MOTOR_BENCH_TIMEOUT_MS = 0,3 с): к сбросу снятый на стенде ~STOP
+# должен уже погаснуть, иначе загрузчик — это полный газ на вывешенном
+# колесе (AUDIT H-1, ADR-0028 §7).
+SERIAL_REOPEN_DELAY_S = 2.0
+FAULT_BENCH = 0x0004              # app_control.h: выходы 595 в режиме стенда
 PROTO_MAX_PAYLOAD = 60
 PROTO_MAX_PACKET = 1 + PROTO_MAX_PAYLOAD + 2      # cmd + payload + CRC = 63
 PROTO_MAX_ENCODED = PROTO_MAX_PACKET + 1          # COBS: +1 байт = 64
@@ -344,13 +353,17 @@ class EVServer:
                         await self.handle_packet(data)
 
             except (serial.SerialException, OSError) as e:
-                self.log.error(f"Serial error: {e}, reconnecting...")
+                self.log.error(f"Serial error: {e}, reconnecting in "
+                               f"{SERIAL_REOPEN_DELAY_S:.0f} s (DTR will reset the Nano)...")
+                if self.last_telemetry and (self.last_telemetry.get('faults', 0) & FAULT_BENCH):
+                    self.log.warning("Bench mode was active: the firmware drops it after "
+                                     "0.3 s without repeats, before the port is reopened")
                 if self.ser:
                     try: self.ser.close()
                     except Exception: pass
                 self.ser = None
                 await self.broadcast_status('disconnected', str(e))
-                await asyncio.sleep(1)
+                await asyncio.sleep(SERIAL_REOPEN_DELAY_S)
                 await self.open_serial()
 
     async def handle_packet(self, data: bytes):
