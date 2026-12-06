@@ -41,6 +41,11 @@ static uint32_t now_ms;
 uint32_t hal_system_millis(void) { return now_ms; }
 uint32_t hal_system_micros(void) { return now_ms * 1000UL; }
 
+/* ОЗУ, переживающее сброс MCU (.noinit), — ADR-0033 */
+static uint8_t retained_value, retained_valid;
+uint8_t hal_system_retained_read(uint8_t *v) { if (!retained_valid) return 0; *v = retained_value; return 1; }
+void hal_system_retained_write(uint8_t v) { retained_value = v; retained_valid = 1; }
+
 static uint16_t adc[ANALOG_SIGNAL_COUNT];
 uint16_t hal_adc_read_signal(analog_signal_t s) { return s < ANALOG_SIGNAL_COUNT ? adc[s] : 0; }
 uint16_t hal_adc_read(uint8_t c) { (void)c; return 0; }
@@ -111,15 +116,30 @@ gpio_state_t hal_gpio_read(uint8_t p) { return lvl[p] ? GPIO_HIGH : GPIO_LOW; }
 #define BIT(n) (1u << (n))
 static const uint8_t DRIVE = BIT(HC595_BIT_STOP_LEFT) | BIT(HC595_BIT_STOP_RIGHT);
 
+static void boot(void);
+
+/** Подача питания: EEPROM пуст, ОЗУ и 595 — мусор */
 static void power_on(uint16_t gas_adc, uint16_t brake_adc) {
     memset(nvm, 0xFF, sizeof(nvm));
-    memset(lvl, 0, sizeof(lvl)); memset(is_out, 0, sizeof(is_out));
     shreg = 0xFF; q595 = 0xFF;        /* мусор после подачи питания */
-    rx_len = rx_pos = tx_len = 0;
+    retained_valid = 0;               /* .noinit случайно — проверка не проходит */
     now_ms = 1000;
     adc[ANALOG_PEDAL_GAS] = gas_adc;
     adc[ANALOG_PEDAL_BRAKE] = brake_adc;
     enc_mode = ENC_STOPPED;           /* датчики есть, машина стоит */
+    boot();
+}
+
+/** Сброс MCU (DTR, кнопка, watchdog): выводы в Hi-Z, приём потерян, а 595,
+    EEPROM и ОЗУ .noinit своё сохранили */
+static void mcu_reset(void) {
+    now_ms += 1400;                   /* старый загрузчик */
+    boot();
+}
+
+static void boot(void) {
+    memset(lvl, 0, sizeof(lvl)); memset(is_out, 0, sizeof(is_out));
+    rx_len = rx_pos = tx_len = 0;
     /* тот же порядок, что в setup() */
     svc_motor_safe_init();
     cfg_settings_init();
@@ -364,12 +384,13 @@ void test_bench_at_known_standstill_and_motion(void) {
 void test_virtual_gas_held_across_reset_does_not_drive(void) {
     printf("--- test_virtual_gas_held_across_reset_does_not_drive ---\n");
     /* Клиент держит виртуальный газ и повторяет команду раз в 100 мс
-       (ESP32_CONTRACT §3.1), E-STOP защёлкнут. MCU сбрасывается: провал
-       питания от реле или мотора, DTR при переоткрытии порта мостом.
-       После сброса защёлки нет, виртуальный газ обнулён инициализацией,
-       и блокировка старта снималась в первом же такте — следующий повтор
-       газа вёз машину (ревью PR #38). Теперь блокировка снимается, только
-       когда газ отпущен непрерывно дольше сторожа виртуальной педали. */
+       (ESP32_CONTRACT §3.1), E-STOP защёлкнут. Пропадает питание логики
+       (реле, мотор) — ОЗУ не уцелело, и защёлки после старта нет (сброс
+       с уцелевшим ОЗУ её сохраняет — следующий тест, ADR-0033). Виртуальный
+       газ обнулён инициализацией, и блокировка старта снималась в первом
+       же такте — следующий повтор газа вёз машину (ревью PR #38). Теперь
+       блокировка снимается, только когда газ отпущен непрерывно дольше
+       сторожа виртуальной педали. */
     uint8_t g600[2] = { 0x58, 0x02 };           /* 600 */
     power_on(10, 10);
     ticks(30);
@@ -377,7 +398,7 @@ void test_virtual_gas_held_across_reset_does_not_drive(void) {
     for (int i = 0; i < 10; i++) { send(CMD_SET_GAS_VIRTUAL, g600, 2); ticks(10); }
     ASSERT_EQ(0, pwm_out, "E-STOP держит против повторов");
 
-    power_on(10, 10);                           /* сброс; клиент повторяет дальше */
+    power_on(10, 10);                           /* питание вернулось; клиент повторяет дальше */
     ticks(5);                                   /* первый повтор — через 50 мс */
     int max_pwm = 0;
     for (int i = 0; i < 30; i++) {              /* 3 с повторов */
@@ -460,6 +481,44 @@ void test_bench_is_a_held_command(void) {
     ASSERT_EQ(0, app_control_get_faults() & CONTROL_FAULT_BENCH, "и в телеметрии");
 }
 
+void test_estop_latch_survives_mcu_reset(void) {
+    printf("--- test_estop_latch_survives_mcu_reset ---\n");
+    /* ADR-0033. E-STOP защёлкнут, клиент держит виртуальный газ и повторяет
+       его. Мост переоткрыл порт — DTR сбросил MCU. Раньше защёлка стиралась,
+       и после отпускания педали машина ехала от следующего нажатия, хотя
+       E-STOP никто не снимал. Теперь защёлка в ОЗУ .noinit переживает
+       сброс: снять её можно только командой ESTOP_RELEASE. */
+    uint8_t g600[2] = { 0x58, 0x02 };
+    power_on(10, 10);
+    settle();
+    send(CMD_EMERGENCY_STOP, NULL, 0); ticks(2);
+    mcu_reset();
+    ticks(5);
+    int max_pwm = 0;
+    for (int i = 0; i < 30; i++) {
+        send(CMD_SET_GAS_VIRTUAL, g600, 2);
+        for (int k = 0; k < 10; k++) { ticks(1); if (pwm_out > max_pwm) max_pwm = pwm_out; }
+    }
+    ASSERT_EQ(0, max_pwm, "повторы газа после сброса — ШИМ ноль");
+    ASSERT_TRUE(app_control_get_faults() & SAFETY_FAULT_ESTOP, "в телеметрии: E-STOP защёлкнут");
+    ticks(100);                                 /* клиент отпустил газ */
+    adc[ANALOG_PEDAL_GAS] = 900; ticks(100);    /* ребёнок жмёт педаль */
+    ASSERT_EQ(0, pwm_out, "педаль после сброса машину не двигает: защёлку не снимали");
+    adc[ANALOG_PEDAL_GAS] = 10; ticks(60);
+    tx_len = 0;
+    send(CMD_ESTOP_RELEASE, NULL, 0); ticks(1);
+    ASSERT_TRUE(acked(CMD_ESTOP_RELEASE), "снятие командой при отпущенном газе");
+    settle();
+    adc[ANALOG_PEDAL_GAS] = 900; ticks(100);
+    ASSERT_TRUE(pwm_out > 0, "после снятия и отпускания — едем");
+
+    /* подача питания защёлку не хранит */
+    send(CMD_EMERGENCY_STOP, NULL, 0); ticks(2);
+    power_on(10, 10);
+    ticks(5);
+    ASSERT_EQ(0, app_control_get_faults() & SAFETY_FAULT_ESTOP, "после подачи питания защёлки нет");
+}
+
 void test_reset_defaults_at_standstill_rearms(void) {
     printf("--- test_reset_defaults_at_standstill_rearms ---\n");
     power_on(10, 10);
@@ -494,6 +553,7 @@ int main(void) {
     test_virtual_gas_held_across_reset_does_not_drive();
     test_direction_polarity_only_at_standstill();
     test_bench_is_a_held_command();
+    test_estop_latch_survives_mcu_reset();
 
     printf("\n=========================================\n");
     printf("  Results: %d passed, %d failed\n", pass, fail);

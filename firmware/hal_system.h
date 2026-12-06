@@ -32,6 +32,21 @@ void     hal_system_delay_us(uint16_t us);
 /** Программный сброс MCU */
 void     hal_system_reset(void);
 
+/**
+ * @brief Прочитать байт, переживающий сброс MCU, но не подачу питания
+ *
+ * Байт лежит в ОЗУ без инициализации (.noinit) вместе с образцом и
+ * обратной копией. Сброс по DTR, кнопке, watchdog и провалу питания,
+ * при котором ОЗУ уцелело, его не трогают. После подачи питания ОЗУ
+ * случайно, и проверка не проходит (ADR-0033).
+ * @param value куда положить значение
+ * @return 1 — значение пережило сброс; 0 — подача питания или порча
+ */
+uint8_t  hal_system_retained_read(uint8_t *value);
+
+/** Записать байт, переживающий сброс MCU (ADR-0033) */
+void     hal_system_retained_write(uint8_t value);
+
 /** Включить аппаратный watchdog (8 сек на ATmega328P) */
 void     hal_system_wdt_enable(void);
 

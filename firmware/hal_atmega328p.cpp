@@ -518,6 +518,37 @@ void hal_system_delay_us(uint16_t us)
     if (us) _delay_loop_2((uint16_t)(us * 4));
 }
 
+/* ОЗУ, переживающее сброс MCU (ADR-0033). Секция .noinit не очищается
+ * стартовым кодом avr-libc и лежит после .data и .bss — выше области,
+ * которую при старте очищает старый загрузчик (его .bss от 0x100), и
+ * ниже стека. Образец и обратная копия отличают уцелевшее значение от
+ * случайного содержимого ОЗУ после подачи питания. */
+#define RETAINED_MAGIC  0x5AE5u
+
+static struct {
+    uint16_t magic;
+    uint8_t  value;
+    uint8_t  value_inv;
+} retained __attribute__((section(".noinit")));
+
+uint8_t hal_system_retained_read(uint8_t *value)
+{
+    if (retained.magic != RETAINED_MAGIC) return 0;
+    if ((uint8_t)~retained.value != retained.value_inv) return 0;
+    *value = retained.value;
+    return 1;
+}
+
+void hal_system_retained_write(uint8_t value)
+{
+    uint8_t sreg = SREG;
+    cli();
+    retained.value     = value;
+    retained.value_inv = (uint8_t)~value;
+    retained.magic     = RETAINED_MAGIC;
+    SREG = sreg;
+}
+
 void hal_system_reset(void)
 {
     /* ОСТОРОЖНО: на стоковом загрузчике Nano этот вызов не перезагружает

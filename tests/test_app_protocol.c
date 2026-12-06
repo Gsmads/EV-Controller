@@ -59,6 +59,9 @@ uint16_t hal_uart_tx_dropped(void) { return 0; }
 
 static uint32_t mock_millis_value;
 uint32_t hal_system_millis(void) { return mock_millis_value; }
+static uint8_t retained_value, retained_valid;
+uint8_t hal_system_retained_read(uint8_t *v) { if (!retained_valid) return 0; *v = retained_value; return 1; }
+void hal_system_retained_write(uint8_t v) { retained_value = v; retained_valid = 1; }
 
 static uint16_t signal_value[ANALOG_SIGNAL_COUNT];
 uint16_t hal_adc_read_signal(analog_signal_t s) {
@@ -99,6 +102,7 @@ static void reset_all(void) {
     memset(signal_value, 0, sizeof(signal_value));
     rx_len = rx_pos = tx_len = 0;
     mock_millis_value = 1000;
+    retained_valid = 0;                  /* подача питания */
     cfg_settings_init();
     svc_pedals_init();
     svc_speed_init();

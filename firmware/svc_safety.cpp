@@ -15,7 +15,17 @@ static speed_motion_t motion;
 
 void svc_safety_init(void)
 {
-    state = SAFETY_LOCKED;      /* газ в полу при включении — не едем */
+    /* Защёлка E-STOP переживает сброс MCU (ADR-0033): родитель нажал
+       E-STOP, мост переоткрыл порт — DTR сбросил контроллер. Намерение
+       «стоять» не должно исчезнуть вместе с ОЗУ. После подачи питания
+       проверка не проходит, и машина начинает с LOCKED. */
+    uint8_t r;
+    if (hal_system_retained_read(&r) && r == SAFETY_RETAINED_ESTOP) {
+        state = SAFETY_ESTOP;
+    } else {
+        state = SAFETY_LOCKED;  /* газ в полу при включении — не едем */
+        hal_system_retained_write(0);
+    }
     gas_zero = 0;               /* отпущен ли газ, покажет первый такт */
     /* После сброса машина может катиться (сброс по питанию на ходу),
        поэтому отсчёт наката начинается с включения, а движение —
@@ -69,6 +79,7 @@ void svc_safety_outputs(uint16_t pwm, uint16_t target, speed_motion_t m)
 void svc_safety_estop(void)
 {
     state = SAFETY_ESTOP;
+    hal_system_retained_write(SAFETY_RETAINED_ESTOP);
 }
 
 uint8_t svc_safety_estop_release(uint16_t gas_effective)
@@ -76,6 +87,7 @@ uint8_t svc_safety_estop_release(uint16_t gas_effective)
     if (state != SAFETY_ESTOP) return 1;    /* снимать нечего */
     if (gas_effective != 0)    return 0;    /* газ нажат: снятие сдвинуло бы машину */
     state = SAFETY_LOCKED;                  /* ехать — после отпускания газа */
+    hal_system_retained_write(0);
     return 1;
 }
 

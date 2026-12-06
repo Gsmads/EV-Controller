@@ -21,6 +21,13 @@ static int pass = 0, fail = 0;
 static uint32_t now_ms = 1000;
 uint32_t hal_system_millis(void) { return now_ms; }
 
+/* ОЗУ, переживающее сброс MCU (.noinit). power_cycle() — подача питания:
+   содержимое случайно, проверка не проходит. */
+static uint8_t retained_value, retained_valid;
+uint8_t hal_system_retained_read(uint8_t *v) { if (!retained_valid) return 0; *v = retained_value; return 1; }
+void hal_system_retained_write(uint8_t v) { retained_value = v; retained_valid = 1; }
+static void power_cycle(void) { retained_valid = 0; retained_value = 0xE5; }
+
 /* hal_nvm — пустая EEPROM, настройки по умолчанию */
 static uint8_t nvm[1024];
 void hal_nvm_read(uint16_t a, uint8_t *b, uint16_t l) { if (a + l <= sizeof(nvm)) memcpy(b, nvm + a, l); }
@@ -35,6 +42,7 @@ static void hold(uint16_t gas, int ms) {
 
 static void init_all(void) {
     memset(nvm, 0xFF, sizeof(nvm));
+    power_cycle();
     cfg_settings_init();
     svc_safety_init();
 }
@@ -184,6 +192,32 @@ void test_release_time_follows_pedal_watchdog(void) {
     ASSERT_EQ(SAFETY_DRIVE, svc_safety_get_state(), "дольше сторожа — едем");
 }
 
+void test_estop_latch_survives_mcu_reset(void) {
+    printf("--- test_estop_latch_survives_mcu_reset ---\n");
+    /* ADR-0033: защёлка переживает сброс MCU (DTR при переоткрытии порта,
+       кнопка, watchdog, провал питания с уцелевшим ОЗУ), но не подачу
+       питания. Раньше сброс стирал её, и машина ехала от следующего
+       нажатия газа, хотя E-STOP никто не снимал (ревью PR #38, R-1). */
+    init_all();
+    hold(0, 300);
+    svc_safety_estop();
+    svc_safety_init();                          /* сброс MCU, ОЗУ уцелело */
+    ASSERT_EQ(SAFETY_ESTOP, svc_safety_get_state(), "после сброса E-STOP по-прежнему защёлкнут");
+    ASSERT_EQ(SAFETY_FAULT_ESTOP, svc_safety_faults() & SAFETY_FAULT_ESTOP, "и виден в телеметрии");
+    hold(0, 5000);
+    ASSERT_EQ(SAFETY_ESTOP, svc_safety_get_state(), "газ отпущен 5 с — защёлка держится");
+
+    ASSERT_EQ(1, svc_safety_estop_release(0), "снять можно только командой");
+    svc_safety_init();                          /* ещё один сброс */
+    ASSERT_EQ(SAFETY_LOCKED, svc_safety_get_state(), "снятая защёлка не возвращается после сброса");
+
+    svc_safety_estop();
+    power_cycle();                              /* выключили и включили питание */
+    svc_safety_init();
+    ASSERT_EQ(SAFETY_LOCKED, svc_safety_get_state(),
+              "после подачи питания защёлки нет: ОЗУ случайно, проверка не проходит");
+}
+
 int main(void) {
     printf("=========================================\n");
     printf("  svc_safety Unit Tests\n");
@@ -199,6 +233,7 @@ int main(void) {
     test_standstill_with_silent_sensors();
     test_gas_gaps_shorter_than_watchdog_keep_lock();
     test_release_time_follows_pedal_watchdog();
+    test_estop_latch_survives_mcu_reset();
 
     printf("\n=========================================\n");
     printf("  Results: %d passed, %d failed\n", pass, fail);
