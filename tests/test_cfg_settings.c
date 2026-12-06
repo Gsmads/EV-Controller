@@ -763,6 +763,44 @@ void test_save_gives_up_on_worn_cell(void) {
     mock_stuck_addr = -1;
 }
 
+/* Что остаётся в EEPROM после отказа записи. Проход пишет отличающиеся
+   байты по порядку и на изношенной ячейке останавливается, CRC не
+   пишется. Значит, после перезапуска — прежний блок, если до изношенной
+   ячейки ничего не поменялось, иначе CRC не сходится и берутся умолчания.
+   Именно это и говорит NACK 0x09 (ревью телеметрии v4: раньше документы
+   обещали умолчания всегда). */
+void test_failed_save_leaves_old_block_or_defaults(void) {
+    printf("--- test_failed_save_leaves_old_block_or_defaults ---\n");
+    int steps;
+
+    /* Отличается только байт на изношенной ячейке: прежний блок цел */
+    memset(mock_eeprom, 0xFF, sizeof(mock_eeprom));
+    cfg_settings_init();
+    cfg_settings_get_mutable()->pedal_gas_min = 42;
+    cfg_settings_save();
+    cfg_settings_get_mutable()->pedal_gas_min = 43;
+    mock_stuck_addr = 4;                          /* pedal_gas_min, младший байт */
+    cfg_settings_save_start();
+    for (steps = 0; steps < 5000 && cfg_settings_save_busy(); steps++) cfg_settings_save_step();
+    mock_stuck_addr = -1;
+    ASSERT_EQ(1, cfg_settings_save_failed(), "запись не удалась");
+    cfg_settings_init();
+    ASSERT_EQ(SETTINGS_SRC_LOADED, cfg_settings_source(), "после перезапуска — прежний блок");
+    ASSERT_EQ(42, cfg_settings_get()->pedal_gas_min, "с прежним значением");
+
+    /* До изношенной ячейки байт успел записаться: CRC не сходится */
+    cfg_settings_get_mutable()->pedal_gas_min = 50;      /* адрес 4 — запишется */
+    cfg_settings_get_mutable()->pedal_gas_max = 990;     /* адрес 6 — залип */
+    mock_stuck_addr = 6;
+    cfg_settings_save_start();
+    for (steps = 0; steps < 5000 && cfg_settings_save_busy(); steps++) cfg_settings_save_step();
+    mock_stuck_addr = -1;
+    ASSERT_EQ(1, cfg_settings_save_failed(), "запись не удалась");
+    cfg_settings_init();
+    ASSERT_EQ(SETTINGS_SRC_BAD_CRC, cfg_settings_source(), "после перезапуска — умолчания: CRC не сошлась");
+    ASSERT_EQ(10, cfg_settings_get()->pedal_gas_min, "калибровка — умолчание");
+}
+
 void test_background_save_survives_change_mid_write(void) {
     printf("--- test_background_save_survives_change_mid_write ---\n");
     /* Настройку поменяли, пока шла запись: образ был бы сшит из двух
@@ -870,6 +908,7 @@ int main(void) {
     test_background_save_survives_change_mid_write();
     test_change_during_crc_phase_is_saved();
     test_save_gives_up_on_worn_cell();
+    test_failed_save_leaves_old_block_or_defaults();
     test_motionless_profiles_cannot_accelerate();
     printf("\n=========================================\n");
     printf("  Results: %d passed, %d failed\n", pass, fail);
