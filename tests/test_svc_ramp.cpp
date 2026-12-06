@@ -187,9 +187,10 @@ void test_brake_rate_interpolates_between_min_and_max(void) {
     climb_eco_to_300();
     ASSERT_EQ(20, ticks_to_stop(400, 1023, &eco_profile), "в пол: 20 тиков = 0,20 с");
 
-    /* Едва коснулись: 300 + 1200*1/1023 = 301/с. */
+    /* Едва коснулись: 300 + 1200*1/1023 = 301/с — слабее наката 400/с,
+       поэтому берётся 400 (ADR-0038): 75 тиков, а не 100. */
     climb_eco_to_300();
-    ASSERT_EQ(100, ticks_to_stop(400, 1, &eco_profile), "касание: 100 тиков = 1,00 с");
+    ASSERT_EQ(75, ticks_to_stop(400, 1, &eco_profile), "касание: не слабее наката, 75 тиков");
 }
 
 /* T-8: формула темпа тормоза не должна зависеть от ширины int. Раньше
@@ -203,8 +204,11 @@ void test_brake_rate_interpolates_between_min_and_max(void) {
      900/с = 9 ед/тик → за 10 тиков 90, остаётся 210;
      нажатие 1: 1500 − 1200/1023 = 1500 − 1 = 1499/с → 14,99 ед/тик;
      нажатие 1022: 1500 − 1200·1022/1023 = 1500 − 1198 = 302/с. */
+/* Спад 300 — ниже всех трёх точек интерполяции (302…1499/с): иначе правило
+   «тормоз не слабее наката» (ADR-0038) подменило бы точку 302/с и тест
+   перестал бы проверять саму формулу. */
 static drive_profile_t reversed_brake_profile = {
-    .max_pwm = 1023, .accel_rate = 200, .decel_rate = 400,
+    .max_pwm = 1023, .accel_rate = 200, .decel_rate = 300,
     .brake_rate_min = 1500, .brake_rate_max = 300,
     .pwm_freq_hz = 7812, .pwm_resolution = 10,
     .direction = 0, .pedal_curve = 0xFF, ._pad = 0
@@ -232,23 +236,24 @@ void test_brake_rate_both_orders(void) {
     ASSERT_EQ(210, svc_ramp_get_current(), "min < max, нажатие 512: тоже 900/с");
 }
 
-void test_light_brake_is_weaker_than_coasting(void) {
-    printf("--- test_light_brake_is_weaker_than_coasting ---\n");
+void test_brake_never_weaker_than_coasting(void) {
+    printf("--- test_brake_never_weaker_than_coasting (S-5) ---\n");
     /* Дефект S-5 (docs/AUDIT.md): во всех ходовых профилях
-       brake_rate_min < decel_rate, поэтому лёгкое касание тормоза
-       останавливает машину МЕДЛЕННЕЕ, чем если бы ребёнок просто
-       отпустил газ. Тест фиксирует поведение как оно есть; решение
-       о правке - за владельцем (CLAUDE.md §5). */
+       brake_rate_min < decel_rate, и лёгкое касание тормоза останавливало
+       машину МЕДЛЕННЕЕ, чем если бы ребёнок просто отпустил газ: в Eco
+       с 300 — 100 тиков против 75. Решение владельца 06.12.2026 (ADR-0038):
+       при нажатом тормозе рампа берёт больший из двух темпов. */
     climb_eco_to_300();
     int coasting = ticks_to_stop(0, 0, &eco_profile);    /* газ отпущен, decel_rate = 400 */
     ASSERT_EQ(75, coasting, "отпустить газ: 400/с = 4 PWM/тик, 300/4 = 75 тиков");
 
     climb_eco_to_300();
-    int light_brake = ticks_to_stop(400, 1, &eco_profile);    /* rate = 301 */
-    ASSERT_EQ(100, light_brake, "коснуться тормоза: 301/с, 100 тиков");
+    int light_brake = ticks_to_stop(400, 1, &eco_profile);    /* 301/с < 400 → 400 */
+    ASSERT_EQ(75, light_brake, "коснуться тормоза: не медленнее наката — те же 75 тиков");
 
-    ASSERT_TRUE(light_brake > coasting,
-                "S-5: нажатый тормоз тормозит слабее отпущенного газа");
+    /* Сильное нажатие — по-прежнему по интерполяции: 1500/с = 15/тик → 20 */
+    climb_eco_to_300();
+    ASSERT_EQ(20, ticks_to_stop(400, 1023, &eco_profile), "в пол — 20 тиков, как раньше");
 }
 
 void test_brake_overrides_target(void) {
@@ -378,7 +383,7 @@ int main(void) {
     test_accel_fraction_does_not_drift();
     test_brake_rate_interpolates_between_min_and_max();
     test_brake_rate_both_orders();
-    test_light_brake_is_weaker_than_coasting();
+    test_brake_never_weaker_than_coasting();
     test_brake_overrides_target();
     test_ramp_does_not_clamp_to_max_pwm();
     test_is_at_target();

@@ -94,6 +94,11 @@ uint16_t svc_ramp_update(uint16_t target_pwm, uint16_t brake_value,
             uint16_t rate = brake_decel_rate(brake_value,
                                              profile->brake_rate_min,
                                              profile->brake_rate_max);
+            /* Нажатый тормоз никогда не слабее отпущенного газа (AUDIT S-5,
+               решение владельца 06.12.2026, ADR-0038): во всех умолчаниях
+               brake_rate_min ниже decel_rate, и лёгкое касание тормоза
+               останавливало медленнее, чем просто снятая с газа нога. */
+            if (rate < profile->decel_rate) rate = profile->decel_rate;
             apply_step(rate, 0, 0, dt_ms);
         }
     } else if (current_pwm < target_pwm) {
