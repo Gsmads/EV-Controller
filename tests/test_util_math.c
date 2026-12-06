@@ -147,17 +147,17 @@ void test_pid(void) {
 void test_ramp_accum(void) {
     printf("--- test_ramp_accum ---\n");
     ramp_accum_t ra;
-    util_ramp_accum_init(&ra, 100);
+    util_ramp_accum_init(&ra);
 
     /* rate=300, freq=100 → 3 steps per tick */
-    uint16_t s = util_ramp_accum_step(&ra, 300);
+    uint16_t s = util_ramp_accum_step(&ra, 300, 10);
     ASSERT_EQ(3, s, "rate 300 @ 100Hz = 3/tick");
 
     /* rate=150 → alternates 1 and 2 */
     util_ramp_accum_reset(&ra);
     uint32_t total = 0;
     for (int i = 0; i < 200; i++) {
-        total += util_ramp_accum_step(&ra, 150);
+        total += util_ramp_accum_step(&ra, 150, 10);
     }
     ASSERT_EQ(300, total, "rate 150 for 2s = exactly 300");
 
@@ -165,7 +165,7 @@ void test_ramp_accum(void) {
     util_ramp_accum_reset(&ra);
     total = 0;
     for (int i = 0; i < 100; i++) {
-        total += util_ramp_accum_step(&ra, 1);
+        total += util_ramp_accum_step(&ra, 1, 10);
     }
     ASSERT_EQ(1, total, "rate 1 for 1s = 1 step");
 }
@@ -191,6 +191,22 @@ void test_ema_promise(void) {
     ASSERT_EQ(14, ema_ticks_to_90(40), "умолчание 40: 14 тактов = 140 мс");
 }
 
+/* T-1: шаг по фактическому времени. Темп 150/с: при 10 мс — 1,5 ед/шаг,
+   при 11 мс — 1,65. 100 шагов по 10 мс и 100 по 11 мс = 2,1 с →
+   150 · 2,1 = 315 единиц ровно, без дрейфа. */
+void test_ramp_accum_by_time(void) {
+    printf("--- test_ramp_accum_by_time (T-1) ---\n");
+    ramp_accum_t ra;
+    util_ramp_accum_init(&ra);
+    uint32_t total = 0;
+    for (int i = 0; i < 100; i++) total += util_ramp_accum_step(&ra, 150, 10);
+    for (int i = 0; i < 100; i++) total += util_ramp_accum_step(&ra, 150, 11);
+    ASSERT(total == 315u, "2,1 с по 150/с — ровно 315 при любом такте");
+    /* Предел: 65535/с за 65535 мс — 4 294 836 единиц, обрезается до 65535 */
+    util_ramp_accum_reset(&ra);
+    ASSERT_EQ(65535, util_ramp_accum_step(&ra, 65535, 65535), "огромный шаг обрезан, не переполнен");
+}
+
 /* T-9: аккумулятор шестнадцатибитный, и остаток (до freq-1 = 99) плюс темп
    выше 65436 не помещается. Эталон посчитан вручную: темп 65535 при 100 Гц
    — это 655,35 единицы за такт. Такт 1: 0 + 65535 = 65535 → 655, остаток 35.
@@ -200,12 +216,12 @@ void test_ema_promise(void) {
 void test_ramp_accum_max_rate(void) {
     printf("--- test_ramp_accum_max_rate (T-9) ---\n");
     ramp_accum_t ra;
-    util_ramp_accum_init(&ra, 100);
+    util_ramp_accum_init(&ra);
 
     uint32_t total = 0;
     uint16_t lo = 0xFFFF, hi = 0;
     for (int i = 0; i < 100; i++) {
-        uint16_t s = util_ramp_accum_step(&ra, 65535);
+        uint16_t s = util_ramp_accum_step(&ra, 65535, 10);
         if (s < lo) lo = s;
         if (s > hi) hi = s;
         total += s;
@@ -228,6 +244,7 @@ int main(void) {
     test_pid_derivative_wide_swing();
     test_ramp_accum();
     test_ramp_accum_max_rate();
+    test_ramp_accum_by_time();
     test_ema_promise();
     printf("\n=========================================\n");
     printf("  Results: %d passed, %d failed\n", pass, fail);

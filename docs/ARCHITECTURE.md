@@ -490,7 +490,9 @@ S_CURVE:   output = 3·input²/1023² - 2·input³/1023³  (плавный ст�
 
 ```c
 void     svc_ramp_init(void);
-uint16_t svc_ramp_update(uint16_t target, uint16_t brake_val); // 100 Гц
+/* Каждый такт управления; шаг — по фактическому времени dt_ms (ADR-0037) */
+uint16_t svc_ramp_update(uint16_t target, uint16_t brake_val,
+                         const drive_profile_t *profile, uint16_t dt_ms);
 uint16_t svc_ramp_get_current(void);
 void     svc_ramp_reset(void);
 uint8_t  svc_ramp_is_stopped(void);

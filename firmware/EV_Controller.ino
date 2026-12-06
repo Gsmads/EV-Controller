@@ -50,7 +50,8 @@
 #include "PRINT.h"
 #include "util_rom.h"
 
-#define CONTROL_FREQ_HZ     100
+/* Частоты вызова у рампы больше нет: по ADR-0037 она шагает по фактически
+   прошедшему времени. Интервал — только «не чаще чем». */
 #define CONTROL_INTERVAL_MS 10
 /* Частоты вызова у скорости больше нет: по ADR-0023 измерение опирается
    на метки времени импульсов, а не на интервал между вызовами. Такт
@@ -190,7 +191,7 @@ void setup()
     svc_motor_init();
     svc_pedals_init();
     svc_speed_init();  /* инициализирует hal_encoder ISR */
-    svc_ramp_init(CONTROL_FREQ_HZ);
+    svc_ramp_init();
     app_protocol_init();
     app_protocol_set_telemetry_source(fill_telemetry);
     app_control_init();         /* супервизор: LOCKED до отпускания газа */

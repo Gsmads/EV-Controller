@@ -151,15 +151,19 @@ static void boot(void) {
     svc_motor_init();
     svc_pedals_init();
     svc_speed_init();
-    svc_ramp_init(100);
+    svc_ramp_init();
     app_protocol_init();
     app_control_init();
 }
 
+/* Период такта управления. Планировщик обещает «не чаще 10 мс», а при
+   загрузке выходит больше (AUDIT T-1); тест может это изобразить. */
+static uint32_t tick_ms = 10;
+
 static void ticks(int n) {
     /* Как планировщик: такт управления 100 Гц, скорость 10 Гц */
     for (int i = 0; i < n; i++) {
-        now_ms += 10;
+        now_ms += tick_ms;
         app_control_step();
         if ((now_ms / 10) % 10 == 0) svc_speed_update();
     }
@@ -717,6 +721,35 @@ void test_promises_hold_at_registry_floors(void) {
     ASSERT_TRUE(n <= 100, "E-STOP: ШИМ ноль не позже 1,00 с");
 }
 
+void test_promises_hold_on_slow_loop(void) {
+    printf("--- test_promises_hold_on_slow_loop (T-1) ---\n");
+    /* Цикл перегружен: такт идёт раз в 11 мс (91 Гц). Рампа считала, что
+       тактов ровно 100 в секунду, и отпущенный газ на нижней границе
+       реестра снимал ШИМ 300 тактов = 3,3 с вместо обещанных 3,0.
+       Эталон: 341/с · 11 мс = 3,751 ед/такт, 1023 / 3,751 = 272,7 —
+       ноль на 273-м такте, через 3003 мс: обещание с точностью до такта. */
+    slowest_allowed();
+    tick_ms = 11;
+    adc[ANALOG_PEDAL_GAS] = 1010; ticks(150);
+    ASSERT_EQ(1023, pwm_out, "полная шкала");
+    adc[ANALOG_PEDAL_GAS] = 10;
+    uint32_t t0 = now_ms;
+    (void)ticks_to_zero(1000);
+    uint32_t took = now_ms - t0;
+    printf("    отпущенный газ при такте 11 мс: %u мс\n", (unsigned)took);
+    ASSERT_TRUE(took <= 3000 + 11, "ШИМ ноль не позже 3,0 с реального времени (плюс такт)");
+
+    /* E-STOP: 1023/с · 11 мс = 11,253 ед/такт → 91 такт = 1001 мс */
+    adc[ANALOG_PEDAL_GAS] = 1010; ticks(150);
+    send(CMD_EMERGENCY_STOP, NULL, 0);
+    t0 = now_ms;
+    (void)ticks_to_zero(1000);
+    took = now_ms - t0;
+    printf("    E-STOP при такте 11 мс: %u мс\n", (unsigned)took);
+    ASSERT_TRUE(took <= 1000 + 11, "E-STOP: не позже 1,0 с реального времени (плюс такт)");
+    tick_ms = 10;
+}
+
 int main(void) {
     printf("=========================================\n");
     printf("  app_control (end-to-end) Unit Tests\n");
@@ -740,6 +773,7 @@ int main(void) {
     test_save_writes_in_background();
     test_promises_hold_at_registry_floors();
     test_stop_only_fields_refused_while_moving();
+    test_promises_hold_on_slow_loop();
 
     printf("\n=========================================\n");
     printf("  Results: %d passed, %d failed\n", pass, fail);

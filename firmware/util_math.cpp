@@ -208,22 +208,21 @@ void util_pid_set_gains(pid_state_t *pid, int16_t kp, int16_t ki, int16_t kd)
  *  Аккумулятор рампы
  * ==================================================================== */
 
-void util_ramp_accum_init(ramp_accum_t *ra, uint16_t freq)
+void util_ramp_accum_init(ramp_accum_t *ra)
 {
     ra->accumulator = 0;
-    ra->freq = freq;
 }
 
-uint16_t util_ramp_accum_step(ramp_accum_t *ra, uint16_t rate_per_sec)
+uint16_t util_ramp_accum_step(ramp_accum_t *ra, uint16_t rate_per_sec, uint16_t dt_ms)
 {
-    /* Сумма считается в 32 битах (AUDIT T-9): остаток до freq-1 плюс темп
-       до 65535 в шестнадцать бит не помещается, и рампа вставала на десятки
-       тактов. Результат влезает в uint16_t при любой частоте: при freq = 1
-       остаток всегда ноль, при freq >= 2 шагов не больше 32768. */
-    uint32_t sum = (uint32_t)ra->accumulator + (uint32_t)rate_per_sec;
-    uint16_t steps = (uint16_t)(sum / ra->freq);
-    ra->accumulator = (uint16_t)(sum % ra->freq);
-    return steps;
+    /* Шаг считается по фактическому времени (AUDIT T-1): планировщик
+       обещает «не чаще 10 мс», и при загрузке такт длиннее. Раньше рампа
+       делила на 100 тактов в секунду, и темп 341/с при такте 11 мс давал
+       310/с. Сумма — в 32 битах (T-9): 999 + 65535 × 65535 < 2^32. */
+    uint32_t sum = (uint32_t)ra->accumulator + (uint32_t)rate_per_sec * (uint32_t)dt_ms;
+    uint32_t steps = sum / 1000UL;
+    ra->accumulator = (uint16_t)(sum % 1000UL);
+    return (steps > 0xFFFFUL) ? 0xFFFFu : (uint16_t)steps;
 }
 
 void util_ramp_accum_reset(ramp_accum_t *ra)

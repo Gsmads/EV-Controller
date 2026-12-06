@@ -42,11 +42,14 @@ static uint16_t brake_decel_rate(uint16_t brake_val,
 }
 
 /**
- * @brief Применить шаг рампы вверх или вниз
+ * @brief Применить шаг рампы вверх или вниз за прошедшее время
  */
-static void apply_step(uint16_t rate, uint8_t going_up, uint16_t bound)
+static void apply_step(uint16_t rate, uint8_t going_up, uint16_t bound, uint16_t dt_ms)
 {
-    uint16_t steps = util_ramp_accum_step(&accum, rate);
+    /* Рост — не больше двух номинальных тактов за раз: задержка цикла
+       не должна превращаться в скачок тяги. Спад — за всё время. */
+    if (going_up && dt_ms > SVC_RAMP_DT_UP_MAX_MS) dt_ms = SVC_RAMP_DT_UP_MAX_MS;
+    uint16_t steps = util_ramp_accum_step(&accum, rate, dt_ms);
     if (steps == 0) return;
 
     if (going_up) {
@@ -72,15 +75,15 @@ static void apply_step(uint16_t rate, uint8_t going_up, uint16_t bound)
  *  Публичный API
  * ==================================================================== */
 
-void svc_ramp_init(uint16_t freq_hz)
+void svc_ramp_init(void)
 {
     current_pwm = 0;
     target_pwm_cached = 0;
-    util_ramp_accum_init(&accum, freq_hz);
+    util_ramp_accum_init(&accum);
 }
 
 uint16_t svc_ramp_update(uint16_t target_pwm, uint16_t brake_value,
-                         const drive_profile_t *profile)
+                         const drive_profile_t *profile, uint16_t dt_ms)
 {
     target_pwm_cached = target_pwm;
 
@@ -91,14 +94,14 @@ uint16_t svc_ramp_update(uint16_t target_pwm, uint16_t brake_value,
             uint16_t rate = brake_decel_rate(brake_value,
                                              profile->brake_rate_min,
                                              profile->brake_rate_max);
-            apply_step(rate, 0, 0);
+            apply_step(rate, 0, 0, dt_ms);
         }
     } else if (current_pwm < target_pwm) {
         /* Разгон */
-        apply_step(profile->accel_rate, 1, target_pwm);
+        apply_step(profile->accel_rate, 1, target_pwm, dt_ms);
     } else if (current_pwm > target_pwm) {
         /* Замедление (отпускание газа) */
-        apply_step(profile->decel_rate, 0, target_pwm);
+        apply_step(profile->decel_rate, 0, target_pwm, dt_ms);
     } else {
         /* На цели — сброс аккумулятора */
         util_ramp_accum_reset(&accum);

@@ -10,11 +10,13 @@
 #include "svc_speed.h"
 #include "svc_safety.h"
 #include "cfg_settings.h"
+#include "hal_system.h"
 
 #include <stddef.h>   /* NULL */
 
 static const drive_profile_t *profile = NULL;
 static uint16_t last_target;
+static uint32_t last_step_ms;   /* время прошлого такта, для dt рампы */
 
 void app_control_init(void)
 {
@@ -23,6 +25,7 @@ void app_control_init(void)
     profile = cfg_settings_get_profile(DRIVE_MODE_ECO);
     svc_safety_init();
     last_target = 0;
+    last_step_ms = hal_system_millis();
 }
 
 void app_control_step(void)
@@ -48,8 +51,15 @@ void app_control_step(void)
         brake = 1023;
     }
 
-    /* 5. Рампа. */
-    uint16_t pwm = svc_ramp_update(target, brake, profile);
+    /* 5. Рампа — по фактическому времени с прошлого такта (AUDIT T-1,
+       ADR-0037): планировщик обещает «не чаще 10 мс», а при загрузке
+       такт длиннее. Больше 65535 мс не бывает, но и тогда спад ШИМ
+       только догоняет время, а рост рампа сама ограничивает. */
+    uint32_t now = hal_system_millis();
+    uint32_t elapsed = now - last_step_ms;
+    last_step_ms = now;
+    uint16_t dt_ms = (elapsed > 0xFFFFUL) ? 0xFFFFu : (uint16_t)elapsed;
+    uint16_t pwm = svc_ramp_update(target, brake, profile, dt_ms);
 
     /* 6. Выходы. Пока ШИМ не ноль, драйверы разрешены — в том числе
        во время спада после E-STOP; стоим и газа нет — STOP. */
