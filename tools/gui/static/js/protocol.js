@@ -174,10 +174,25 @@ export const RESET_CAUSE_BITS = [
   { bit: 0x08, name: 'watchdog' },
 ];
 export const RESET_RAM_KEPT = 0x10;
+const RESET_POWER_ON = 0x01, RESET_BROWN_OUT = 0x04, RESET_WATCHDOG = 0x08;
+
+/**
+ * Сброс, на который стоит обратить внимание: watchdog или провал питания
+ * без подачи питания. При включении с BOD флаг провала обычно встаёт
+ * вместе с флагом подачи — напряжение проходит порог BOD на подъёме, это
+ * часть включения, а не провал (ревью телеметрии v4).
+ */
+export function isAlarmingReset(bits) {
+  if (bits === null || bits === undefined) return false;
+  return (bits & RESET_WATCHDOG) !== 0 ||
+         ((bits & RESET_BROWN_OUT) !== 0 && (bits & RESET_POWER_ON) === 0);
+}
 
 /** Человекочитаемая причина сброса */
 export function describeResetCause(bits) {
-  const names = RESET_CAUSE_BITS.filter(r => bits & r.bit).map(r => r.name);
+  // Провал питания вместе с подачей — часть включения (см. isAlarmingReset)
+  const shown = (bits & RESET_POWER_ON) ? (bits & ~RESET_BROWN_OUT) : bits;
+  const names = RESET_CAUSE_BITS.filter(r => shown & r.bit).map(r => r.name);
   const kept = (bits & RESET_RAM_KEPT) !== 0;
   if (names.length === 0) {
     // Флаги очистил загрузчик (optiboot) или сброса не было — переход

@@ -11,7 +11,8 @@
  */
 import {
   SAFETY_STATE_NAMES, LEVER_NAMES, PEER_NAMES, WHEEL_STATE_NAMES,
-  PCA_LINK_NAMES, SETTINGS_SOURCE_NAMES, describeResetCause, PROTO_VERSION_MAJOR,
+  PCA_LINK_NAMES, SETTINGS_SOURCE_NAMES, describeResetCause, isAlarmingReset,
+  PROTO_VERSION_MAJOR,
 } from '../protocol.js';
 
 const ROWS = [
@@ -106,7 +107,7 @@ export class DiagWidget {
     this._set('pca', `${name(PCA_LINK_NAMES, t.pcaLink)} · отказов ${t.pcaFaults}`,
               t.pcaLink === 2 || t.pcaFaults > 0);
     this._set('reset', t.resetCause === null ? '—' : describeResetCause(t.resetCause),
-              (t.resetCause & 0x0C) !== 0);    // BOD или watchdog
+              isAlarmingReset(t.resetCause));
 
     let settings = name(SETTINGS_SOURCE_NAMES, t.settingsSource);
     if (t.settingsRepairedCount > 0) {
