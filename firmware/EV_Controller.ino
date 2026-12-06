@@ -38,6 +38,7 @@
 #include "hal_encoder.h"
 #include "hal_i2c.h"
 #include "drv_pca9535.h"
+#include "svc_mode.h"
 #include "cfg_settings.h"
 #include "util_math.h"
 #include "util_crc.h"
@@ -63,6 +64,9 @@
 /* Сверка PCA9535: сброс микросхемы по питанию возвращает её выводы во
    входы; за 100 мс сверка настраивает её заново (drv_pca9535.h). */
 #define PCA9535_INTERVAL_MS 100
+/* Опрос рычага P / R / 1 / 2: позиция принимается после двух совпавших
+   отсчётов, то есть за 50–100 мс (ADR-0040) */
+#define LEVER_INTERVAL_MS   50
 
 /* ====================================================================
  *  Телеметрия
@@ -100,7 +104,7 @@ static void fill_telemetry(telemetry_packet_t *t)
 
     /* Статус. Режим — Eco: автомата режимов ещё нет, и машина едет
        именно по этому профилю (app_control_init). */
-    t->drive_mode        = DRIVE_MODE_ECO;
+    t->drive_mode        = svc_mode_reported();   /* режим от рычага (ADR-0040) */
     t->uart_active_flags = svc_pedals_get_uart_active_flags();
     t->faults            = app_control_get_faults();
     t->uptime_ms         = hal_system_millis();
@@ -146,6 +150,20 @@ static void task_debug(void)
 static void task_pca9535(void)
 {
     (void)drv_pca9535_check();
+}
+
+/* ====================================================================
+ *  Задача: опрос рычага (20 Гц)
+ *
+ *  Непрочитанные входы не выдаются за «ничего не выбрано»: автомат
+ *  режимов получает признак отказа и через 0,3 с переходит в P.
+ * ==================================================================== */
+
+static void task_lever(void)
+{
+    uint8_t bits = 0xFF;
+    uint8_t ok = (drv_pca9535_read_inputs(&bits) == HAL_I2C_OK) ? 1 : 0;
+    svc_mode_lever_sample(bits, ok);
 }
 
 /* ====================================================================
@@ -227,6 +245,7 @@ void setup()
     app_scheduler_add(task_speed_telemetry, SPEED_INTERVAL_MS);
     app_scheduler_add(task_debug,           DEBUG_INTERVAL_MS);
     app_scheduler_add(task_pca9535,         PCA9535_INTERVAL_MS);
+    app_scheduler_add(task_lever,           LEVER_INTERVAL_MS);
 
 #if WATCHDOG_ENABLED
     /* Watchdog включается ПОСЛЕ всей инициализации: EEPROM, АЦП и порт

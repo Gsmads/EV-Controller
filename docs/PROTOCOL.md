@@ -90,7 +90,7 @@ Consistent Overhead Byte Stuffing убирает байт `0x00` из данны
 |---|---|---|---|
 | 0x01 | `SET_GAS_VIRTUAL` | uint16 LE | Виртуальный газ 0–1023 |
 | 0x02 | `SET_BRAKE_VIRTUAL` | uint16 LE | Виртуальный тормоз 0–1023 |
-| 0x03 | `SET_MODE` | uint8 | Режим вождения (`drive_mode_id_t`) |
+| 0x03 | `SET_MODE` | uint8 | Режим вождения (`drive_mode_id_t`). Отвечает NACK «не реализовано»: режим задаёт рычаг (ADR-0040) |
 | 0x04 | `EMERGENCY_STOP` | — | Защёлкнуть E-STOP (ADR-0029): ШИМ в ноль темпом `brake_rate_max`, затем STOP. Принимается всегда. Защёлка переживает сброс Nano, но не выключение питания (ADR-0033) |
 | 0x05 | `RELEASE_CTRL` | — | Сбросить обе виртуальные педали в 0 |
 | 0x06 | `ESTOP_RELEASE` | — | Снять защёлку E-STOP. При нажатом газе — NACK 0x07. Если не защёлкнут — ACK |

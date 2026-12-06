@@ -22,6 +22,8 @@ static uint32_t bench_ms;       /* последний повтор команд�
    шаблон «ехать» берёт её отсюда, а не из настроек: смена 0x0702 под
    газом — это реверс, а ZS-X11H реверсирует без задержки. */
 static uint8_t  fwd_dir;
+static uint8_t  rev_wanted;     /* направление, которое просит автомат режимов */
+static uint8_t  rev_latched;    /* защёлкнуто на безопасных выходах */
 
 #define BIT(n) ((uint8_t)(1u << (n)))
 
@@ -103,6 +105,18 @@ void svc_motor_init(void)
     current_norm[MOTOR_LEFT]  = 0;
     current_norm[MOTOR_RIGHT] = 0;
     fwd_dir = cfg_settings_get()->motor_fwd_dir_high;
+    rev_wanted = 0;
+    rev_latched = 0;
+}
+
+void svc_motor_set_reverse(uint8_t reverse)
+{
+    rev_wanted = reverse ? 1 : 0;
+}
+
+uint8_t svc_motor_reverse(void)
+{
+    return rev_latched;
 }
 
 uint8_t svc_motor_drive_pattern(void)
@@ -111,8 +125,10 @@ uint8_t svc_motor_drive_pattern(void)
        он не разрешает ни один драйвер: биты 2 и 5 там — DIR, а STOP,
        BRAKE и EN остаются нулями. Поэтому DIR по умолчанию низкий. */
     uint8_t p = (uint8_t)(BIT(HC595_BIT_STOP_LEFT) | BIT(HC595_BIT_STOP_RIGHT));
-    if (fwd_dir & MOTOR_FWD_DIR_HIGH_LEFT)  p |= BIT(HC595_BIT_DIR_LEFT);
-    if (fwd_dir & MOTOR_FWD_DIR_HIGH_RIGHT) p |= BIT(HC595_BIT_DIR_RIGHT);
+    uint8_t dir = fwd_dir;
+    if (rev_latched) dir ^= (uint8_t)(MOTOR_FWD_DIR_HIGH_LEFT | MOTOR_FWD_DIR_HIGH_RIGHT);
+    if (dir & MOTOR_FWD_DIR_HIGH_LEFT)  p |= BIT(HC595_BIT_DIR_LEFT);
+    if (dir & MOTOR_FWD_DIR_HIGH_RIGHT) p |= BIT(HC595_BIT_DIR_RIGHT);
     return p;
 }
 
@@ -125,6 +141,7 @@ void svc_motor_apply(motor_out_t out, uint16_t pwm_normalized)
     } else {
         set_pwm(0);                         /* ноль ШИМ — первым */
         fwd_dir = cfg_settings_get()->motor_fwd_dir_high;   /* только здесь */
+        rev_latched = rev_wanted;           /* и направление — тоже (ADR-0040) */
         if (bench_on &&
             (uint32_t)(hal_system_millis() - bench_ms) >= SVC_MOTOR_BENCH_TIMEOUT_MS) {
             bench_on = 0;                   /* клиент пропал — стенд гаснет */

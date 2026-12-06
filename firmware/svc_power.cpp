@@ -19,14 +19,15 @@ void svc_power_init(void)
     motors_on = 0;
 }
 
-void svc_power_update(safety_state_t st, uint8_t standstill)
+void svc_power_update(safety_state_t st, uint8_t standstill, uint8_t park)
 {
-    if (st == SAFETY_DRIVE) {
-        if (!motors_on) apply(1);
-    } else if (st == SAFETY_ESTOP && standstill) {
-        if (motors_on) apply(0);
+    if (st == SAFETY_ESTOP || park) {
+        /* E-STOP или P: питание снимается, когда машина встала */
+        if (standstill && motors_on) apply(0);
+        return;
     }
-    /* LOCKED после записи параметра или E-STOP на ходу — без изменений */
+    if (st == SAFETY_DRIVE && !motors_on) apply(1);
+    /* LOCKED после записи параметра — без изменений */
 }
 
 uint8_t svc_power_motors_on(void)

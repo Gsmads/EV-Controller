@@ -32,6 +32,7 @@
 #include "../firmware/hal_i2c.h"
 #include "../firmware/drv_pca9535.h"
 #include "../firmware/svc_link.h"
+#include "../firmware/svc_mode.h"
 
 static int pass = 0, fail = 0;
 #define ASSERT_EQ(a, b, msg) do { if ((a)==(b)) pass++; else { printf("  FAIL: %s (exp=%d got=%d)\n", msg, (int)(a), (int)(b)); fail++; } } while(0)
@@ -108,11 +109,14 @@ uint16_t hal_pwm_get_top(pwm_timer_id_t t) { (void)t; return 1023; }
 /* I2C: модель PCA9535 — регистры и уровни на выводах реле (порт 0).
    Вывод-вход — реле выключено (затвор притянут к земле). */
 static uint8_t pca_reg[8];
+static uint8_t lever_port = 0xFF;     /* входы порта 1: выбранная позиция — 0 */
 static void pca_power_on(void) {
     memset(pca_reg, 0, sizeof(pca_reg));
     pca_reg[PCA9535_REG_OUTPUT0] = 0xFF; pca_reg[PCA9535_REG_OUTPUT1] = 0xFF;
     pca_reg[PCA9535_REG_CONFIG0] = 0xFF; pca_reg[PCA9535_REG_CONFIG1] = 0xFF;
 }
+/** Поставить рычаг: позиция замыкает свой вход на землю */
+static void set_lever(int bit) { lever_port = (uint8_t)(bit < 0 ? 0xFF : ~(1u << bit)); }
 static uint8_t relays(void) {
     return (uint8_t)(pca_reg[PCA9535_REG_OUTPUT0] & (uint8_t)~pca_reg[PCA9535_REG_CONFIG0]);
 }
@@ -124,6 +128,7 @@ uint8_t hal_i2c_write_buf(uint8_t a, uint8_t r, const uint8_t *b, uint8_t n) {
 }
 uint8_t hal_i2c_read_buf(uint8_t a, uint8_t r, uint8_t *b, uint8_t n) {
     if (a != PCA9535_ADDR) return HAL_I2C_NACK_ADDR;
+    pca_reg[PCA9535_REG_INPUT1] = lever_port;
     for (uint8_t i = 0; i < n; i++) b[i] = pca_reg[(r + i) & 7];
     return HAL_I2C_OK;
 }
@@ -156,6 +161,7 @@ static void power_on(uint16_t gas_adc, uint16_t brake_adc) {
     memset(nvm, 0xFF, sizeof(nvm));
     shreg = 0xFF; q595 = 0xFF;        /* мусор после подачи питания */
     pca_power_on();                   /* выводы — входы, реле обесточены */
+    set_lever(PANEL_BIT_F1);          /* рычаг в позиции 1 */
     retained_valid = 0;               /* .noinit случайно — проверка не проходит */
     now_ms = 1000;
     adc[ANALOG_PEDAL_GAS] = gas_adc;
@@ -191,9 +197,14 @@ static void boot(void) {
 static uint32_t tick_ms = 10;
 
 static void ticks(int n) {
-    /* Как планировщик: такт управления 100 Гц, скорость 10 Гц */
+    /* Как планировщик: такт управления 100 Гц, рычаг 20 Гц, скорость 10 Гц */
     for (int i = 0; i < n; i++) {
         now_ms += tick_ms;
+        if ((now_ms / 10) % 5 == 0) {
+            uint8_t b = 0xFF;
+            uint8_t ok = (drv_pca9535_read_inputs(&b) == HAL_I2C_OK) ? 1 : 0;
+            svc_mode_lever_sample(b, ok);
+        }
         app_control_step();
         if ((now_ms / 10) % 10 == 0) svc_speed_update();
     }
@@ -907,6 +918,77 @@ void test_link_status_needs_payload(void) {
     ASSERT_TRUE(acked(CMD_LINK_STATUS), "с флагами — ACK");
 }
 
+/* ====================================================================
+ *  Рычаг P / R / 1 / 2 (ADR-0040)
+ * ==================================================================== */
+
+void test_lever_park_stops_and_cuts_power(void) {
+    printf("--- test_lever_park_stops_and_cuts_power ---\n");
+    power_on(10, 10);
+    settle();
+    adc[ANALOG_PEDAL_GAS] = 900; enc_mode = ENC_MOVING; ticks(200);
+    ASSERT_TRUE(pwm_out > 0, "едем в позиции 1");
+    ASSERT_EQ(DRIVE_MODE_ECO, svc_mode_reported(), "режим — Eco");
+    set_lever(PANEL_BIT_P); ticks(20);
+    ASSERT_EQ(0, app_control_get_target(), "P на ходу — цель ноль, хоть газ в полу");
+    ASSERT_EQ(DRIVE_MODE_NEUTRAL, svc_mode_reported(), "в телеметрии — Neutral");
+    ticks(200);
+    ASSERT_EQ(0, pwm_out, "ШИМ сведён к нулю");
+    ASSERT_EQ(MOTOR_RELAYS, relays(), "колёса крутятся — реле держатся");
+    enc_mode = ENC_STOPPED; ticks(20);
+    ASSERT_EQ(0, relays(), "P и стоянка — питание моторов снято");
+
+    /* Из P в 1 с газом в полу — не едем, пока газ не отпущен (ТЗ §6.4) */
+    set_lever(PANEL_BIT_F1); ticks(100);
+    ASSERT_EQ(0, pwm_out, "из P с газом в полу — стоим");
+    ASSERT_EQ(0, relays(), "и питания нет: блокировка старта");
+    adc[ANALOG_PEDAL_GAS] = 10; ticks(50);
+    ASSERT_EQ(MOTOR_RELAYS, relays(), "газ отпущен — питание подано");
+    adc[ANALOG_PEDAL_GAS] = 900; ticks(100);
+    ASSERT_TRUE(pwm_out > 0, "и поехали");
+}
+
+void test_lever_reverse_only_through_stop(void) {
+    printf("--- test_lever_reverse_only_through_stop ---\n");
+    const uint8_t DIR_BOTH = (uint8_t)(BIT(HC595_BIT_DIR_LEFT) | BIT(HC595_BIT_DIR_RIGHT));
+    power_on(10, 10);
+    settle();
+    adc[ANALOG_PEDAL_GAS] = 900; enc_mode = ENC_MOVING; ticks(200);
+    ASSERT_EQ(DRIVE, q595, "вперёд: DIR низкий");
+
+    /* R на ходу, газ в полу: машина тормозит до остановки, DIR не трогается */
+    set_lever(PANEL_BIT_R);
+    int dir_flipped_while_moving = 0;
+    for (int i = 0; i < 300; i++) {
+        ticks(1);
+        if ((q595 & DIR_BOTH) && pwm_out > 0) dir_flipped_while_moving = 1;
+    }
+    ASSERT_EQ(0, dir_flipped_while_moving, "DIR не меняется, пока ШИМ не ноль");
+    ASSERT_EQ(0, pwm_out, "встали");
+    enc_mode = ENC_STOPPED; ticks(30);
+    ASSERT_EQ(DRIVE_MODE_REVERSE, svc_mode_reported(), "режим — Reverse");
+    ASSERT_EQ(0, pwm_out, "газ всё ещё в полу — назад не едем: блокировка");
+
+    adc[ANALOG_PEDAL_GAS] = 10; ticks(50);
+    adc[ANALOG_PEDAL_GAS] = 900; ticks(200);
+    ASSERT_TRUE(pwm_out > 0, "отпустил и нажал — едем назад");
+    ASSERT_EQ(DRIVE | DIR_BOTH, q595, "DIR обоих колёс — назад");
+    ASSERT_TRUE(pwm_out <= 300, "потолок Reverse — 300");
+}
+
+void test_lever_not_wired_stays_parked(void) {
+    printf("--- test_lever_not_wired_stays_parked ---\n");
+    /* Рычаг не подключён: ни одна позиция не выбрана — машина в P.
+       Для стенда без рычага — BOARD_HAS_LEVER 0 (cfg_board.h). */
+    power_on(10, 10);
+    set_lever(-1);
+    settle();
+    adc[ANALOG_PEDAL_GAS] = 900; ticks(200);
+    ASSERT_EQ(0, pwm_out, "газ в полу без рычага — стоим");
+    ASSERT_EQ(LEVER_NONE, svc_mode_lever(), "рычаг: ни одной позиции");
+    ASSERT_EQ(0, relays(), "питание моторов не подано");
+}
+
 int main(void) {
     printf("=========================================\n");
     printf("  app_control (end-to-end) Unit Tests\n");
@@ -935,6 +1017,9 @@ int main(void) {
     test_phone_gone_releases_virtual_gas_at_once();
     test_peer_silent_stop_policy_holds();
     test_link_status_needs_payload();
+    test_lever_park_stops_and_cuts_power();
+    test_lever_reverse_only_through_stop();
+    test_lever_not_wired_stays_parked();
 
     printf("\n=========================================\n");
     printf("  Results: %d passed, %d failed\n", pass, fail);

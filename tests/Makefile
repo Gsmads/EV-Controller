@@ -15,7 +15,7 @@ CXXFLAGS := -std=c++11 -Wall -Wextra -O2
 FW       := ../firmware
 
 # All test binaries
-TESTS := test_util_math test_cfg_settings test_svc_ramp test_util_ring test_svc_speed test_svc_pedals test_cfg_params test_util_cobs test_app_protocol test_drv_hc595 test_svc_motor test_svc_safety test_app_control test_drv_pca9535 test_svc_link
+TESTS := test_util_math test_cfg_settings test_svc_ramp test_util_ring test_svc_speed test_svc_pedals test_cfg_params test_util_cobs test_app_protocol test_drv_hc595 test_svc_motor test_svc_safety test_app_control test_drv_pca9535 test_svc_link test_svc_mode
 
 .PHONY: all run clean verbose help
 
@@ -50,7 +50,7 @@ test_util_cobs: test_util_cobs.c $(FW)/util_cobs.cpp
 test_svc_motor: test_svc_motor.c $(FW)/svc_motor.cpp $(FW)/cfg_settings.cpp $(FW)/cfg_params.cpp $(FW)/util_crc.cpp $(FW)/util_rom.cpp
 	$(CXX) $(CXXFLAGS) -I$(FW) -o $@ $^
 
-test_app_control: test_app_control.c $(FW)/app_control.cpp $(FW)/app_protocol.cpp $(FW)/svc_safety.cpp $(FW)/svc_motor.cpp $(FW)/drv_hc595.cpp $(FW)/drv_pca9535.cpp $(FW)/svc_power.cpp $(FW)/svc_link.cpp $(FW)/svc_pedals.cpp $(FW)/svc_ramp.cpp $(FW)/svc_speed.cpp $(FW)/cfg_settings.cpp $(FW)/cfg_params.cpp $(FW)/util_crc.cpp $(FW)/util_cobs.cpp $(FW)/util_math.cpp $(FW)/util_rom.cpp
+test_app_control: test_app_control.c $(FW)/app_control.cpp $(FW)/app_protocol.cpp $(FW)/svc_safety.cpp $(FW)/svc_motor.cpp $(FW)/drv_hc595.cpp $(FW)/drv_pca9535.cpp $(FW)/svc_power.cpp $(FW)/svc_link.cpp $(FW)/svc_mode.cpp $(FW)/svc_pedals.cpp $(FW)/svc_ramp.cpp $(FW)/svc_speed.cpp $(FW)/cfg_settings.cpp $(FW)/cfg_params.cpp $(FW)/util_crc.cpp $(FW)/util_cobs.cpp $(FW)/util_math.cpp $(FW)/util_rom.cpp
 	$(CXX) $(CXXFLAGS) -I$(FW) -o $@ $^
 
 test_svc_safety: test_svc_safety.c $(FW)/svc_safety.cpp $(FW)/cfg_settings.cpp $(FW)/cfg_params.cpp $(FW)/util_crc.cpp $(FW)/util_rom.cpp
@@ -63,6 +63,9 @@ test_drv_pca9535: test_drv_pca9535.c $(FW)/drv_pca9535.cpp
 	$(CXX) $(CXXFLAGS) -I$(FW) -o $@ $^
 
 test_svc_link: test_svc_link.c $(FW)/svc_link.cpp $(FW)/cfg_settings.cpp $(FW)/cfg_params.cpp $(FW)/util_crc.cpp $(FW)/util_rom.cpp
+	$(CXX) $(CXXFLAGS) -I$(FW) -o $@ $^
+
+test_svc_mode: test_svc_mode.c $(FW)/svc_mode.cpp $(FW)/cfg_settings.cpp $(FW)/cfg_params.cpp $(FW)/util_crc.cpp $(FW)/util_rom.cpp
 	$(CXX) $(CXXFLAGS) -I$(FW) -o $@ $^
 
 test_app_protocol: test_app_protocol.c $(FW)/app_protocol.cpp $(FW)/svc_safety.cpp $(FW)/cfg_settings.cpp $(FW)/cfg_params.cpp $(FW)/svc_pedals.cpp $(FW)/svc_speed.cpp $(FW)/util_crc.cpp $(FW)/util_cobs.cpp $(FW)/util_math.cpp $(FW)/util_rom.cpp $(FW)/svc_link.cpp

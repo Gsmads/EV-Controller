@@ -11,6 +11,7 @@
 #include "svc_safety.h"
 #include "svc_power.h"
 #include "svc_link.h"
+#include "svc_mode.h"
 #include "cfg_settings.h"
 #include "hal_system.h"
 
@@ -22,9 +23,10 @@ static uint32_t last_step_ms;   /* время прошлого такта, дл�
 
 void app_control_init(void)
 {
-    /* Автомата режимов ещё нет (заход 2): машина едет по профилю Eco,
-       и телеметрия честно сообщает именно его. */
-    profile = cfg_settings_get_profile(DRIVE_MODE_ECO);
+    /* Режим задаёт рычаг (ADR-0040); до первого прочитанного положения —
+       P, профиль Neutral: цель ноль. */
+    svc_mode_init();
+    profile = cfg_settings_get_profile(DRIVE_MODE_NEUTRAL);
     svc_safety_init();
     svc_power_init();
     svc_link_init();
@@ -56,7 +58,15 @@ void app_control_step(void)
        вернётся, ехать можно только после отпускания газа (ADR-0030).
        «Только Eco» соблюдается само: других режимов пока нет. */
     safety_state_t st = svc_safety_update(gas);
-    if (link & LINK_ACT_HOLD_STOP) {
+
+    /* 3а. Режим от рычага (ADR-0040): профиль, направление, P, пауза
+       смены направления. Выход из P и смена направления взводят
+       блокировку старта — так же, после решения супервизора. */
+    mode_decision_t md = svc_mode_update(svc_safety_is_standstill(),
+                                         (link & LINK_ACT_LIMIT_ECO) ? 1 : 0);
+    profile = cfg_settings_get_profile((drive_mode_id_t)md.profile);
+    svc_motor_set_reverse(md.reverse);
+    if ((link & LINK_ACT_HOLD_STOP) || md.rearm) {
         svc_safety_rearm();
         st = svc_safety_get_state();
     }
@@ -65,7 +75,7 @@ void app_control_step(void)
        в ESTOP ещё и максимальный темп тормоза мимо комбинатора. */
     uint16_t target = 0;
     uint16_t brake  = svc_pedals_get_brake();
-    if (st == SAFETY_DRIVE) {
+    if (st == SAFETY_DRIVE && !md.park && !md.hold) {
         target = svc_pedals_get_target_pwm(profile->max_pwm,
                                            cfg_settings_get()->motor_deadzone);
     } else if (st == SAFETY_ESTOP) {
@@ -98,7 +108,7 @@ void app_control_step(void)
 
     /* 9. Реле питания моторов (ADR-0039): включены, пока можно ехать;
        после E-STOP — выключаются, когда машина встала. */
-    svc_power_update(st, svc_safety_is_standstill());
+    svc_power_update(st, svc_safety_is_standstill(), md.park);
 
     last_target = target;
 }
