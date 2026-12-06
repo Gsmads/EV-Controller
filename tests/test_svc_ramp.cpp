@@ -188,7 +188,7 @@ void test_brake_rate_interpolates_between_min_and_max(void) {
 
 void test_light_brake_is_weaker_than_coasting(void) {
     printf("--- test_light_brake_is_weaker_than_coasting ---\n");
-    /* Дефект R-1 (docs/AUDIT.md): во всех ходовых профилях
+    /* Дефект S-5 (docs/AUDIT.md): во всех ходовых профилях
        brake_rate_min < decel_rate, поэтому лёгкое касание тормоза
        останавливает машину МЕДЛЕННЕЕ, чем если бы ребёнок просто
        отпустил газ. Тест фиксирует поведение как оно есть; решение
@@ -202,7 +202,7 @@ void test_light_brake_is_weaker_than_coasting(void) {
     ASSERT_EQ(100, light_brake, "коснуться тормоза: 301/с, 100 тиков");
 
     ASSERT_TRUE(light_brake > coasting,
-                "R-1: нажатый тормоз тормозит слабее отпущенного газа");
+                "S-5: нажатый тормоз тормозит слабее отпущенного газа");
 }
 
 void test_brake_overrides_target(void) {
