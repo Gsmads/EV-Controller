@@ -33,6 +33,8 @@
 #include "../firmware/drv_pca9535.h"
 #include "../firmware/svc_link.h"
 #include "../firmware/svc_mode.h"
+#include "../firmware/app_telemetry.h"
+#include "../firmware/hal_system.h"
 
 static int pass = 0, fail = 0;
 #define ASSERT_EQ(a, b, msg) do { if ((a)==(b)) pass++; else { printf("  FAIL: %s (exp=%d got=%d)\n", msg, (int)(a), (int)(b)); fail++; } } while(0)
@@ -50,6 +52,8 @@ uint32_t hal_system_micros(void) { return now_ms * 1000UL; }
 static uint8_t retained_value, retained_valid;
 uint8_t hal_system_retained_read(uint8_t *v) { if (!retained_valid) return 0; *v = retained_value; return 1; }
 void hal_system_retained_write(uint8_t v) { retained_value = v; retained_valid = 1; }
+static uint8_t reset_cause_mock;
+uint8_t hal_system_reset_cause(void) { return reset_cause_mock; }
 
 static uint16_t adc[ANALOG_SIGNAL_COUNT];
 uint16_t hal_adc_read_signal(analog_signal_t s) { return s < ANALOG_SIGNAL_COUNT ? adc[s] : 0; }
@@ -62,8 +66,9 @@ void     hal_encoder_init(void) {}
    через ветку «колёса крутятся» (ревью PR #38). */
 enum { ENC_NONE, ENC_STOPPED, ENC_MOVING };
 static int enc_mode;
+static uint16_t enc_pulses[ENCODER_COUNT];   /* импульсы до следующего снятия */
 void     hal_encoder_take(encoder_channel_t c, encoder_sample_t *o) {
-    (void)c; o->pulses = 0;
+    o->pulses = enc_pulses[c]; enc_pulses[c] = 0;
     o->has_period    = (enc_mode != ENC_NONE);
     o->period_us     = 12500;                         /* 15 км/ч, если едет */
     o->last_pulse_us = (enc_mode == ENC_MOVING) ? now_ms * 1000UL : 0;
@@ -92,7 +97,8 @@ void    hal_uart_write(uint8_t d) { (void)hal_uart_write_buf(&d, 1); }
 void    hal_uart_init(uint32_t b) { (void)b; }
 uint8_t hal_uart_available(void) { return (uint8_t)(rx_len - rx_pos); }
 void    hal_uart_flush_rx(void) { rx_pos = rx_len; }
-uint16_t hal_uart_tx_dropped(void) { return 0; }
+static uint16_t tx_dropped_mock;
+uint16_t hal_uart_tx_dropped(void) { return tx_dropped_mock; }
 
 /* ШИМ: что ушло на драйвер */
 static uint16_t pwm_out;
@@ -121,13 +127,14 @@ static uint8_t relays(void) {
     return (uint8_t)(pca_reg[PCA9535_REG_OUTPUT0] & (uint8_t)~pca_reg[PCA9535_REG_CONFIG0]);
 }
 void    hal_i2c_init(void) {}
+static uint8_t pca_dead;              /* микросхема не отвечает */
 uint8_t hal_i2c_write_buf(uint8_t a, uint8_t r, const uint8_t *b, uint8_t n) {
-    if (a != PCA9535_ADDR) return HAL_I2C_NACK_ADDR;
+    if (a != PCA9535_ADDR || pca_dead) return HAL_I2C_NACK_ADDR;
     for (uint8_t i = 0; i < n; i++) if (r + i >= 2 && r + i < 8) pca_reg[r + i] = b[i];
     return HAL_I2C_OK;
 }
 uint8_t hal_i2c_read_buf(uint8_t a, uint8_t r, uint8_t *b, uint8_t n) {
-    if (a != PCA9535_ADDR) return HAL_I2C_NACK_ADDR;
+    if (a != PCA9535_ADDR || pca_dead) return HAL_I2C_NACK_ADDR;
     pca_reg[PCA9535_REG_INPUT1] = lever_port;
     for (uint8_t i = 0; i < n; i++) b[i] = pca_reg[(r + i) & 7];
     return HAL_I2C_OK;
@@ -167,6 +174,10 @@ static void power_on(uint16_t gas_adc, uint16_t brake_adc) {
     adc[ANALOG_PEDAL_GAS] = gas_adc;
     adc[ANALOG_PEDAL_BRAKE] = brake_adc;
     enc_mode = ENC_STOPPED;           /* датчики есть, машина стоит */
+    memset(enc_pulses, 0, sizeof(enc_pulses));
+    pca_dead = 0;
+    tx_dropped_mock = 0;
+    reset_cause_mock = HAL_RESET_POWER_ON;
     boot();
 }
 
@@ -806,6 +817,198 @@ void test_promises_hold_on_slow_loop(void) {
     tick_ms = 10;
 }
 
+/* ====================================================================
+ *  Телеметрия v4 (развилка 5, решение владельца 06.12.2026)
+ * ==================================================================== */
+
+/** Собрать кадр. Метка 0xA5 в каждом байте: незаполненное поле видно. */
+static telemetry_packet_t tlm(void) {
+    telemetry_packet_t t;
+    memset(&t, 0xA5, sizeof(t));
+    app_telemetry_fill(&t);
+    return t;
+}
+static int safety_of(const telemetry_packet_t *t) { return t->state & TLM_STATE_SAFETY_MASK; }
+static int peer_of(const telemetry_packet_t *t) {
+    return (t->lever_link & TLM_LINK_MASK) >> TLM_LINK_SHIFT;
+}
+
+/* Раскладка закреплена таблицей PROTOCOL.md и разбором в server.py:
+   сдвиг любого поля — несовместимость, и ловится здесь. */
+void test_telemetry_layout(void) {
+    printf("--- test_telemetry_layout ---\n");
+    ASSERT_EQ(57, (int)sizeof(telemetry_packet_t), "кадр v4 — 57 байт");
+    ASSERT_EQ(0,  (int)offsetof(telemetry_packet_t, proto_major), "версия — первый байт");
+    ASSERT_EQ(1,  (int)offsetof(telemetry_packet_t, drive_mode), "режим");
+    ASSERT_EQ(2,  (int)offsetof(telemetry_packet_t, gas_physical), "педали с 2-го");
+    ASSERT_EQ(14, (int)offsetof(telemetry_packet_t, target_pwm), "цель ШИМ");
+    ASSERT_EQ(20, (int)offsetof(telemetry_packet_t, speed_rpm_l), "обороты");
+    ASSERT_EQ(26, (int)offsetof(telemetry_packet_t, current_ma_l), "токи");
+    ASSERT_EQ(30, (int)offsetof(telemetry_packet_t, faults), "faults — на прежнем месте");
+    ASSERT_EQ(32, (int)offsetof(telemetry_packet_t, uptime_ms), "uptime — на прежнем месте");
+    ASSERT_EQ(36, (int)offsetof(telemetry_packet_t, state), "состояние");
+    ASSERT_EQ(37, (int)offsetof(telemetry_packet_t, lever_link), "рычаг и связь");
+    ASSERT_EQ(38, (int)offsetof(telemetry_packet_t, sensors), "датчики");
+    ASSERT_EQ(39, (int)offsetof(telemetry_packet_t, panel_inputs), "входы панели");
+    ASSERT_EQ(40, (int)offsetof(telemetry_packet_t, reset_cause), "причина сброса");
+    ASSERT_EQ(41, (int)offsetof(telemetry_packet_t, settings_source), "источник настроек");
+    ASSERT_EQ(42, (int)offsetof(telemetry_packet_t, settings_repaired), "заменённое поле");
+    ASSERT_EQ(44, (int)offsetof(telemetry_packet_t, rx_bad_frames), "битые кадры");
+    ASSERT_EQ(46, (int)offsetof(telemetry_packet_t, tx_dropped), "потери передачи");
+    ASSERT_EQ(48, (int)offsetof(telemetry_packet_t, late_steps), "опоздавшие такты");
+    ASSERT_EQ(50, (int)offsetof(telemetry_packet_t, pca9535_faults), "отказы PCA9535");
+    ASSERT_EQ(52, (int)offsetof(telemetry_packet_t, pulses_l), "импульсы левого");
+    ASSERT_EQ(54, (int)offsetof(telemetry_packet_t, pulses_r), "импульсы правого");
+    ASSERT_EQ(56, (int)offsetof(telemetry_packet_t, longest_step_ms), "самый длинный такт — последний");
+}
+
+/* Только что включили, газ отпущен, рычаг в 1: каждое поле — правда о
+   машине, и ни одно не осталось меткой. */
+void test_telemetry_at_power_on(void) {
+    printf("--- test_telemetry_at_power_on ---\n");
+    power_on(10, 10);
+    settle();
+    telemetry_packet_t t = tlm();
+    ASSERT_EQ(PROTO_VERSION_MAJOR, t.proto_major, "версия протокола 4");
+    ASSERT_EQ(DRIVE_MODE_ECO, t.drive_mode, "рычаг в 1 — профиль позиции 1, Eco");
+    ASSERT_EQ(SAFETY_DRIVE, safety_of(&t), "газ отпущен дольше паузы — DRIVE");
+    ASSERT_TRUE(t.state & TLM_STATE_STANDSTILL, "стоим: датчики видят колёса стоящими");
+    ASSERT_EQ(0, t.state & TLM_STATE_OUTPUTS_ON, "газа нет — драйверы в STOP");
+    ASSERT_TRUE(t.state & TLM_STATE_MOTOR_POWER, "можно ехать — реле моторов включены");
+    ASSERT_EQ(0, t.state & (TLM_STATE_REVERSE | TLM_STATE_DIR_HOLD | TLM_STATE_SAVING),
+              "вперёд, без паузы, запись не идёт");
+    ASSERT_EQ(LEVER_F1, t.lever_link & TLM_LEVER_MASK, "рычаг — 1");
+    ASSERT_EQ(LINK_PEER_NEVER, peer_of(&t), "пульт не объявлялся");
+    ASSERT_EQ(0, t.lever_link & TLM_LINK_REMOTE, "телефона нет");
+    ASSERT_EQ(SPEED_STOPPED, t.sensors & TLM_SENSORS_WHEEL_L_MASK, "левое колесо стоит");
+    ASSERT_EQ(SPEED_STOPPED, (t.sensors & TLM_SENSORS_WHEEL_R_MASK) >> TLM_SENSORS_WHEEL_R_SHIFT,
+              "правое колесо стоит");
+    ASSERT_EQ(PCA9535_LINK_OK, (t.sensors & TLM_SENSORS_PCA_MASK) >> TLM_SENSORS_PCA_SHIFT,
+              "PCA9535 отвечает");
+    ASSERT_EQ((uint8_t)~(1u << PANEL_BIT_F1), t.panel_inputs, "замкнут вход позиции 1");
+    ASSERT_EQ(HAL_RESET_POWER_ON, t.reset_cause, "причина сброса — из HAL");
+    ASSERT_EQ(SETTINGS_SRC_BLANK, t.settings_source & TLM_SETTINGS_SRC_MASK,
+              "EEPROM пуст — образца нет");
+    ASSERT_EQ(0, t.settings_source >> TLM_SETTINGS_FIXED_SHIFT, "замен нет");
+    ASSERT_EQ(0xFFFF, t.settings_repaired, "заменённого поля нет");
+    ASSERT_EQ(0, t.rx_bad_frames, "битых кадров нет");
+    ASSERT_EQ(0, t.tx_dropped, "потерь передачи нет");
+    ASSERT_EQ(0, t.late_steps, "опозданий нет");
+    ASSERT_EQ(0, t.pca9535_faults, "отказов PCA9535 нет");
+    ASSERT_EQ(0, t.pulses_l, "импульсов нет");
+    ASSERT_EQ(10, t.longest_step_ms, "самый длинный такт 10 мс");
+    ASSERT_EQ(0, t.current_ma_l, "ток: заглушка (B-4)");
+    ASSERT_TRUE(t.uptime_ms == now_ms, "uptime — время MCU");
+}
+
+/* Состояние следует за машиной: газ, E-STOP, остановка, рычаг R */
+void test_telemetry_follows_the_car(void) {
+    printf("--- test_telemetry_follows_the_car ---\n");
+    power_on(10, 10);
+    settle();
+    adc[ANALOG_PEDAL_GAS] = 900; enc_mode = ENC_MOVING; ticks(100);
+    telemetry_packet_t t = tlm();
+    ASSERT_TRUE(t.state & TLM_STATE_OUTPUTS_ON, "газ — драйверы разрешены");
+    ASSERT_EQ(0, t.state & TLM_STATE_STANDSTILL, "едем — не стоянка");
+    ASSERT_EQ(SPEED_MOVING, t.sensors & TLM_SENSORS_WHEEL_L_MASK, "колесо едет");
+    ASSERT_TRUE(t.current_pwm > 0 && t.target_pwm > 0, "ШИМ и цель не ноль");
+
+    send(CMD_EMERGENCY_STOP, NULL, 0); ticks(1);
+    t = tlm();
+    ASSERT_EQ(SAFETY_ESTOP, safety_of(&t), "E-STOP защёлкнут");
+    ASSERT_TRUE(t.state & TLM_STATE_OUTPUTS_ON, "спад ШИМ идёт на разрешённых драйверах");
+    ASSERT_TRUE(t.state & TLM_STATE_MOTOR_POWER, "катимся — реле ещё включены");
+    adc[ANALOG_PEDAL_GAS] = 10; ticks(150);
+    enc_mode = ENC_STOPPED; ticks(20);
+    t = tlm();
+    ASSERT_TRUE(t.state & TLM_STATE_STANDSTILL, "встали");
+    ASSERT_EQ(0, t.state & TLM_STATE_OUTPUTS_ON, "драйверы в STOP");
+    ASSERT_EQ(0, t.state & TLM_STATE_MOTOR_POWER, "после E-STOP на стоянке реле выключены");
+
+    send(CMD_ESTOP_RELEASE, NULL, 0); settle();
+    set_lever(PANEL_BIT_R);
+    int seen_hold = 0;
+    for (int i = 0; i < 60; i++) {
+        ticks(1);
+        if (tlm().state & TLM_STATE_DIR_HOLD) seen_hold = 1;
+    }
+    t = tlm();
+    ASSERT_EQ(LEVER_R, t.lever_link & TLM_LEVER_MASK, "рычаг — R");
+    ASSERT_EQ(DRIVE_MODE_REVERSE, t.drive_mode, "режим — Reverse");
+    ASSERT_TRUE(t.state & TLM_STATE_REVERSE, "направление «назад» защёлкнуто");
+    ASSERT_EQ(1, seen_hold, "пауза смены направления была видна");
+    ASSERT_EQ(0, t.state & TLM_STATE_DIR_HOLD, "и кончилась");
+}
+
+/* Связь, запись настроек, счётчики */
+void test_telemetry_link_save_and_counters(void) {
+    printf("--- test_telemetry_link_save_and_counters ---\n");
+    power_on(10, 10);
+    settle();
+    uint8_t remote = 0x01;
+    send(CMD_LINK_STATUS, &remote, 1); ticks(1);
+    telemetry_packet_t t = tlm();
+    ASSERT_EQ(LINK_PEER_ALIVE, peer_of(&t), "пульт на связи");
+    ASSERT_TRUE(t.lever_link & TLM_LINK_REMOTE, "телефон подключён");
+    ticks(60);                                    /* 600 мс тишины */
+    t = tlm();
+    ASSERT_EQ(LINK_PEER_LOST, peer_of(&t), "пульт замолчал дольше 500 мс");
+    ASSERT_TRUE(t.faults & CONTROL_FAULT_LINK_LOST, "и бит faults");
+
+    send(CMD_SAVE_SETTINGS, NULL, 0); ticks(1);
+    ASSERT_TRUE(tlm().state & TLM_STATE_SAVING, "SAVE: запись идёт в фоне");
+    ticks(400);
+    ASSERT_EQ(0, tlm().state & TLM_STATE_SAVING, "запись кончилась");
+
+    uint8_t junk[] = { 0x00, 0x03, 0x11, 0x22, 0x00 };   /* короче минимума */
+    for (unsigned i = 0; i < sizeof(junk); i++) rx[rx_len++] = junk[i];
+    tx_dropped_mock = 3;
+    tick_ms = 35; ticks(1); tick_ms = 10;
+    enc_pulses[ENCODER_LEFT] = 45; enc_pulses[ENCODER_RIGHT] = 44;
+    ticks(10);                                    /* svc_speed_update раз в 100 мс */
+    pca_dead = 1; ticks(10); pca_dead = 0;
+    t = tlm();
+    ASSERT_EQ(1, t.rx_bad_frames, "битый кадр посчитан");
+    ASSERT_EQ(3, t.tx_dropped, "потери передачи — из HAL");
+    ASSERT_EQ(1, t.late_steps, "такт 35 мс — опоздание");
+    ASSERT_EQ(35, t.longest_step_ms, "самый длинный — 35 мс");
+    ASSERT_EQ(45, t.pulses_l, "импульсы левого");
+    ASSERT_EQ(44, t.pulses_r, "импульсы правого");
+    ASSERT_TRUE(t.pca9535_faults > 0, "отказы PCA9535 посчитаны");
+    ASSERT_EQ(PCA9535_LINK_FAULT, (t.sensors & TLM_SENSORS_PCA_MASK) >> TLM_SENSORS_PCA_SHIFT,
+              "последний обмен не удался");
+}
+
+/* Источник настроек после перезагрузки: записанный блок — LOADED,
+   поле вне границ — заменено, и это видно */
+void test_telemetry_settings_source(void) {
+    printf("--- test_telemetry_settings_source ---\n");
+    power_on(10, 10);
+    settle();
+    send(CMD_SAVE_SETTINGS, NULL, 0); ticks(400);
+    ASSERT_TRUE(acked(CMD_SAVE_SETTINGS), "SAVE подтверждён");
+    reset_cause_mock = HAL_RESET_EXTERNAL | HAL_RESET_RAM_KEPT;
+    mcu_reset();
+    telemetry_packet_t t = tlm();
+    ASSERT_EQ(SETTINGS_SRC_LOADED, t.settings_source & TLM_SETTINGS_SRC_MASK, "блок принят");
+    ASSERT_EQ(HAL_RESET_EXTERNAL | HAL_RESET_RAM_KEPT, t.reset_cause,
+              "сброс по DTR: вывод RESET, ОЗУ уцелело");
+
+    /* Портим темп в EEPROM в обход реестра: CRC пересчитывает SAVE.
+       SAVE — только на стоянке, а после сброса она известна не сразу. */
+    settle();
+    cfg_settings_get_mutable()->profiles[DRIVE_MODE_ECO].decel_rate = 1;
+    send(CMD_SAVE_SETTINGS, NULL, 0); ticks(400);
+    ASSERT_TRUE(acked(CMD_SAVE_SETTINGS), "SAVE подтверждён");
+    mcu_reset();
+    t = tlm();
+    ASSERT_EQ(SETTINGS_SRC_LOADED, t.settings_source & TLM_SETTINGS_SRC_MASK, "блок принят");
+    ASSERT_EQ(1, t.settings_source >> TLM_SETTINGS_FIXED_SHIFT, "одно поле заменено");
+    ASSERT_EQ((int)(offsetof(settings_t, profiles) + DRIVE_MODE_ECO * sizeof(drive_profile_t)
+                    + offsetof(drive_profile_t, decel_rate)),
+              t.settings_repaired, "и это decel_rate Eco");
+}
+
 /* Такт управления опоздал. Планировщик обещает «не чаще 10 мс»; такт
    длиннее двух периодов — пропущенный такт, и рампа в нём режет рост
    (SVC_RAMP_DT_UP_MAX_MS, ADR-0037). Телеметрия v4 показывает, сколько
@@ -1051,6 +1254,11 @@ int main(void) {
     test_lever_reverse_only_through_stop();
     test_lever_not_wired_stays_parked();
     test_late_steps_counted();
+    test_telemetry_layout();
+    test_telemetry_at_power_on();
+    test_telemetry_follows_the_car();
+    test_telemetry_link_save_and_counters();
+    test_telemetry_settings_source();
 
     printf("\n=========================================\n");
     printf("  Results: %d passed, %d failed\n", pass, fail);

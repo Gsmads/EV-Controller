@@ -92,8 +92,23 @@ RSP_NACK      = 0x81
 RSP_TELEMETRY = 0x82
 RSP_PONG      = 0x83
 
-# Размер telemetry_packet_t (36 байт) — должен совпадать с app_protocol.h
-TELEMETRY_SIZE = 36
+# Телеметрия v4 (протокол 4.0.0). Раскладка — telemetry_packet_t
+# в app_protocol.h и таблица docs/PROTOCOL.md; little-endian, без выравнивания:
+#   proto_major, drive_mode                       — 2 × uint8
+#   gas_phys, gas_uart, gas_eff,
+#   brake_phys, brake_uart, brake_eff,
+#   target_pwm, current_pwm, pwm_freq,
+#   rpm_l, rpm_r, kmh_x10, current_ma_l, current_ma_r — 14 × uint16
+#   faults (uint16), uptime_ms (uint32)
+#   state, lever_link, sensors, panel_inputs,
+#   reset_cause, settings_source                  — 6 × uint8
+#   settings_repaired, rx_bad_frames, tx_dropped,
+#   late_steps, pca9535_faults, pulses_l, pulses_r — 7 × uint16
+#   longest_step_ms                               — uint8
+PROTO_VERSION_MAJOR = 4
+TELEMETRY_FMT = "<BB14HHI6B7HB"
+TELEMETRY_SIZE = struct.calcsize(TELEMETRY_FMT)
+assert TELEMETRY_SIZE == 57, "telemetry_packet_t v4 — 57 байт"
 
 # Маппинг JSON-команд (от веба) в CMD-байты
 COMMAND_MAP = {
@@ -205,39 +220,89 @@ def build_packet(cmd: int, payload: bytes = b"") -> bytes:
     return bytes([PROTO_DELIMITER]) + cobs_encode(packet) + bytes([PROTO_DELIMITER])
 
 
-def parse_telemetry(payload: bytes) -> Optional[dict]:
-    """Распарсить telemetry_packet_t v2 (36 байт) в JSON-словарь."""
-    if len(payload) < TELEMETRY_SIZE:
-        return None
-    # Формат должен точно соответствовать struct в app_protocol.h:
-    #   uint16 ×13, uint8 ×2, uint16, uint32
-    #   gas_phys, gas_uart, gas_eff,
-    #   brake_phys, brake_uart, brake_eff,
-    #   target_pwm, current_pwm, pwm_freq,
-    #   rpm_l, rpm_r, kmh_x10,
-    #   current_ma_l, current_ma_r,
-    #   mode (u8), uart_flags (u8), faults (u16), uptime (u32)
-    fields = struct.unpack("<HHHHHHHHHHHHHHBBHI", payload[:TELEMETRY_SIZE])
+class TelemetryVersionError(ValueError):
+    """Кадр телеметрии другой версии протокола: разбирать его нельзя."""
+
+
+def parse_telemetry(payload: bytes) -> dict:
+    """Распарсить telemetry_packet_t v4 (57 байт) в JSON-словарь.
+
+    Битовые поля раскладываются здесь: браузер о двоичном формате не знает.
+    Перечисления (состояние супервизора, рычаг, колёса) остаются числами —
+    подписи к ним в static/js/protocol.js, как у driveMode и faults.
+
+    Кадр другой версии не разбирается: поля стоят на других местах, и
+    веб показал бы чужие числа как правду. Вместо этого — исключение
+    с объяснением для человека.
+    """
+    if len(payload) < TELEMETRY_SIZE or payload[0] != PROTO_VERSION_MAJOR:
+        if len(payload) == 36:
+            hint = "похоже на протокол 3.x: обновите прошивку"
+        elif payload and payload[0] > PROTO_VERSION_MAJOR:
+            hint = f"прошивка говорит протоколом {payload[0]}.x: обновите мост"
+        else:
+            hint = "кадр не той длины или версии"
+        raise TelemetryVersionError(
+            f"телеметрия {len(payload)} байт, мост ждёт протокол "
+            f"{PROTO_VERSION_MAJOR}.x ({TELEMETRY_SIZE} байт): {hint}")
+
+    (proto_major, drive_mode,
+     gas_phys, gas_uart, gas_eff, brake_phys, brake_uart, brake_eff,
+     target_pwm, current_pwm, pwm_freq,
+     rpm_l, rpm_r, kmh_x10, cur_l, cur_r,
+     faults, uptime_ms,
+     state, lever_link, sensors, panel_inputs, reset_cause, settings_source,
+     settings_repaired, rx_bad, tx_dropped, late_steps, pca_faults,
+     pulses_l, pulses_r, longest_step) = struct.unpack(TELEMETRY_FMT, payload[:TELEMETRY_SIZE])
+
     return {
-        "type":              "telemetry",
-        "gasPhysical":       fields[0],
-        "gasUart":           fields[1],
-        "gasEffective":      fields[2],
-        "brakePhysical":     fields[3],
-        "brakeUart":         fields[4],
-        "brakeEffective":    fields[5],
-        "targetPwm":         fields[6],
-        "currentPwm":        fields[7],
-        "pwmFreqHz":         fields[8],
-        "speedRpmL":         fields[9],
-        "speedRpmR":         fields[10],
-        "speedKmhX10":       fields[11],
-        "currentMaL":        fields[12],
-        "currentMaR":        fields[13],
-        "driveMode":         fields[14],
-        "uartActiveFlags":   fields[15],
-        "faults":            fields[16],
-        "uptimeMs":          fields[17],
+        "type":            "telemetry",
+        "protoMajor":      proto_major,
+        "driveMode":       drive_mode,
+        "gasPhysical":     gas_phys,
+        "gasUart":         gas_uart,
+        "gasEffective":    gas_eff,
+        "brakePhysical":   brake_phys,
+        "brakeUart":       brake_uart,
+        "brakeEffective":  brake_eff,
+        "targetPwm":       target_pwm,
+        "currentPwm":      current_pwm,
+        "pwmFreqHz":       pwm_freq,
+        "speedRpmL":       rpm_l,
+        "speedRpmR":       rpm_r,
+        "speedKmhX10":     kmh_x10,
+        "currentMaL":      cur_l,
+        "currentMaR":      cur_r,
+        "faults":          faults,
+        "uptimeMs":        uptime_ms,
+        # state (TLM_STATE_*)
+        "safetyState":     state & 0x03,          # 0 LOCKED, 1 DRIVE, 2 ESTOP
+        "standstill":      bool(state & 0x04),
+        "outputsOn":       bool(state & 0x08),
+        "motorPower":      bool(state & 0x10),
+        "reverse":         bool(state & 0x20),
+        "dirHold":         bool(state & 0x40),
+        "saving":          bool(state & 0x80),
+        # lever_link (TLM_LEVER_*, TLM_LINK_*)
+        "lever":           lever_link & 0x07,     # lever_pos_t
+        "peer":            (lever_link >> 3) & 0x03,   # 0 не было, 1 на связи, 2 замолчал
+        "remote":          bool(lever_link & 0x20),
+        # sensors (TLM_SENSORS_*)
+        "wheelStateL":     sensors & 0x03,        # 0 нет данных, 1 стоит, 2 едет
+        "wheelStateR":     (sensors >> 2) & 0x03,
+        "pcaLink":         (sensors >> 4) & 0x03,      # 0 неизвестно, 1 ок, 2 отказ
+        "panelInputs":     panel_inputs,
+        "resetCause":      reset_cause,           # биты HAL_RESET_*
+        "settingsSource":  settings_source & 0x0F,     # settings_source_t
+        "settingsRepairedCount": settings_source >> 4, # 15 — и больше
+        "settingsRepairedOffset": None if settings_repaired == 0xFFFF else settings_repaired,
+        "rxBadFrames":     rx_bad,
+        "txDropped":       tx_dropped,
+        "lateSteps":       late_steps,
+        "pcaFaults":       pca_faults,
+        "pulsesL":         pulses_l,
+        "pulsesR":         pulses_r,
+        "longestStepMs":   longest_step,
     }
 
 # ============================================================================
@@ -316,6 +381,7 @@ class EVServer:
         self.parser = PacketParser()
         self.clients: Set[WebSocketServerProtocol] = set()
         self.last_telemetry: Optional[dict] = None
+        self.telemetry_error: Optional[str] = None   # последний отказ разбора
         self.log = logging.getLogger("ev")
 
     # ---- Serial ----
@@ -383,10 +449,21 @@ class EVServer:
         payload = data[1:]
 
         if cmd == RSP_TELEMETRY:
-            telem = parse_telemetry(payload)
-            if telem:
-                self.last_telemetry = telem
-                await self.broadcast(telem)
+            try:
+                telem = parse_telemetry(payload)
+            except TelemetryVersionError as e:
+                # Раз на каждое новое объяснение, а не 10 раз в секунду
+                if str(e) != self.telemetry_error:
+                    self.telemetry_error = str(e)
+                    self.log.warning(str(e))
+                    await self.broadcast({'type': 'log', 'message': f'[ТЕЛЕМЕТРИЯ] {e}'})
+                    await self.broadcast_status('connected', error=str(e))
+                return
+            if self.telemetry_error:
+                self.telemetry_error = None
+                await self.broadcast_status('connected')
+            self.last_telemetry = telem
+            await self.broadcast(telem)
         elif cmd == RSP_ACK and len(payload) >= 1:
             await self.broadcast({'type': 'ack', 'cmd': payload[0]})
         elif cmd == RSP_NACK and len(payload) >= 2:
@@ -401,12 +478,15 @@ class EVServer:
         self.clients.add(ws)
         self.log.info(f"Client connected: {ws.remote_address}, total: {len(self.clients)}")
 
-        # Отправить статус подключения сразу
+        # Отправить статус подключения сразу. Отказ разбора телеметрии
+        # (прошивка другой версии) — тоже: вкладка, открытая после него,
+        # иначе стояла бы без данных и без объяснения.
         await ws.send(json.dumps({
             'type': 'status',
             'state': 'connected' if self.ser else 'disconnected',
             'port': self.port_name,
             'baud': self.baud,
+            'error': self.telemetry_error,
         }))
         # И последнюю телеметрию (если есть)
         if self.last_telemetry:

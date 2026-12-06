@@ -50,6 +50,7 @@
 #include "app_debug.h"
 #include "app_protocol.h"
 #include "app_control.h"
+#include "app_telemetry.h"
 #include "PRINT.h"
 #include "util_rom.h"
 
@@ -70,48 +71,6 @@
 #define LEVER_INTERVAL_MS   50
 
 /* ====================================================================
- *  Телеметрия
- * ==================================================================== */
-
-/**
- * @brief Собрать пакет телеметрии
- *
- * Одна функция на два пути: периодическая отправка (10 Гц) и ответ
- * на GET_TELEMETRY (app_protocol_set_telemetry_source).
- */
-static void fill_telemetry(telemetry_packet_t *t)
-{
-    /* Педали — раздельно по источникам */
-    t->gas_physical   = svc_pedals_get_gas_physical();
-    t->gas_uart       = svc_pedals_get_gas_uart();
-    t->gas_effective  = svc_pedals_get_gas();
-    t->brake_physical = svc_pedals_get_brake_physical();
-    t->brake_uart     = svc_pedals_get_brake_uart();
-    t->brake_effective= svc_pedals_get_brake();
-
-    /* PWM: цель — та, что решил супервизор, а не педаль */
-    t->target_pwm   = app_control_get_target();
-    t->current_pwm  = svc_ramp_get_current();
-    t->pwm_freq_hz  = svc_motor_get_frequency();
-
-    /* Скорость */
-    t->speed_rpm_l   = svc_speed_get_rpm(SPEED_WHEEL_LEFT);
-    t->speed_rpm_r   = svc_speed_get_rpm(SPEED_WHEEL_RIGHT);
-    t->speed_kmh_x10 = svc_speed_get_kmh_x10();
-
-    /* Токи — заглушка до защиты по току (заход 3) */
-    t->current_ma_l = 0;
-    t->current_ma_r = 0;
-
-    /* Статус. Режим — Eco: автомата режимов ещё нет, и машина едет
-       именно по этому профилю (app_control_init). */
-    t->drive_mode        = svc_mode_reported();   /* режим от рычага (ADR-0040) */
-    t->uart_active_flags = svc_pedals_get_uart_active_flags();
-    t->faults            = app_control_get_faults();
-    t->uptime_ms         = hal_system_millis();
-}
-
-/* ====================================================================
  *  Задача: скорость + бинарная телеметрия (10 Гц)
  * ==================================================================== */
 
@@ -120,7 +79,7 @@ static void task_speed_telemetry(void)
     svc_speed_update();
 
     telemetry_packet_t t;
-    fill_telemetry(&t);
+    app_telemetry_fill(&t);
     app_protocol_send_telemetry(&t);
 }
 
@@ -142,10 +101,9 @@ static void task_debug(void)
 /* ====================================================================
  *  Задача: сверка PCA9535 (10 Гц)
  *
- *  Политики реле пока нет — её решает владелец (развилка 3 PR #39), и
- *  все реле заданы выключенными. Сверка держит микросхему настроенной:
- *  после сброса по питанию (AUDIT H-9) она настраивается заново в
- *  безопасном порядке. Отказы считаются и уйдут в телеметрию v4.
+ *  Реле задаёт svc_power (ADR-0039). Сверка держит микросхему
+ *  настроенной: после сброса по питанию (AUDIT H-9) она настраивается
+ *  заново в безопасном порядке. Отказы обменов видны в телеметрии v4.
  * ==================================================================== */
 
 static void task_pca9535(void)
@@ -238,7 +196,7 @@ void setup()
     svc_speed_init();  /* инициализирует hal_encoder ISR */
     svc_ramp_init();
     app_protocol_init();
-    app_protocol_set_telemetry_source(fill_telemetry);
+    app_protocol_set_telemetry_source(app_telemetry_fill);
     app_control_init();         /* супервизор: LOCKED до отпускания газа */
 
     app_scheduler_init();
@@ -259,7 +217,7 @@ void setup()
 #endif
 
     app_debug_init();
-    app_debug_msg_P(UTIL_ROM_STR("Protocol v2: layered pedals"));
+    app_debug_msg_P(UTIL_ROM_STR("Protocol 4.0.0: layered pedals"));
 }
 
 void loop()

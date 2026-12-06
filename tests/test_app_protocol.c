@@ -761,7 +761,8 @@ void test_get_telemetry(void) {
     uint8_t pl[64]; uint8_t pl_len = 0;
     ASSERT_EQ(1, find_response_ex(RSP_TELEMETRY, pl, &pl_len), "по запросу пришла телеметрия");
     ASSERT_EQ((int)sizeof(telemetry_packet_t), pl_len, "полный пакет");
-    /* 14 полей по 2 байта, режим и флаги по байту: faults — с 30-го */
+    /* Версия и режим по байту, 14 полей по 2 байта: faults — с 30-го
+       (вся раскладка v4 — test_telemetry_layout в test_app_control.c) */
     ASSERT_EQ((int)offsetof(telemetry_packet_t, faults), 30, "faults на смещении 30");
     ASSERT_EQ(1, pl[30], "faults из источника");
 }

@@ -36,7 +36,7 @@
   `docs/AUDIT.md` §11.
 
 **Документация местами расходится с кодом.** На момент аудита:
-- `docs/PROTOCOL.md` приведён к коду (версия 3.2.0, PR #39): при правке
+- `docs/PROTOCOL.md` приведён к коду (версия 4.0.0, PR #39): при правке
   протокола обновлять тем же изменением;
 - `docs/ARCHITECTURE.md` не содержит слоистой модели педалей (главное решение v2);
 - `docs/ARCHITECTURE.md` перечисляет задачу `wdt_reset`, которой в коде нет.
@@ -52,7 +52,8 @@ PR, либо зафиксируй в `docs/AUDIT.md`. Не оставляй мо
 Четыре слоя, зависимости направлены **только вниз**:
 
 ```
-Application   app_main (планировщик), app_protocol, app_debug
+Application   app_main (планировщик), app_control (такт 100 Гц), app_protocol,
+              app_telemetry, app_debug
      ↓
 Services      svc_pedals, svc_ramp, svc_motor, svc_speed, svc_safety, svc_power,
               svc_link, svc_mode
@@ -101,7 +102,7 @@ Cross-cutting (доступны с любого слоя): `cfg_board.h`, `cfg_s
 ## 4. Сборка, тесты, проверки
 
 ```bash
-cd tests && make run       # 1019 проверок, ~5 секунд, должно быть 0 failed
+cd tests && make run       # 1148 проверок, ~5 секунд, должно быть 0 failed
 cd tests && make clean     # убрать бинарники перед коммитом
 ```
 
@@ -116,7 +117,8 @@ cd firmware && make flash PORT=/dev/ttyUSB0
 тот же: из ядра не берётся ничего, потому что `main()` свой (AUDIT DOC-1).
 
 **Следить за ОЗУ.** Флеша 32 КБ и запас большой, а ОЗУ 2 КБ и занято уже
-48,0 %. `make size` печатает обе цифры, и смотреть надо на вторую.
+51,6 % (из них 128 байт — кольцо передачи UART, `cfg_board.h`). `make size`
+печатает обе цифры, и смотреть надо на вторую.
 
 Веб:
 ```bash

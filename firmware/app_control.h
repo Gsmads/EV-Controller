@@ -51,6 +51,12 @@ uint16_t app_control_get_target(void);
 /** Биты faults для телеметрии: SAFETY_FAULT_* и CONTROL_FAULT_* */
 uint16_t app_control_get_faults(void);
 
+/** Драйверы колёс разрешены в последнем такте (MOTOR_OUT_DRIVE) */
+uint8_t app_control_outputs_on(void);
+
+/** Последний такт держал цель ноль ради смены направления (ADR-0040) */
+uint8_t app_control_direction_hold(void);
+
 /**
  * @brief Сколько тактов опоздало с включения (телеметрия v4)
  *

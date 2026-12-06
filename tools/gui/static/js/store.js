@@ -30,9 +30,29 @@ export class Store {
         currentMaL: 0,
         currentMaR: 0,
         driveMode: 0,
-        uartActiveFlags: 0,
         faults: 0,
         uptimeMs: 0,
+        // v4: до первого кадра — «неизвестно», а не правдоподобный ноль
+        protoMajor: null,
+        safetyState: null,
+        lever: 6,              // входы не прочитаны
+        peer: 0,
+        remote: false,
+        wheelStateL: 0,        // нет данных
+        wheelStateR: 0,
+        pcaLink: 0,            // не настраивали
+        panelInputs: 0xFF,
+        resetCause: null,
+        settingsSource: null,
+        settingsRepairedCount: 0,
+        settingsRepairedOffset: null,
+        rxBadFrames: 0,
+        txDropped: 0,
+        lateSteps: 0,
+        pcaFaults: 0,
+        pulsesL: 0,
+        pulsesR: 0,
+        longestStepMs: 0,
       },
 
       // Локальное UI-состояние (не из контроллера)

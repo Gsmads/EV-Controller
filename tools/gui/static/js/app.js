@@ -13,6 +13,7 @@ import { PedalSliderWidget }  from './widgets/pedals.js';
 import { ModesWidget }        from './widgets/modes.js';
 import { EStopWidget }        from './widgets/estop.js';
 import { BenchWidget }        from './widgets/bench.js';
+import { DiagWidget }         from './widgets/diag.js';
 import {
   SourceIndicatorWidget,
   ExternalInputsWidget,
@@ -97,9 +98,10 @@ const estop = mount('E-STOP', 'estop',
 
 mount('Header',  'header',  (c) => new HeaderWidget(c, store));
 mount('Sources', 'source',  (c) => new SourceIndicatorWidget(c, store));
-mount('Inputs',  'inputs',  (c) => new ExternalInputsWidget(c));
+mount('Inputs',  'inputs',  (c) => new ExternalInputsWidget(c, store));
 mount('Lights',  'lights',  (c) => new LightsWidget(c));
 mount('Comm',    'comm',    (c) => new CommStatsWidget(c, store));
+mount('Diag',    'diag',    (c) => new DiagWidget(c, store));
 mount('Battery', 'battery', (c) => new BatteryWidget(c, store));
 mount('Gauge',   'gauge',   (c) => new GaugeWidget(c, store, protocol));
 

@@ -28,6 +28,8 @@ static const drive_profile_t *profile = NULL;
 static uint16_t last_target;
 static uint32_t last_step_ms;   /* время прошлого такта, для dt рампы */
 static uint16_t late_steps;     /* такты длиннее APP_CONTROL_LATE_MS */
+static uint8_t  outputs_on;     /* последний такт: драйверы разрешены */
+static uint8_t  dir_hold;       /* последний такт: пауза смены направления */
 static uint8_t  longest_ms;     /* самый длинный такт, мс */
 
 void app_control_init(void)
@@ -43,6 +45,8 @@ void app_control_init(void)
     last_step_ms = hal_system_millis();
     late_steps = 0;
     longest_ms = 0;
+    outputs_on = 0;
+    dir_hold   = 0;
 }
 
 void app_control_step(void)
@@ -109,6 +113,8 @@ void app_control_step(void)
        во время спада после E-STOP; стоим и газа нет — STOP. */
     motor_out_t out = (pwm > 0 || target > 0) ? MOTOR_OUT_DRIVE : MOTOR_OUT_SAFE;
     svc_motor_apply(out, pwm);
+    outputs_on = (out == MOTOR_OUT_DRIVE) ? 1 : 0;
+    dir_hold   = md.hold;
 
     /* 7. Фоновая запись настроек: не больше байта EEPROM за такт
        (ADR-0034); ACK на SAVE протокол отправит, когда она кончится. */
@@ -129,6 +135,16 @@ void app_control_step(void)
 uint16_t app_control_get_target(void)
 {
     return last_target;
+}
+
+uint8_t app_control_outputs_on(void)
+{
+    return outputs_on;
+}
+
+uint8_t app_control_direction_hold(void)
+{
+    return dir_hold;
 }
 
 uint16_t app_control_late_steps(void)
