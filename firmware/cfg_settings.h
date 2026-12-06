@@ -220,11 +220,12 @@ typedef struct __attribute__((packed)) {
     uint16_t wheel_diameter_mm;
 
     /* --- Потеря связи (v6), ADR-0006 ---
-       Пульт — ESP32 или мост: он шлёт LINK_STATUS раз в 200 мс. Политики
+       Пульт — ESP32: он шлёт LINK_STATUS раз в 200 мс (мост по USB пока
+       не шлёт, ADR-0006). Политики
        действуют, только если пульт хоть раз был на связи с включения:
        машина без ESP32 не «теряет связь» вечно. */
     uint8_t  link_lost_policy;      /**< link_policy_t: пульт замолчал дольше uart_timeout_ms */
-    uint8_t  remote_lost_policy;    /**< link_policy_t: телефон или вкладка отключились от пульта */
+    uint8_t  remote_lost_policy;    /**< link_policy_t: телефон отключился от пульта */
 
     /* --- Рычаг P / R / 1 / 2 (v7), ADR-0040 ---
        Какой профиль «вперёд» работает на позициях 1 и 2: Eco, Normal или

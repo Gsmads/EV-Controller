@@ -70,7 +70,8 @@
    кадрами, и родительский тормоз мигает. Сверху — обещание: веб,
    замолчавший с газом, ведёт машину не дольше секунды. */
 #define PEDAL_REPEAT_MS         100
-/* Пульт (ESP32 или мост) шлёт LINK_STATUS раз в 200 мс (ESP32_CONTRACT §3) */
+/* Пульт (ESP32) шлёт LINK_STATUS раз в 200 мс (ESP32_CONTRACT §3); мост
+   по USB пока не шлёт (ADR-0006) */
 #define LINK_STATUS_PERIOD_MS   200
 #define LINK_LOST_DETECT_MAX_MS 2000
 #define PEDAL_TIMEOUT_MIN_MS    (2 * PEDAL_REPEAT_MS)
