@@ -54,7 +54,8 @@ PR, либо зафиксируй в `docs/AUDIT.md`. Не оставляй мо
 ```
 Application   app_main (планировщик), app_protocol, app_debug
      ↓
-Services      svc_pedals, svc_ramp, svc_motor, svc_speed, svc_safety, svc_power
+Services      svc_pedals, svc_ramp, svc_motor, svc_speed, svc_safety, svc_power,
+              svc_link
      ↓
 Drivers       drv_hc595, drv_pca9535
      ↓
@@ -100,7 +101,7 @@ Cross-cutting (доступны с любого слоя): `cfg_board.h`, `cfg_s
 ## 4. Сборка, тесты, проверки
 
 ```bash
-cd tests && make run       # 917 проверок, ~5 секунд, должно быть 0 failed
+cd tests && make run       # 942 проверки, ~5 секунд, должно быть 0 failed
 cd tests && make clean     # убрать бинарники перед коммитом
 ```
 
