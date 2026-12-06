@@ -89,7 +89,9 @@ uint8_t hal_nvm_ready(void) { return 1; }
 static uint8_t  rx[512]; static uint16_t rx_len, rx_pos;
 static uint8_t  tx[2048]; static uint16_t tx_len;
 int16_t hal_uart_read(void) { return rx_pos < rx_len ? (int16_t)rx[rx_pos++] : -1; }
+static uint8_t tx_full;              /* кольцо передачи полно: кадр отвергнут */
 uint8_t hal_uart_write_buf(const uint8_t *b, uint8_t n) {
+    if (tx_full) return 0;
     for (uint8_t i = 0; i < n && tx_len < sizeof(tx); i++) tx[tx_len++] = b[i];
     return 1;
 }
@@ -97,8 +99,7 @@ void    hal_uart_write(uint8_t d) { (void)hal_uart_write_buf(&d, 1); }
 void    hal_uart_init(uint32_t b) { (void)b; }
 uint8_t hal_uart_available(void) { return (uint8_t)(rx_len - rx_pos); }
 void    hal_uart_flush_rx(void) { rx_pos = rx_len; }
-static uint16_t tx_dropped_mock;
-uint16_t hal_uart_tx_dropped(void) { return tx_dropped_mock; }
+uint16_t hal_uart_tx_dropped(void) { return 0; }
 
 /* ШИМ: что ушло на драйвер */
 static uint16_t pwm_out;
@@ -176,7 +177,7 @@ static void power_on(uint16_t gas_adc, uint16_t brake_adc) {
     enc_mode = ENC_STOPPED;           /* датчики есть, машина стоит */
     memset(enc_pulses, 0, sizeof(enc_pulses));
     pca_dead = 0;
-    tx_dropped_mock = 0;
+    tx_full = 0;
     reset_cause_mock = HAL_RESET_POWER_ON;
     boot();
 }
@@ -964,14 +965,16 @@ void test_telemetry_link_save_and_counters(void) {
 
     uint8_t junk[] = { 0x00, 0x03, 0x11, 0x22, 0x00 };   /* короче минимума */
     for (unsigned i = 0; i < sizeof(junk); i++) rx[rx_len++] = junk[i];
-    tx_dropped_mock = 3;
+    send(CMD_PING, NULL, 0);                      /* ответ не влезет: кольцо полно */
+    tx_full = 1;
     tick_ms = 35; ticks(1); tick_ms = 10;
+    tx_full = 0;
     enc_pulses[ENCODER_LEFT] = 45; enc_pulses[ENCODER_RIGHT] = 44;
     ticks(10);                                    /* svc_speed_update раз в 100 мс */
     pca_dead = 1; ticks(10); pca_dead = 0;
     t = tlm();
     ASSERT_EQ(1, t.rx_bad_frames, "битый кадр посчитан");
-    ASSERT_EQ(3, t.tx_dropped, "потери передачи — из HAL");
+    ASSERT_EQ(1, t.tx_dropped, "потерянный кадр PONG посчитан протоколом");
     ASSERT_EQ(1, t.late_steps, "такт 35 мс — опоздание");
     ASSERT_EQ(35, t.longest_step_ms, "самый длинный — 35 мс");
     ASSERT_EQ(45, t.pulses_l, "импульсы левого");

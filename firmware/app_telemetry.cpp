@@ -15,7 +15,6 @@
 #include "cfg_settings.h"
 #include "drv_pca9535.h"
 #include "hal_system.h"
-#include "hal_uart.h"
 
 /* Значения перечислений уходят в кадр как есть, и мост разбирает их по
    таблице PROTOCOL.md. Сменилась нумерация или не влезает в своё поле —
@@ -120,7 +119,7 @@ void app_telemetry_fill(telemetry_packet_t *t)
 
     /* Счётчики с включения */
     t->rx_bad_frames   = app_protocol_bad_frames();
-    t->tx_dropped      = hal_uart_tx_dropped();
+    t->tx_dropped      = app_protocol_tx_dropped();
     t->late_steps      = app_control_late_steps();
     t->pca9535_faults  = drv_pca9535_fault_count();
     t->pulses_l        = svc_speed_get_pulses(SPEED_WHEEL_LEFT);

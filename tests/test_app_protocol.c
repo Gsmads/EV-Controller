@@ -46,7 +46,9 @@ int16_t hal_uart_read(void) {
     if (rx_pos >= rx_len) return -1;
     return (int16_t)rx[rx_pos++];
 }
+static uint8_t tx_full;              /* кольцо передачи полно: кадр отвергнут */
 uint8_t hal_uart_write_buf(const uint8_t *buf, uint8_t len) {
+    if (tx_full) return 0;
     for (uint8_t i = 0; i < len && tx_len < sizeof(tx); i++) tx[tx_len++] = buf[i];
     return 1;
 }
@@ -650,6 +652,24 @@ static void finish_save(void) {
     app_protocol_update();
 }
 
+/* Телеметрия v4 считает потерянные кадры протокола. Счётчик HAL считает
+   отвергнутые блоки, а строки отладки пишутся по байту: каждый байт
+   заставки, не влезший при старте, был бы «кадром», и веб показывал бы
+   потери на исправной линии (ревью телеметрии v4). Протокол считает сам. */
+void test_tx_drops_counted_per_frame(void) {
+    printf("--- test_tx_drops_counted_per_frame ---\n");
+    reset_all();
+    ASSERT_EQ(0, app_protocol_tx_dropped(), "с запуска потерь нет");
+    tx_full = 1;
+    send_cmd(CMD_PING, NULL, 0);
+    ASSERT_EQ(-1, find_response(RSP_PONG), "кольцо полно: PONG не ушёл");
+    ASSERT_EQ(1, app_protocol_tx_dropped(), "один потерянный кадр — одна потеря");
+    tx_full = 0;
+    send_cmd(CMD_PING, NULL, 0);
+    ASSERT_EQ(1, find_response(RSP_PONG) >= 0, "место есть — ушёл");
+    ASSERT_EQ(1, app_protocol_tx_dropped(), "удачная отправка счётчик не трогает");
+}
+
 void test_estop_latches_beyond_pedal_watchdog(void) {
     printf("--- test_estop_latches_beyond_pedal_watchdog ---\n");
     /* AUDIT S-1: раньше E-STOP был виртуальным тормозом 1023, и через
@@ -805,6 +825,7 @@ int main(void) {
     test_recovers_from_noise_in_the_middle_of_a_frame();
     test_too_short_unit_rejected();
     test_bad_frame_counter_saturates();
+    test_tx_drops_counted_per_frame();
     test_empty_unit_is_not_an_error();
     test_oversized_unit_rejected();
     test_ff_byte_in_payload();

@@ -48,6 +48,7 @@ static uint8_t  rx_buf[PROTO_MAX_ENCODED];
 static uint8_t  rx_len;
 static uint8_t  rx_too_long;      /* единица обмена уже длиннее кадра */
 static uint16_t rx_bad_frames;
+static uint16_t tx_dropped;     /* кадры протокола, не влезшие в кольцо передачи */
 
 /** Учесть отброшенный кадр. Счётчик замирает на 65535, а не обнуляется:
     обнулившийся, он показал бы «линия чистая» на самой шумной линии. */
@@ -102,7 +103,11 @@ static void send_packet(uint8_t cmd, const uint8_t *payload, uint8_t payload_len
     /* Кадр уходит одним блоком: решение об отбрасывании принимается там,
        где известна его длина (ADR-0016). Побайтовая отправка при нехватке
        места оставила бы в линии обрывок. */
-    (void)hal_uart_write_buf(frame, (uint8_t)(enc + 2));
+    if (!hal_uart_write_buf(frame, (uint8_t)(enc + 2))) {
+        /* Кадр отвергнут целиком (DROP_PACKET). Считаем здесь, а не в HAL:
+           счётчик HAL считает и байты отладочного текста. Замирает на 65535. */
+        if (tx_dropped != 0xFFFFu) tx_dropped++;
+    }
 }
 
 static void send_ack(uint8_t original_cmd)
@@ -420,6 +425,7 @@ void app_protocol_init(void)
 {
     parser_reset();
     rx_bad_frames = 0;
+    tx_dropped = 0;
     save_ack_pending = 0;
 }
 
@@ -431,6 +437,11 @@ void app_protocol_set_telemetry_source(app_protocol_telemetry_fn fn)
 uint16_t app_protocol_bad_frames(void)
 {
     return rx_bad_frames;
+}
+
+uint16_t app_protocol_tx_dropped(void)
+{
+    return tx_dropped;
 }
 
 void app_protocol_update(void)
