@@ -12,6 +12,8 @@
 #include "../firmware/cfg_settings.h"
 #include "../firmware/cfg_params.h"
 #include "../firmware/util_crc.h"
+#include "../firmware/cfg_board.h"
+#include "../firmware/svc_pedals.h"
 
 static int pass = 0, fail = 0;
 #define ASSERT(cond, msg) do { if (cond) pass++; else { printf("  FAIL: %s\n", msg); fail++; } } while(0)
@@ -34,10 +36,17 @@ uint8_t hal_nvm_read_byte(uint16_t addr) {
     return (addr < sizeof(mock_eeprom)) ? mock_eeprom[addr] : 0xFF;
 }
 
+static int mock_byte_writes;
+static int mock_last_addr = -1;     /* куда была последняя побайтовая запись */
 void hal_nvm_write_byte(uint16_t addr, uint8_t data) {
-    if (addr < sizeof(mock_eeprom)) mock_eeprom[addr] = data;
+    if (addr < sizeof(mock_eeprom)) {
+        mock_eeprom[addr] = data; mock_byte_writes++; mock_last_addr = addr;
+    }
 }
 
+/* Готовность памяти: 0 — прошлая запись ещё идёт (3,3 мс на AVR) */
+static uint8_t mock_ready = 1;
+uint8_t hal_nvm_ready(void) { return mock_ready; }
 /* ==== Tests ==== */
 
 void test_defaults_on_empty_eeprom(void) {
@@ -329,11 +338,11 @@ void test_adc_map_guarded_at_write(void) {
     cfg_settings_init();
     uint8_t v;
     v = 7;   /* занят тормозом */
-    ASSERT_EQ(PARAM_OUT_OF_RANGE,
+    ASSERT_EQ(PARAM_RELATION,
               cfg_settings_set_field(offsetof(settings_t, adc_ch_pedal_gas), &v, 1),
-              "газ на канал тормоза — отказ");
+              "газ на канал тормоза — отказ: связь полей карты");
     v = 4;
-    ASSERT_EQ(PARAM_OUT_OF_RANGE,
+    ASSERT_EQ(PARAM_RELATION,
               cfg_settings_set_field(offsetof(settings_t, adc_ch_pedal_gas), &v, 1),
               "газ на I2C — отказ");
     ASSERT_EQ(6, cfg_settings_get()->adc_ch_pedal_gas, "после отказов карта не изменилась");
@@ -357,6 +366,97 @@ void test_adc_bad_map_in_eeprom_rejected(void) {
     ASSERT_EQ(0, cfg_settings_is_loaded_from_eeprom(),
               "целый по CRC, но бессмысленный блок не принимается");
     ASSERT_EQ(10, cfg_settings_get()->pedal_gas_min, "взяты умолчания");
+}
+
+/* S-11, ADR-0035: целый по CRC блок, нарушающий реестр, приводится
+   к нынешним правилам. Поле вне границ получает умолчание, остальное
+   берётся из блока: калибровку, добытую замерами, ради одного темпа не
+   теряем. Нарушенная связь — блок целиком заменяется умолчаниями. Иначе
+   значение, принятое прежней прошивкой с более широкими границами, жило
+   бы дальше: decel_rate = 1 — ШИМ от 400 до нуля 400 с. */
+void test_block_violating_registry_adopted(void) {
+    printf("--- test_block_violating_registry_adopted ---\n");
+    settings_t *m;
+
+    memset(mock_eeprom, 0xFF, sizeof(mock_eeprom));
+    cfg_settings_init();
+    m = cfg_settings_get_mutable();
+    m->pedal_gas_min = 111;                                /* калибровка */
+    m->profiles[DRIVE_MODE_ECO].decel_rate = 1;            /* вне границ */
+    cfg_settings_save();
+    cfg_settings_init();
+    ASSERT_EQ(1, cfg_settings_is_loaded_from_eeprom(), "блок принят");
+    ASSERT_EQ(400, cfg_settings_get_profile(DRIVE_MODE_ECO)->decel_rate,
+              "decel_rate = 1 заменён умолчанием 400");
+    ASSERT_EQ(111, cfg_settings_get()->pedal_gas_min, "калибровка сохранена");
+
+    /* Блок прежней прошивки: в её умолчаниях темпы профилей без движения
+       были нулями, Failsafe — 200. Миграции существуют, чтобы калибровка
+       переживала обновление (ADR-0017), — и это обновление тоже. */
+    memset(mock_eeprom, 0xFF, sizeof(mock_eeprom));
+    cfg_settings_init();
+    m = cfg_settings_get_mutable();
+    m->pedal_gas_min = 111;
+    for (int i = DRIVE_MODE_LOCKED; i <= DRIVE_MODE_HANDBRAKE; i++) {
+        m->profiles[i].accel_rate = 0;     m->profiles[i].decel_rate = 0;
+        m->profiles[i].brake_rate_min = 0; m->profiles[i].brake_rate_max = 0;
+    }
+    m->profiles[DRIVE_MODE_FAILSAFE].accel_rate = 0;
+    m->profiles[DRIVE_MODE_FAILSAFE].decel_rate = 200;
+    m->profiles[DRIVE_MODE_FAILSAFE].brake_rate_min = 200;
+    m->profiles[DRIVE_MODE_FAILSAFE].brake_rate_max = 200;
+    cfg_settings_save();
+    cfg_settings_init();
+    ASSERT_EQ(1, cfg_settings_is_loaded_from_eeprom(), "блок прежних умолчаний принят");
+    ASSERT_EQ(111, cfg_settings_get()->pedal_gas_min, "калибровка пережила обновление");
+    ASSERT_EQ(400, cfg_settings_get_profile(DRIVE_MODE_NEUTRAL)->decel_rate,
+              "Neutral: нулевой темп заменён настоящим");
+    ASSERT_EQ(1500, cfg_settings_get_profile(DRIVE_MODE_FAILSAFE)->brake_rate_max,
+              "Failsafe: тормоз 200 заменён 1500");
+    ASSERT_EQ(300, cfg_settings_get_profile(DRIVE_MODE_FAILSAFE)->brake_rate_min,
+              "Failsafe: и нижний темп тормоза тоже");
+
+#if !BOARD_BRAKE_COMBINATOR_ANY
+    /* Блок отладочной сборки в рабочей прошивке: тормоз возвращается к MAX,
+       калибровка остаётся (REVIEW строка 7) */
+    memset(mock_eeprom, 0xFF, sizeof(mock_eeprom));
+    cfg_settings_init();
+    m = cfg_settings_get_mutable();
+    m->pedal_gas_min = 111;
+    m->brake_combinator = PEDAL_COMBINE_PHYSICAL_ONLY;
+    cfg_settings_save();
+    cfg_settings_init();
+    ASSERT_EQ(1, cfg_settings_is_loaded_from_eeprom(), "блок отладочной сборки принят");
+    ASSERT_EQ(PEDAL_COMBINE_MAX, cfg_settings_get()->brake_combinator,
+              "комбинатор тормоза вернулся к MAX");
+    ASSERT_EQ(111, cfg_settings_get()->pedal_gas_min, "калибровка осталась");
+#endif
+
+    /* Связь нарушена: какая сторона верна, не угадать — умолчания целиком */
+    memset(mock_eeprom, 0xFF, sizeof(mock_eeprom));
+    cfg_settings_init();
+    m = cfg_settings_get_mutable();
+    m->pedal_gas_min = 111;
+    m->profiles[DRIVE_MODE_SPORT].brake_rate_min = 2600;   /* выше max 2500 */
+    cfg_settings_save();
+    cfg_settings_init();
+    ASSERT_EQ(0, cfg_settings_is_loaded_from_eeprom(),
+              "brake_rate_min выше brake_rate_max — блок не принят");
+    ASSERT_EQ(10, cfg_settings_get()->pedal_gas_min, "умолчания целиком");
+    ASSERT_EQ(500, cfg_settings_get_profile(DRIVE_MODE_SPORT)->brake_rate_min,
+              "и в профиле тоже");
+
+    /* Поле вне границ заменено, но умолчание конфликтует с соседом из
+       блока: brake_rate_max = 5 → 2500, а brake_rate_min в блоке 3000. */
+    memset(mock_eeprom, 0xFF, sizeof(mock_eeprom));
+    cfg_settings_init();
+    m = cfg_settings_get_mutable();
+    m->profiles[DRIVE_MODE_SPORT].brake_rate_min = 3000;
+    m->profiles[DRIVE_MODE_SPORT].brake_rate_max = 5;
+    cfg_settings_save();
+    cfg_settings_init();
+    ASSERT_EQ(0, cfg_settings_is_loaded_from_eeprom(),
+              "замена поля нарушила связь — умолчания целиком");
 }
 
 /* Блок версии 3: v2 плюс четыре байта параметров UART. Проверяем, что
@@ -451,6 +551,117 @@ void test_migration_from_v4(void) {
               "и второе новое поле тоже");
 }
 
+void test_background_save_step_rules(void) {
+    printf("--- test_background_save_step_rules ---\n");
+    /* ADR-0034: шаг фоновой записи не ждёт память и пишет не больше
+       байта за вызов; занятая память — шаг ничего не делает. */
+    memset(mock_eeprom, 0xFF, sizeof(mock_eeprom));
+    cfg_settings_init();
+    cfg_settings_save_start();
+    ASSERT_EQ(1, cfg_settings_save_busy(), "запись началась");
+    mock_ready = 0;
+    mock_byte_writes = 0;
+    for (int i = 0; i < 10; i++) cfg_settings_save_step();
+    ASSERT_EQ(0, mock_byte_writes, "память занята — ни одной записи");
+    mock_ready = 1;
+    int steps = 0, worst = 0;
+    while (cfg_settings_save_busy() && steps < 1000) {
+        mock_byte_writes = 0;
+        cfg_settings_save_step();
+        if (mock_byte_writes > worst) worst = mock_byte_writes;
+        steps++;
+    }
+    ASSERT_EQ(1, worst, "не больше байта за шаг");
+    ASSERT(steps < 1000, "запись кончилась");
+    cfg_settings_init();
+    ASSERT_EQ(1, cfg_settings_is_loaded_from_eeprom(), "образ читается, CRC сошёлся");
+
+    /* Повторное сохранение того же: совпадающие байты пропускаются */
+    mock_byte_writes = 0;
+    steps = 0;
+    cfg_settings_save_start();
+    while (cfg_settings_save_busy() && steps < 1000) { cfg_settings_save_step(); steps++; }
+    ASSERT_EQ(0, mock_byte_writes, "ничего не поменялось — ни одной записи");
+    ASSERT(steps < 20, "и всего несколько шагов");
+}
+
+void test_background_save_survives_change_mid_write(void) {
+    printf("--- test_background_save_survives_change_mid_write ---\n");
+    /* Настройку поменяли, пока шла запись: образ был бы сшит из двух
+       состояний. CRC такому образу давать нельзя — проход повторяется,
+       и в EEPROM оказывается последнее состояние целиком. */
+    memset(mock_eeprom, 0xFF, sizeof(mock_eeprom));
+    cfg_settings_init();
+    cfg_settings_save_start();
+    for (int i = 0; i < 50; i++) cfg_settings_save_step();     /* полпути */
+    /* Меняется поле, которое уже записано (байты образа 4–5): только так
+       образ сшивается из двух состояний. Поле впереди записи (ревью
+       PR #39: так было раньше) дописалось бы и без повтора прохода. */
+    uint8_t gm[2] = { 111, 0 };
+    ASSERT_EQ(0, cfg_settings_set_field((uint16_t)offsetof(settings_t, pedal_gas_min), gm, 2),
+              "уже записанный параметр меняется посреди записи");
+    int steps = 0;
+    while (cfg_settings_save_busy() && steps < 2000) { cfg_settings_save_step(); steps++; }
+    ASSERT(steps < 2000, "запись всё равно кончилась");
+    cfg_settings_init();
+    ASSERT_EQ(1, cfg_settings_is_loaded_from_eeprom(), "образ целый: CRC сошёлся");
+    ASSERT_EQ(111, cfg_settings_get()->pedal_gas_min, "и в нём новое значение");
+}
+
+/* Профили без движения держатся двумя слоями: потолок 0 и нулевой разгон.
+   Потолок пишется по UART в любой момент; нулевой разгон не даёт рампе
+   подняться и тогда. Спад и тормоз у них настоящие (ADR-0035 §4):
+   машину, переведённую сюда на ходу, рампа обязана остановить. */
+void test_motionless_profiles_cannot_accelerate(void) {
+    printf("--- test_motionless_profiles_cannot_accelerate ---\n");
+    memset(mock_eeprom, 0xFF, sizeof(mock_eeprom));
+    cfg_settings_init();
+    const drive_mode_id_t still[] = { DRIVE_MODE_LOCKED, DRIVE_MODE_NEUTRAL,
+                                      DRIVE_MODE_HANDBRAKE, DRIVE_MODE_FAILSAFE };
+    for (unsigned i = 0; i < sizeof(still) / sizeof(still[0]); i++) {
+        const drive_profile_t *p = cfg_settings_get_profile(still[i]);
+        char msg[96];
+        snprintf(msg, sizeof(msg), "режим %d: потолок 0", (int)still[i]);
+        ASSERT_EQ(0, p->max_pwm, msg);
+        snprintf(msg, sizeof(msg), "режим %d: разгон 0", (int)still[i]);
+        ASSERT_EQ(0, p->accel_rate, msg);
+        snprintf(msg, sizeof(msg), "режим %d: спад не медленнее 341/с", (int)still[i]);
+        ASSERT(p->decel_rate >= 341, msg);
+    }
+}
+
+/* Ревью PR #39: образ записан и сверен, CRC посчитан — дальше два шага
+   пишут его байты. Если настройку поменяли в эти два такта, CRC
+   подтверждал старое состояние: новое значение терялось, а ACK на SAVE
+   уходил. На машине окно — 20 мс. */
+void test_change_during_crc_phase_is_saved(void) {
+    printf("--- test_change_during_crc_phase_is_saved ---\n");
+    const int crc_addr = (int)(SETTINGS_EEPROM_OFFSET + 4 + sizeof(settings_t));
+    uint8_t dz = 40;
+    memset(mock_eeprom, 0xFF, sizeof(mock_eeprom));
+    cfg_settings_init();
+    ASSERT_EQ(0, cfg_settings_set_field((uint16_t)offsetof(settings_t, motor_deadzone), &dz, 1),
+              "до записи: 40");
+    cfg_settings_save_start();
+    mock_last_addr = -1;
+    int steps = 0;
+    while (cfg_settings_save_busy() && mock_last_addr != crc_addr && steps < 2000) {
+        cfg_settings_save_step(); steps++;
+    }
+    ASSERT_EQ(crc_addr, mock_last_addr, "дошли до первого байта CRC");
+    ASSERT_EQ(1, cfg_settings_save_busy(), "второй байт CRC ещё не записан");
+
+    dz = 77;
+    ASSERT_EQ(0, cfg_settings_set_field((uint16_t)offsetof(settings_t, motor_deadzone), &dz, 1),
+              "настройка меняется между байтами CRC");
+    steps = 0;
+    while (cfg_settings_save_busy() && steps < 2000) { cfg_settings_save_step(); steps++; }
+    ASSERT(steps < 2000, "запись кончилась");
+    cfg_settings_init();
+    ASSERT_EQ(1, cfg_settings_is_loaded_from_eeprom(), "блок целый");
+    ASSERT_EQ(77, cfg_settings_get()->motor_deadzone, "записано состояние на конец записи — 77, а не 40");
+}
+
 int main(void) {
     printf("=========================================\n");
     printf("  cfg_settings Unit Tests\n");
@@ -473,7 +684,12 @@ int main(void) {
     test_adc_i2c_channels_reserved();
     test_adc_map_guarded_at_write();
     test_adc_bad_map_in_eeprom_rejected();
+    test_block_violating_registry_adopted();
     test_migration_from_v3();
+    test_background_save_step_rules();
+    test_background_save_survives_change_mid_write();
+    test_change_during_crc_phase_is_saved();
+    test_motionless_profiles_cannot_accelerate();
     printf("\n=========================================\n");
     printf("  Results: %d passed, %d failed\n", pass, fail);
     printf("=========================================\n");

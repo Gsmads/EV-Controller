@@ -21,6 +21,7 @@
 #include "../firmware/svc_speed.h"
 #include "../firmware/svc_safety.h"
 #include "../firmware/cfg_settings.h"
+#include "../firmware/cfg_params.h"
 #include "../firmware/cfg_board.h"
 #include "../firmware/hal_adc.h"
 #include "../firmware/hal_pwm.h"
@@ -65,11 +66,15 @@ void     hal_encoder_take(encoder_channel_t c, encoder_sample_t *o) {
 }
 uint16_t hal_encoder_glitch_count(encoder_channel_t c) { (void)c; return 0; }
 
+/* EEPROM: запись байта на AVR идёт 3,3 мс. Счётчик записей за такт
+   показывает, не застревает ли такт управления в EEPROM (AUDIT S-9). */
 static uint8_t nvm[1024];
+static int nvm_writes;
 void hal_nvm_read(uint16_t a, uint8_t *b, uint16_t l) { if (a + l <= sizeof(nvm)) memcpy(b, nvm + a, l); }
-void hal_nvm_write(uint16_t a, const uint8_t *b, uint16_t l) { if (a + l <= sizeof(nvm)) memcpy(nvm + a, b, l); }
+void hal_nvm_write(uint16_t a, const uint8_t *b, uint16_t l) { if (a + l <= sizeof(nvm)) { memcpy(nvm + a, b, l); nvm_writes += l; } }
 uint8_t hal_nvm_read_byte(uint16_t a) { return a < sizeof(nvm) ? nvm[a] : 0xFF; }
-void hal_nvm_write_byte(uint16_t a, uint8_t d) { if (a < sizeof(nvm)) nvm[a] = d; }
+void hal_nvm_write_byte(uint16_t a, uint8_t d) { if (a < sizeof(nvm)) { nvm[a] = d; nvm_writes++; } }
+uint8_t hal_nvm_ready(void) { return 1; }
 
 /* UART */
 static uint8_t  rx[512]; static uint16_t rx_len, rx_pos;
@@ -146,15 +151,19 @@ static void boot(void) {
     svc_motor_init();
     svc_pedals_init();
     svc_speed_init();
-    svc_ramp_init(100);
+    svc_ramp_init();
     app_protocol_init();
     app_control_init();
 }
 
+/* Период такта управления. Планировщик обещает «не чаще 10 мс», а при
+   загрузке выходит больше (AUDIT T-1); тест может это изобразить. */
+static uint32_t tick_ms = 10;
+
 static void ticks(int n) {
     /* Как планировщик: такт управления 100 Гц, скорость 10 Гц */
     for (int i = 0; i < n; i++) {
-        now_ms += 10;
+        now_ms += tick_ms;
         app_control_step();
         if ((now_ms / 10) % 10 == 0) svc_speed_update();
     }
@@ -280,11 +289,12 @@ void test_save_refused_while_driving(void) {
     tx_len = 0;
     send(CMD_SAVE_SETTINGS, NULL, 0); ticks(1);
     ASSERT_EQ(ERR_NOT_STOPPED, last_nack(CMD_SAVE_SETTINGS),
-              "SAVE на ходу — отказ: запись заморозила бы управление до 0,7 с");
+              "SAVE на ходу — отказ: только на стоянке (ADR-0030)");
     adc[ANALOG_PEDAL_GAS] = 10; ticks(200);
     tx_len = 0;
-    send(CMD_SAVE_SETTINGS, NULL, 0); ticks(1);
-    ASSERT_TRUE(acked(CMD_SAVE_SETTINGS), "на стоянке — принят");
+    send(CMD_SAVE_SETTINGS, NULL, 0);
+    ticks(300);                        /* фоновая запись: байт за такт (ADR-0034) */
+    ASSERT_TRUE(acked(CMD_SAVE_SETTINGS), "на стоянке — принят, ACK по окончании записи");
 }
 
 void test_save_refused_on_first_tick_of_gas(void) {
@@ -519,6 +529,40 @@ void test_estop_latch_survives_mcu_reset(void) {
     ASSERT_EQ(0, app_control_get_faults() & SAFETY_FAULT_ESTOP, "после подачи питания защёлки нет");
 }
 
+void test_save_writes_in_background(void) {
+    printf("--- test_save_writes_in_background ---\n");
+    /* AUDIT S-9: SAVE писал около 200 байт EEPROM подряд, на AVR это
+       до 0,7 с, и всё это время такт управления стоял: педали, E-STOP
+       и ШИМ замирали. Теперь запись идёт в фоне — не больше байта за
+       такт, а ACK приходит, когда образ записан и CRC сошёлся. */
+    power_on(10, 10);
+    settle();
+    tx_len = 0;
+    send(CMD_SAVE_SETTINGS, NULL, 0);
+    int max_per_tick = 0, ack_tick = -1;
+    for (int i = 0; i < 400; i++) {
+        nvm_writes = 0;
+        ticks(1);
+        if (nvm_writes > max_per_tick) max_per_tick = nvm_writes;
+        if (ack_tick < 0 && acked(CMD_SAVE_SETTINGS)) ack_tick = i + 1;
+    }
+    ASSERT_TRUE(max_per_tick <= 1, "не больше одного байта EEPROM за такт");
+    ASSERT_TRUE(ack_tick > 0, "ACK пришёл, когда запись завершилась");
+    cfg_settings_init();
+    ASSERT_TRUE(cfg_settings_is_loaded_from_eeprom(), "записанный образ читается: CRC сошёлся");
+
+    /* E-STOP во время сохранения обрабатывается в тот же такт. EEPROM
+       стёрта, поэтому запись длинная — около 200 тактов. Проверяется, что
+       запись к этому такту ещё идёт: блокирующая запись (ревью PR #39)
+       закончилась бы внутри обработчика SAVE и прошла бы прежнюю проверку. */
+    memset(nvm, 0xFF, sizeof(nvm));
+    send(CMD_SAVE_SETTINGS, NULL, 0);
+    send(CMD_EMERGENCY_STOP, NULL, 0);
+    ticks(1);
+    ASSERT_TRUE(cfg_settings_save_busy(), "запись ещё идёт");
+    ASSERT_TRUE(app_control_get_faults() & SAFETY_FAULT_ESTOP, "а E-STOP уже защёлкнут — в тот же такт");
+}
+
 void test_reset_defaults_at_standstill_rearms(void) {
     printf("--- test_reset_defaults_at_standstill_rearms ---\n");
     power_on(10, 10);
@@ -532,6 +576,187 @@ void test_reset_defaults_at_standstill_rearms(void) {
     adc[ANALOG_PEDAL_GAS] = 900; ticks(2);
     send(CMD_RESET_DEFAULTS, NULL, 0); ticks(1);
     ASSERT_EQ(ERR_NOT_STOPPED, last_nack(CMD_RESET_DEFAULTS), "газ нажат, ШИМ растёт — не стоянка");
+}
+
+/* ====================================================================
+ *  Только на стоянке (ADR-0035 §6, AUDIT S-12): поля, смена которых
+ *  действует сразу и опасна, пока машина ещё катится после записи.
+ *  Любая запись взводит блокировку старта (ADR-0030), и газ перестаёт
+ *  действовать; но спад ШИМ длится до 3 с, и всё это время новое значение
+ *  уже работает: тормоз читается по-новому, DIR переворачивается,
+ *  таймер перенастраивается.
+ * ==================================================================== */
+
+static const uint16_t STOP_ONLY_IDS[] = {
+    0x0106, 0x0107, 0x0108, 0x0109,                  /* ШИМ, направление, кривая профиля */
+    0x0201, 0x0202, 0x0203, 0x0204, 0x0205,          /* чтение педалей */
+    0x0206, 0x0207, 0x0208, 0x0209,
+    0x0702,                                          /* полярность DIR */
+    0x0801, 0x0802,                                  /* комбинаторы */
+    0x0A01, 0x0A02, 0x0A03, 0x0A04, 0x0A05,          /* карта АЦП */
+};
+#define STOP_ONLY_COUNT ((int)(sizeof(STOP_ONLY_IDS) / sizeof(STOP_ONLY_IDS[0])))
+
+/** Смещение поля в settings_t; поле профиля — в профиле Eco */
+static uint16_t field_offset(const param_desc_t *d, uint16_t id) {
+    if (id >= 0x0100 && id < 0x0200)
+        return (uint16_t)(offsetof(settings_t, profiles)
+                          + DRIVE_MODE_ECO * sizeof(drive_profile_t) + d->offset);
+    return d->offset;
+}
+
+/** Записать полю его же нынешнее значение по протоколу */
+static void rewrite_param(uint16_t id) {
+    param_desc_t d;
+    if (!cfg_params_find_by_id(id, &d)) { ASSERT_TRUE(0, "id есть в реестре"); return; }
+    uint16_t off = field_offset(&d, id);
+    uint8_t size = (d.type == PARAM_U8) ? 1 : 2;
+    uint8_t pl[5] = { (uint8_t)off, (uint8_t)(off >> 8), size, 0, 0 };
+    memcpy(&pl[3], (const uint8_t *)cfg_settings_get() + off, size);
+    send(CMD_SET_PARAM, pl, (uint8_t)(3 + size));
+}
+
+void test_stop_only_fields_refused_while_moving(void) {
+    printf("--- test_stop_only_fields_refused_while_moving ---\n");
+    char msg[96];
+    power_on(10, 10);
+    settle();
+    adc[ANALOG_PEDAL_GAS] = 900; enc_mode = ENC_MOVING; ticks(200);
+    ASSERT_TRUE(pwm_out > 0, "едем");
+
+    uint16_t pwm_before = pwm_out;
+    for (int i = 0; i < STOP_ONLY_COUNT; i++) {
+        tx_len = 0;
+        rewrite_param(STOP_ONLY_IDS[i]); ticks(1);
+        snprintf(msg, sizeof(msg), "0x%04X на ходу — NACK «только на стоянке»", STOP_ONLY_IDS[i]);
+        ASSERT_EQ(ERR_NOT_STOPPED, last_nack(CMD_SET_PARAM), msg);
+    }
+    /* Отказ ничего не меняет — и блокировку старта не взводит. Прежняя
+       проверка «ШИМ больше нуля» проходила и со взводом: за 21 такт ШИМ
+       успевал спасть только с 357 до 273 (ревью PR #39). */
+    ASSERT_EQ(SAFETY_DRIVE, svc_safety_get_state(), "после отказов супервизор по-прежнему «ехать»");
+    ASSERT_TRUE(app_control_get_target() > 0, "цель не обнулилась");
+    ASSERT_EQ(pwm_before, pwm_out, "ШИМ тот же, что до отказов");
+
+    /* Поля, которые родитель меняет на ходу: потолок, темпы, пол */
+    tx_len = 0;
+    rewrite_param(0x0101); ticks(1);
+    ASSERT_TRUE(acked(CMD_SET_PARAM), "потолок режима пишется и на ходу");
+
+    adc[ANALOG_PEDAL_GAS] = 10; ticks(400);
+    enc_mode = ENC_STOPPED; ticks(20);
+    for (int i = 0; i < STOP_ONLY_COUNT; i++) {
+        tx_len = 0;
+        rewrite_param(STOP_ONLY_IDS[i]); ticks(1);
+        snprintf(msg, sizeof(msg), "0x%04X на стоянке — принято", STOP_ONLY_IDS[i]);
+        ASSERT_TRUE(acked(CMD_SET_PARAM), msg);
+    }
+}
+
+/* ====================================================================
+ *  Обещания отклика на нижних границах реестра (ADR-0035)
+ *
+ *  Все темпы и фильтр поставлены на самое медленное, что пускает реестр,
+ *  потолок Eco — на всю шкалу 1023. Худший случай для тормоза: мёртвая
+ *  зона 100 и квадратичная кривая. Обещания должны держаться и здесь.
+ * ==================================================================== */
+
+static void set16(uint16_t off, uint16_t v) {
+    uint8_t b[2] = { (uint8_t)v, (uint8_t)(v >> 8) };
+    ASSERT_EQ(PARAM_OK, cfg_settings_set_field(off, b, 2), "граница реестра принята");
+}
+static void set8(uint16_t off, uint8_t v) {
+    ASSERT_EQ(PARAM_OK, cfg_settings_set_field(off, &v, 1), "граница реестра принята");
+}
+#define ECO(field) ((uint16_t)(offsetof(settings_t, profiles) \
+    + DRIVE_MODE_ECO * sizeof(drive_profile_t) + offsetof(drive_profile_t, field)))
+
+static void slowest_allowed(void) {
+    power_on(10, 10);
+    set16(ECO(max_pwm), 1023);
+    set16(ECO(accel_rate), 2046);
+    set16(ECO(decel_rate), 341);
+    set16(ECO(brake_rate_min), 293);
+    set16(ECO(brake_rate_max), 1023);
+    set8(offsetof(settings_t, pedal_ema_alpha), 23);
+    set8(offsetof(settings_t, pedal_brake_deadzone), 100);
+    set8(offsetof(settings_t, pedal_brake_curve), PEDAL_CURVE_QUADRATIC);
+    settle();
+}
+
+/** Тактов до нуля ШИМ, не больше limit */
+static int ticks_to_zero(int limit) {
+    int n = 0;
+    while (pwm_out > 0 && n < limit) { ticks(1); n++; }
+    return n;
+}
+
+void test_promises_hold_at_registry_floors(void) {
+    printf("--- test_promises_hold_at_registry_floors ---\n");
+    int n;
+
+    /* Разгон не быстрее 0,5 с: 2046 в с — это 50 тактов на шкалу.
+       Газ — чуть дальше калиброванного максимума 1000: ровно в максимуме
+       целочисленный фильтр останавливается на 999, и цель 1020, а не 1023
+       (AUDIT T-11). */
+    slowest_allowed();
+    adc[ANALOG_PEDAL_GAS] = 1010;
+    ticks(49);
+    ASSERT_TRUE(pwm_out < 1023, "разгон: за 0,49 с полная шкала не набрана");
+    ticks(100);
+    ASSERT_EQ(1023, pwm_out, "разгон: полная шкала набрана");
+
+    /* Отпущенный газ: 1023 → 0 не дольше 3 с */
+    adc[ANALOG_PEDAL_GAS] = 10;
+    n = ticks_to_zero(1000);
+    printf("    отпущенный газ: %d тактов\n", n);
+    ASSERT_TRUE(n <= 300, "отпущенный газ: ШИМ ноль не позже 3,00 с");
+
+    /* Полный тормоз при газе в полу: фильтр плюс темп — не дольше 1,2 с */
+    adc[ANALOG_PEDAL_GAS] = 1010; ticks(150);
+    ASSERT_EQ(1023, pwm_out, "снова полная шкала");
+    adc[ANALOG_PEDAL_BRAKE] = 1000;    /* ровно максимум — худший случай */
+    n = ticks_to_zero(1000);
+    printf("    полный тормоз: %d тактов\n", n);
+    ASSERT_TRUE(n <= 120, "полный тормоз: ШИМ ноль не позже 1,2 с");
+
+    /* E-STOP: темп brake_rate_max мимо фильтра — не дольше 1,0 с */
+    adc[ANALOG_PEDAL_BRAKE] = 10; ticks(50);
+    ticks(150);
+    ASSERT_EQ(1023, pwm_out, "и снова полная шкала");
+    send(CMD_EMERGENCY_STOP, NULL, 0);
+    n = ticks_to_zero(1000);
+    printf("    E-STOP: %d тактов\n", n);
+    ASSERT_TRUE(n <= 100, "E-STOP: ШИМ ноль не позже 1,00 с");
+}
+
+void test_promises_hold_on_slow_loop(void) {
+    printf("--- test_promises_hold_on_slow_loop (T-1) ---\n");
+    /* Цикл перегружен: такт идёт раз в 11 мс (91 Гц). Рампа считала, что
+       тактов ровно 100 в секунду, и отпущенный газ на нижней границе
+       реестра снимал ШИМ 300 тактов = 3,3 с вместо обещанных 3,0.
+       Эталон: 341/с · 11 мс = 3,751 ед/такт, 1023 / 3,751 = 272,7 —
+       ноль на 273-м такте, через 3003 мс: обещание с точностью до такта. */
+    slowest_allowed();
+    tick_ms = 11;
+    adc[ANALOG_PEDAL_GAS] = 1010; ticks(150);
+    ASSERT_EQ(1023, pwm_out, "полная шкала");
+    adc[ANALOG_PEDAL_GAS] = 10;
+    uint32_t t0 = now_ms;
+    (void)ticks_to_zero(1000);
+    uint32_t took = now_ms - t0;
+    printf("    отпущенный газ при такте 11 мс: %u мс\n", (unsigned)took);
+    ASSERT_TRUE(took <= 3000 + 11, "ШИМ ноль не позже 3,0 с реального времени (плюс такт)");
+
+    /* E-STOP: 1023/с · 11 мс = 11,253 ед/такт → 91 такт = 1001 мс */
+    adc[ANALOG_PEDAL_GAS] = 1010; ticks(150);
+    send(CMD_EMERGENCY_STOP, NULL, 0);
+    t0 = now_ms;
+    (void)ticks_to_zero(1000);
+    took = now_ms - t0;
+    printf("    E-STOP при такте 11 мс: %u мс\n", (unsigned)took);
+    ASSERT_TRUE(took <= 1000 + 11, "E-STOP: не позже 1,0 с реального времени (плюс такт)");
+    tick_ms = 10;
 }
 
 int main(void) {
@@ -554,6 +779,10 @@ int main(void) {
     test_direction_polarity_only_at_standstill();
     test_bench_is_a_held_command();
     test_estop_latch_survives_mcu_reset();
+    test_save_writes_in_background();
+    test_promises_hold_at_registry_floors();
+    test_stop_only_fields_refused_while_moving();
+    test_promises_hold_on_slow_loop();
 
     printf("\n=========================================\n");
     printf("  Results: %d passed, %d failed\n", pass, fail);

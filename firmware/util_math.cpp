@@ -19,10 +19,18 @@ uint16_t util_map_u16(uint16_t x, uint16_t in_min, uint16_t in_max,
     if (x <= in_min) return out_min;
     if (x >= in_max) return out_max;
 
-    /* 32-бит для предотвращения переполнения */
-    uint32_t range_in  = in_max - in_min;
-    uint32_t range_out = out_max - out_min;
-    return out_min + (uint16_t)(((uint32_t)(x - in_min) * range_out) / range_in);
+    /* Всё расширяется до 32 бит ДО вычитания (AUDIT T-8): разность
+       uint16_t на AVR считается в 16-битном int, на компьютере — в 32-битном,
+       и при убывающем выходе (out_min > out_max) результаты расходились.
+       Убывающий выход определён: значение идёт от out_min к out_max. */
+    uint32_t range_in = (uint32_t)in_max - (uint32_t)in_min;
+    uint32_t pos      = (uint32_t)x - (uint32_t)in_min;
+    if (out_max >= out_min) {
+        uint32_t range_out = (uint32_t)out_max - (uint32_t)out_min;
+        return (uint16_t)((uint32_t)out_min + (pos * range_out) / range_in);
+    }
+    uint32_t range_out = (uint32_t)out_min - (uint32_t)out_max;
+    return (uint16_t)((uint32_t)out_min - (pos * range_out) / range_in);
 }
 
 uint16_t util_clamp_u16(uint16_t value, uint16_t min_val, uint16_t max_val)
@@ -160,8 +168,10 @@ int16_t util_pid_update(pid_state_t *pid, int16_t error)
     }
     int32_t i_term = ((int32_t)pid->ki * pid->integral) / 100L;
 
-    /* D-составляющая */
-    int32_t d_term = ((int32_t)pid->kd * (int32_t)(error - pid->prev_error)) / 100L;
+    /* D-составляющая. Ошибки расширяются до 32 бит ДО вычитания (AUDIT
+       T-8): разность двух int16_t на AVR считается в 16-битном int и при
+       скачке ошибки больше 32767 переполняется, на компьютере — нет. */
+    int32_t d_term = ((int32_t)pid->kd * ((int32_t)error - (int32_t)pid->prev_error)) / 100L;
     pid->prev_error = error;
 
     /* Суммарный выход */
@@ -198,18 +208,21 @@ void util_pid_set_gains(pid_state_t *pid, int16_t kp, int16_t ki, int16_t kd)
  *  Аккумулятор рампы
  * ==================================================================== */
 
-void util_ramp_accum_init(ramp_accum_t *ra, uint16_t freq)
+void util_ramp_accum_init(ramp_accum_t *ra)
 {
     ra->accumulator = 0;
-    ra->freq = freq;
 }
 
-uint16_t util_ramp_accum_step(ramp_accum_t *ra, uint16_t rate_per_sec)
+uint16_t util_ramp_accum_step(ramp_accum_t *ra, uint16_t rate_per_sec, uint16_t dt_ms)
 {
-    ra->accumulator += rate_per_sec;
-    uint16_t steps = ra->accumulator / ra->freq;
-    ra->accumulator %= ra->freq;
-    return steps;
+    /* Шаг считается по фактическому времени (AUDIT T-1): планировщик
+       обещает «не чаще 10 мс», и при загрузке такт длиннее. Раньше рампа
+       делила на 100 тактов в секунду, и темп 341/с при такте 11 мс давал
+       310/с. Сумма — в 32 битах (T-9): 999 + 65535 × 65535 < 2^32. */
+    uint32_t sum = (uint32_t)ra->accumulator + (uint32_t)rate_per_sec * (uint32_t)dt_ms;
+    uint32_t steps = sum / 1000UL;
+    ra->accumulator = (uint16_t)(sum % 1000UL);
+    return (steps > 0xFFFFUL) ? 0xFFFFu : (uint16_t)steps;
 }
 
 void util_ramp_accum_reset(ramp_accum_t *ra)

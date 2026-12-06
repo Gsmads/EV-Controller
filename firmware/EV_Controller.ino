@@ -36,6 +36,8 @@
 #include "hal_nvm.h"
 #include "hal_uart.h"
 #include "hal_encoder.h"
+#include "hal_i2c.h"
+#include "drv_pca9535.h"
 #include "cfg_settings.h"
 #include "util_math.h"
 #include "util_crc.h"
@@ -50,13 +52,17 @@
 #include "PRINT.h"
 #include "util_rom.h"
 
-#define CONTROL_FREQ_HZ     100
+/* Частоты вызова у рампы больше нет: по ADR-0037 она шагает по фактически
+   прошедшему времени. Интервал — только «не чаще чем». */
 #define CONTROL_INTERVAL_MS 10
 /* Частоты вызова у скорости больше нет: по ADR-0023 измерение опирается
    на метки времени импульсов, а не на интервал между вызовами. Такт
    задаёт только свежесть телеметрии. */
 #define SPEED_INTERVAL_MS   100
 #define DEBUG_INTERVAL_MS   200
+/* Сверка PCA9535: сброс микросхемы по питанию возвращает её выводы во
+   входы; за 100 мс сверка настраивает её заново (drv_pca9535.h). */
+#define PCA9535_INTERVAL_MS 100
 
 /* ====================================================================
  *  Телеметрия
@@ -129,6 +135,20 @@ static void task_debug(void)
 }
 
 /* ====================================================================
+ *  Задача: сверка PCA9535 (10 Гц)
+ *
+ *  Политики реле пока нет — её решает владелец (развилка 3 PR #39), и
+ *  все реле заданы выключенными. Сверка держит микросхему настроенной:
+ *  после сброса по питанию (AUDIT H-9) она настраивается заново в
+ *  безопасном порядке. Отказы считаются и уйдут в телеметрию v4.
+ * ==================================================================== */
+
+static void task_pca9535(void)
+{
+    (void)drv_pca9535_check();
+}
+
+/* ====================================================================
  *  Задача: сброс аппаратного watchdog (ADR-0022)
  *
  *  Задача существует только при WATCHDOG_ENABLED = 1. Смысл именно в
@@ -187,10 +207,17 @@ void setup()
     hal_adc_bind(ANALOG_CURRENT_LEFT,   cfg->adc_ch_current_left);
     hal_adc_bind(ANALOG_STEERING_POS,   cfg->adc_ch_steering_pos);
 
+    /* Расширитель портов: сначала нули в регистр выходов, потом
+       направление — ни одно реле не щёлкает при настройке. Если
+       микросхемы нет, вызов вернёт отказ за доли миллисекунды: ожидания
+       на шине ограничены (hal_i2c.h). */
+    hal_i2c_init();
+    (void)drv_pca9535_init();
+
     svc_motor_init();
     svc_pedals_init();
     svc_speed_init();  /* инициализирует hal_encoder ISR */
-    svc_ramp_init(CONTROL_FREQ_HZ);
+    svc_ramp_init();
     app_protocol_init();
     app_protocol_set_telemetry_source(fill_telemetry);
     app_control_init();         /* супервизор: LOCKED до отпускания газа */
@@ -199,6 +226,7 @@ void setup()
     app_scheduler_add(app_control_step,     CONTROL_INTERVAL_MS);
     app_scheduler_add(task_speed_telemetry, SPEED_INTERVAL_MS);
     app_scheduler_add(task_debug,           DEBUG_INTERVAL_MS);
+    app_scheduler_add(task_pca9535,         PCA9535_INTERVAL_MS);
 
 #if WATCHDOG_ENABLED
     /* Watchdog включается ПОСЛЕ всей инициализации: EEPROM, АЦП и порт

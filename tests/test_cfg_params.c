@@ -18,6 +18,7 @@
 #include "../firmware/cfg_settings.h"
 #include "../firmware/cfg_params.h"
 #include "../firmware/svc_pedals.h"
+#include "../firmware/cfg_board.h"
 
 static int pass = 0, fail = 0;
 #define ASSERT_EQ(a, b, msg) do { if ((a)==(b)) pass++; else { printf("  FAIL: %s (exp=%d got=%d)\n", msg, (int)(a), (int)(b)); fail++; } } while(0)
@@ -37,6 +38,7 @@ void hal_nvm_write_byte(uint16_t addr, uint8_t d) {
     if (addr < sizeof(mock_nvm)) mock_nvm[addr] = d;
 }
 
+uint8_t hal_nvm_ready(void) { return 1; }
 static void fresh(void) {
     memset(mock_nvm, 0xFF, sizeof(mock_nvm));
     cfg_settings_init();
@@ -82,8 +84,8 @@ void test_zero_ema_alpha_rejected(void) {
     fresh();
     ASSERT_EQ(PARAM_OUT_OF_RANGE, set_u8(offsetof(settings_t, pedal_ema_alpha), 0),
               "alpha = 0 останавливает фильтр: педаль замирает навсегда");
-    ASSERT_EQ(PARAM_OK, set_u8(offsetof(settings_t, pedal_ema_alpha), 1),
-              "минимальное допустимое значение проходит");
+    ASSERT_EQ(PARAM_OUT_OF_RANGE, set_u8(offsetof(settings_t, pedal_ema_alpha), 1),
+              "alpha = 1 тоже: после отпускания газа ШИМ спадал 9,6 с (S-11)");
 }
 
 void test_adc_raw_bounds(void) {
@@ -119,6 +121,208 @@ void test_current_limit_bounded_by_sensor(void) {
               "20 А — предел датчика ACS712-20A");
     ASSERT_EQ(PARAM_OUT_OF_RANGE, set_u16(offsetof(settings_t, current_limit_hard_ma), 20001),
               "выше предела датчика порог бессмыслен: он никогда не сработает");
+}
+
+/* ====================================================================
+ *  S-11: границы из обещаний отклика (ADR-0035)
+ *
+ *  Эталоны посчитаны вручную, такт управления 100 Гц:
+ *    - отпущенный газ, 1023 → 0: темп 341 даёт 1023/341 = 3,000 с — в
+ *      обещанных 3 с; темп 340 даёт 3,009 с — уже нарушение;
+ *    - лёгкий тормоз: 1023/293 = 3,49 с — в обещанных 3,5 с; 292 — 3,503 с;
+ *    - полный тормоз и E-STOP: 1023/1023 = 1,000 с; 1022 — 1,001 с;
+ *    - разгон 0 → 1023 не быстрее 0,5 с: 1023/2046 = 0,500 с; 2047 — 0,4998 с;
+ *    - фильтр педали показывает 90 % скачка за n = ln 0,1 / ln(1 − α/256)
+ *      тактов: α = 23 → 24,46, то есть 25 тактов = 250 мс; α = 22 → 25,5,
+ *      то есть 26 тактов = 260 мс;
+ *    - вход скорости ZS-X11H по паспорту — 50 Гц…20 кГц; Timer1 с делителем
+ *      1 в Phase-Correct ниже 16 000 000 / (2 × 65535) = 122,07 Гц не идёт,
+ *      значит 123…20000;
+ *    - сторож виртуальной педали: клиент повторяет команду раз в 100 мс
+ *      (PROTOCOL.md), значит не короче 200 мс; веб, замолчавший с газом,
+ *      ведёт машину не дольше 1 с.
+ * ==================================================================== */
+
+/** Граница u16: bad отвергнуто и не записано, good принято. */
+static void edge_u16(uint16_t off, uint16_t bad, uint16_t good, const char *what) {
+    char msg[160];
+    uint8_t before[2];
+    memcpy(before, (const uint8_t *)cfg_settings_get() + off, 2);
+    snprintf(msg, sizeof(msg), "%s: %u отвергнуто", what, (unsigned)bad);
+    ASSERT_EQ(PARAM_OUT_OF_RANGE, set_u16(off, bad), msg);
+    snprintf(msg, sizeof(msg), "%s: после отказа поле не изменилось", what);
+    ASSERT_EQ(0, memcmp(before, (const uint8_t *)cfg_settings_get() + off, 2), msg);
+    snprintf(msg, sizeof(msg), "%s: %u принято", what, (unsigned)good);
+    ASSERT_EQ(PARAM_OK, set_u16(off, good), msg);
+}
+
+void test_release_and_brake_floors(void) {
+    printf("--- test_release_and_brake_floors ---\n");
+    fresh();
+    edge_u16(OFF_PROFILE(DRIVE_MODE_ECO, decel_rate), 340, 341,
+             "decel_rate: отпущенный газ снимает ШИМ не дольше 3 с");
+    edge_u16(OFF_PROFILE(DRIVE_MODE_ECO, brake_rate_min), 292, 293,
+             "brake_rate_min: лёгкий тормоз — не дольше 3,5 с");
+    edge_u16(OFF_PROFILE(DRIVE_MODE_ECO, brake_rate_max), 1022, 1023,
+             "brake_rate_max: полный тормоз и E-STOP — не дольше 1 с");
+    /* Одно описание на все профили: граница действует и в Sport */
+    edge_u16(OFF_PROFILE(DRIVE_MODE_SPORT, brake_rate_max), 1022, 1023,
+             "brake_rate_max в Sport");
+}
+
+void test_accel_ceiling(void) {
+    printf("--- test_accel_ceiling ---\n");
+    fresh();
+    /* Нулевой разгон — «режим не разгоняется». В отличие от нулевого спада
+       это безопасно: машина просто не едет. Им держатся профили без
+       движения, даже если их потолок кто-то поднимет (ревью PR #39). */
+    ASSERT_EQ(PARAM_OK, set_u16(OFF_PROFILE(DRIVE_MODE_NEUTRAL, accel_rate), 0),
+              "accel_rate = 0 допустим: режим не разгоняется");
+    edge_u16(OFF_PROFILE(DRIVE_MODE_SPORT, accel_rate), 2047, 2046,
+             "accel_rate: 0 → 1023 не быстрее 0,5 с");
+    ASSERT_EQ(PARAM_OUT_OF_RANGE, set_u16(OFF_PROFILE(DRIVE_MODE_SPORT, accel_rate), 65535),
+              "T-9: темп 65535 — скачок за такт, отвергнут");
+}
+
+void test_pedal_filter_floor(void) {
+    printf("--- test_pedal_filter_floor ---\n");
+    fresh();
+    ASSERT_EQ(PARAM_OUT_OF_RANGE, set_u8(offsetof(settings_t, pedal_ema_alpha), 22),
+              "alpha 22: 90 % скачка за 260 мс — дольше обещанных 250 мс");
+    ASSERT_EQ(40, cfg_settings_get()->pedal_ema_alpha, "после отказа фильтр прежний");
+    ASSERT_EQ(PARAM_OK, set_u8(offsetof(settings_t, pedal_ema_alpha), 23),
+              "alpha 23: 25 тактов = 250 мс — принято");
+    ASSERT_EQ(PARAM_OK, set_u8(offsetof(settings_t, pedal_ema_alpha), 255),
+              "alpha 255 — фильтр почти выключен, отклик быстрее — принято");
+}
+
+void test_pwm_frequency_passport(void) {
+    printf("--- test_pwm_frequency_passport ---\n");
+    fresh();
+    edge_u16(OFF_PROFILE(DRIVE_MODE_SPORT, pwm_freq_hz), 20001, 20000,
+             "pwm_freq_hz: паспорт ZS-X11H — до 20 кГц");
+    edge_u16(OFF_PROFILE(DRIVE_MODE_SPORT, pwm_freq_hz), 122, 123,
+             "pwm_freq_hz: ниже 123 Гц таймер не настраивается");
+}
+
+void test_pedal_watchdog_bounds(void) {
+    printf("--- test_pedal_watchdog_bounds ---\n");
+    fresh();
+    edge_u16(offsetof(settings_t, uart_pedal_timeout_ms), 199, 200,
+             "uart_pedal_timeout_ms: короче двух повторов клиента — педаль мигает");
+    edge_u16(offsetof(settings_t, uart_pedal_timeout_ms), 1001, 1000,
+             "uart_pedal_timeout_ms: замолчавший веб ведёт машину не дольше 1 с");
+    ASSERT_EQ(PARAM_OUT_OF_RANGE, set_u16(offsetof(settings_t, uart_pedal_timeout_ms), 65535),
+              "65535 — сторож фактически выключен (AUDIT S-3, таблица) — отвергнуто");
+}
+
+/* ====================================================================
+ *  S-11: связи полей. Значение допустимо само по себе, но не вместе
+ *  с соседями. Отказ — PARAM_RELATION, поле остаётся прежним.
+ * ==================================================================== */
+
+void test_brake_rate_order(void) {
+    printf("--- test_brake_rate_order ---\n");
+    fresh();
+    /* Eco: 300…1500. Сильнее нажатие — слабее тормоз: так быть не может,
+       а на AVR формула при min > max ещё и проваливается (T-8). */
+    ASSERT_EQ(PARAM_RELATION, set_u16(OFF_PROFILE(DRIVE_MODE_ECO, brake_rate_min), 1501),
+              "brake_rate_min выше brake_rate_max — отказ");
+    ASSERT_EQ(300, cfg_settings_get_profile(DRIVE_MODE_ECO)->brake_rate_min,
+              "после отказа brake_rate_min прежний");
+    ASSERT_EQ(PARAM_OK, set_u16(OFF_PROFILE(DRIVE_MODE_ECO, brake_rate_min), 1500),
+              "равенство допустимо: тормоз не зависит от силы нажатия");
+    ASSERT_EQ(PARAM_RELATION, set_u16(OFF_PROFILE(DRIVE_MODE_ECO, brake_rate_max), 1499),
+              "и с другой стороны: brake_rate_max ниже brake_rate_min — отказ");
+    ASSERT_EQ(1500, cfg_settings_get_profile(DRIVE_MODE_ECO)->brake_rate_max,
+              "после отказа brake_rate_max прежний");
+}
+
+void test_deadzone_below_ceiling(void) {
+    printf("--- test_deadzone_below_ceiling ---\n");
+    fresh();
+    /* Пол мотора (motor_deadzone = 30) не может быть выше потолка режима:
+       иначе Eco, ограниченный родителем до 100, едет на 255. */
+    ASSERT_EQ(PARAM_OK, set_u16(OFF_PROFILE(DRIVE_MODE_ECO, max_pwm), 100),
+              "потолок Eco 100 выше пола 30 — принят");
+    ASSERT_EQ(PARAM_RELATION, set_u8(offsetof(settings_t, motor_deadzone), 101),
+              "пол 101 выше потолка Eco 100 — отказ");
+    ASSERT_EQ(30, cfg_settings_get()->motor_deadzone, "после отказа пол прежний");
+    ASSERT_EQ(PARAM_OK, set_u8(offsetof(settings_t, motor_deadzone), 100),
+              "пол, равный потолку, допустим");
+    ASSERT_EQ(PARAM_RELATION, set_u16(OFF_PROFILE(DRIVE_MODE_ECO, max_pwm), 99),
+              "потолок ниже пола — отказ и со стороны потолка");
+    ASSERT_EQ(100, cfg_settings_get_profile(DRIVE_MODE_ECO)->max_pwm, "потолок прежний");
+    ASSERT_EQ(PARAM_OK, set_u16(OFF_PROFILE(DRIVE_MODE_ECO, max_pwm), 0),
+              "потолок 0 — режим без движения, пол к нему не относится");
+}
+
+void test_pedal_calibration_order(void) {
+    printf("--- test_pedal_calibration_order ---\n");
+    fresh();
+    /* min >= max: util_map_u16 отдаёт 0 при любом нажатии. Для газа это
+       мёртвая педаль, для тормоза — тормоз, которого нет. */
+    ASSERT_EQ(PARAM_RELATION, set_u16(offsetof(settings_t, pedal_brake_min), 1000),
+              "тормоз: min, равный max, — отказ");
+    ASSERT_EQ(10, cfg_settings_get()->pedal_brake_min, "калибровка тормоза прежняя");
+    ASSERT_EQ(PARAM_RELATION, set_u16(offsetof(settings_t, pedal_brake_max), 10),
+              "тормоз: max, равный min, — отказ");
+    ASSERT_EQ(PARAM_OK, set_u16(offsetof(settings_t, pedal_brake_min), 999),
+              "тормоз: min ниже max — принят");
+    ASSERT_EQ(PARAM_RELATION, set_u16(offsetof(settings_t, pedal_gas_min), 1001),
+              "газ: min выше max — отказ");
+    ASSERT_EQ(PARAM_OK, set_u16(offsetof(settings_t, pedal_gas_min), 164),
+              "газ: холловая педаль в покое 0,8 В — принята");
+}
+
+void test_brake_combinator_max_only(void) {
+    printf("--- test_brake_combinator_max_only ---\n");
+    fresh();
+    /* Решение REVIEW строка 7: в машине тормоз — всегда сильнейший из двух.
+       UART_PRIORITY даёт лёгкому тормозу из веба перебить полный тормоз
+       ребёнка, PHYSICAL_ONLY отнимает тормоз у родителя, UART_ONLY —
+       у ребёнка. Все пять — только в отладочной сборке. */
+#if BOARD_BRAKE_COMBINATOR_ANY
+    ASSERT_EQ(PARAM_OK, set_u8(offsetof(settings_t, brake_combinator), PEDAL_COMBINE_UART_ONLY),
+              "отладочная сборка: любой комбинатор тормоза");
+#else
+    for (uint8_t c = PEDAL_COMBINE_ADDITIVE_CLAMP; c < PEDAL_COMBINE_COUNT; c++) {
+        char msg[128];
+        snprintf(msg, sizeof(msg), "комбинатор тормоза %u в рабочей сборке — отказ", (unsigned)c);
+        ASSERT_EQ(PARAM_OUT_OF_RANGE, set_u8(offsetof(settings_t, brake_combinator), c), msg);
+    }
+    ASSERT_EQ(PEDAL_COMBINE_MAX, cfg_settings_get()->brake_combinator, "тормоз остался MAX");
+#endif
+    ASSERT_EQ(PARAM_OK, set_u8(offsetof(settings_t, brake_combinator), PEDAL_COMBINE_MAX),
+              "MAX допустим всегда");
+    ASSERT_EQ(PARAM_OK, set_u8(offsetof(settings_t, gas_combinator), PEDAL_COMBINE_UART_ONLY),
+              "газ — любой: газ, отнятый у ребёнка, машину не разгонит");
+}
+
+void test_defaults_pass_registry(void) {
+    printf("--- test_defaults_pass_registry ---\n");
+    fresh();
+    /* Каждое поле умолчаний, записанное обратно своим же значением, должно
+       пройти реестр. Иначе умолчания сами нарушают обещания: так было
+       с нулевыми темпами профилей Locked, Neutral, Handbrake и Failsafe. */
+    int refused = 0, checked = 0;
+    for (uint16_t off = 0; off < sizeof(settings_t); off++) {
+        param_desc_t d;
+        if (!cfg_params_find_by_offset(off, &d) || d.offset != off) continue;
+        if (d.flags & PARAM_FLAG_READONLY) continue;
+        uint8_t size = (d.type == PARAM_U8) ? 1 : 2;
+        uint8_t cur[2];
+        memcpy(cur, (const uint8_t *)cfg_settings_get() + off, size);
+        uint8_t st = cfg_settings_set_field(off, cur, size);
+        checked++;
+        if (st != PARAM_OK) {
+            refused++;
+            printf("    умолчание отвергнуто: id 0x%04X, смещение %u, статус %u\n",
+                   (unsigned)d.id, (unsigned)off, (unsigned)st);
+        }
+    }
+    ASSERT_EQ(0, refused, "все умолчания проходят границы и связи");
+    ASSERT_EQ(1, checked > 100, "проверены все поля, включая девять профилей");
 }
 
 /* ====================================================================
@@ -195,6 +399,31 @@ void test_every_profile_validated(void) {
  *  Таблица
  * ==================================================================== */
 
+void test_fields_cover_settings(void) {
+    printf("--- test_fields_cover_settings ---\n");
+    /* Блок из EEPROM переносится в ОЗУ по полям реестра (ADR-0035). Байт,
+       не описанный ни одним полем, при загрузке молча стал бы умолчанием.
+       Поэтому каждое новое поле settings_t обязано попасть в реестр. */
+    static uint8_t cover[sizeof(settings_t)];
+    memset(cover, 0, sizeof(cover));
+    for (uint16_t i = 0; i < cfg_params_field_count(); i++) {
+        param_desc_t d;
+        cfg_params_field(i, &d);
+        for (uint8_t b = 0; b < cfg_params_size(&d); b++) {
+            if (d.offset + b < sizeof(settings_t)) cover[d.offset + b]++;
+        }
+    }
+    int holes = 0, twice = 0;
+    for (uint16_t i = 0; i < sizeof(settings_t); i++) {
+        if (cover[i] == 0) holes++;
+        if (cover[i] > 1) twice++;
+    }
+    ASSERT_EQ(0, holes, "каждый байт settings_t описан полем реестра");
+    ASSERT_EQ(0, twice, "и ни один — дважды");
+    param_desc_t d;
+    ASSERT_EQ(0, cfg_params_field(cfg_params_field_count(), &d), "за последним полем — ничего");
+}
+
 void test_registry_lookup(void) {
     printf("--- test_registry_lookup ---\n");
     param_desc_t d;
@@ -234,6 +463,16 @@ int main(void) {
     test_adc_raw_bounds();
     test_enum_bounds();
     test_current_limit_bounded_by_sensor();
+    test_release_and_brake_floors();
+    test_accel_ceiling();
+    test_pedal_filter_floor();
+    test_pwm_frequency_passport();
+    test_pedal_watchdog_bounds();
+    test_brake_rate_order();
+    test_deadzone_below_ceiling();
+    test_pedal_calibration_order();
+    test_brake_combinator_max_only();
+    test_defaults_pass_registry();
     test_readonly_padding();
     test_unknown_offset();
     test_out_of_bounds();
@@ -241,6 +480,7 @@ int main(void) {
     test_allow_ff_sentinel();
     test_valid_write_lands();
     test_every_profile_validated();
+    test_fields_cover_settings();
     test_registry_lookup();
     test_every_descriptor_sane();
 

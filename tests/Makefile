@@ -15,7 +15,7 @@ CXXFLAGS := -std=c++11 -Wall -Wextra -O2
 FW       := ../firmware
 
 # All test binaries
-TESTS := test_util_math test_cfg_settings test_svc_ramp test_util_ring test_svc_speed test_svc_pedals test_cfg_params test_util_cobs test_app_protocol test_drv_hc595 test_svc_motor test_svc_safety test_app_control
+TESTS := test_util_math test_cfg_settings test_svc_ramp test_util_ring test_svc_speed test_svc_pedals test_cfg_params test_util_cobs test_app_protocol test_drv_hc595 test_svc_motor test_svc_safety test_app_control test_drv_pca9535
 
 .PHONY: all run clean verbose help
 
@@ -59,77 +59,24 @@ test_svc_safety: test_svc_safety.c $(FW)/svc_safety.cpp $(FW)/cfg_settings.cpp $
 test_drv_hc595: test_drv_hc595.c $(FW)/drv_hc595.cpp
 	$(CXX) $(CXXFLAGS) -I$(FW) -o $@ $^
 
+test_drv_pca9535: test_drv_pca9535.c $(FW)/drv_pca9535.cpp
+	$(CXX) $(CXXFLAGS) -I$(FW) -o $@ $^
+
 test_app_protocol: test_app_protocol.c $(FW)/app_protocol.cpp $(FW)/svc_safety.cpp $(FW)/cfg_settings.cpp $(FW)/cfg_params.cpp $(FW)/svc_pedals.cpp $(FW)/svc_speed.cpp $(FW)/util_crc.cpp $(FW)/util_cobs.cpp $(FW)/util_math.cpp $(FW)/util_rom.cpp
 	$(CXX) $(CXXFLAGS) -I$(FW) -o $@ $^
 
 # --- Run all ---
 
+# Каждый тест из TESTS запускается: перечислять их здесь второй раз нельзя,
+# иначе новый тест можно забыть, и CI будет зелёным, не запуская его.
 run: all
-	@echo ""
-	@echo "============================================"
-	@echo "  Running test_util_math"
-	@echo "============================================"
-	@./test_util_math
-	@echo ""
-	@echo "============================================"
-	@echo "  Running test_cfg_settings"
-	@echo "============================================"
-	@./test_cfg_settings
-	@echo ""
-	@echo "============================================"
-	@echo "  Running test_svc_ramp"
-	@echo "============================================"
-	@./test_svc_ramp
-	@echo ""
-	@echo "============================================"
-	@echo "  Running test_util_ring"
-	@echo "============================================"
-	@./test_util_ring
-	@echo ""
-	@echo "============================================"
-	@echo "  Running test_svc_speed"
-	@echo "============================================"
-	@./test_svc_speed
-	@echo ""
-	@echo "============================================"
-	@echo "  Running test_svc_pedals"
-	@echo "============================================"
-	@./test_svc_pedals
-	@echo ""
-	@echo "============================================"
-	@echo "  Running test_cfg_params"
-	@echo "============================================"
-	@./test_cfg_params
-	@echo ""
-	@echo "============================================"
-	@echo "  Running test_util_cobs"
-	@echo "============================================"
-	@./test_util_cobs
-	@echo ""
-	@echo "============================================"
-	@echo "  Running test_app_protocol"
-	@echo "============================================"
-	@./test_app_protocol
-	@echo ""
-	@echo "============================================"
-	@echo "  Running test_drv_hc595"
-	@echo "============================================"
-	@./test_drv_hc595
-	@echo ""
-	@echo "============================================"
-	@echo "  Running test_svc_motor"
-	@echo "============================================"
-	@./test_svc_motor
-	@echo ""
-	@echo "============================================"
-	@echo "  Running test_svc_safety"
-	@echo "============================================"
-	@./test_svc_safety
-	@echo ""
-	@echo "============================================"
-	@echo "  Running test_app_control"
-	@echo "============================================"
-	@./test_app_control
+	@set -e; for t in $(TESTS); do \
+		echo ""; \
+		echo "============================================"; \
+		echo "  Running $$t"; \
+		echo "============================================"; \
+		./$$t; \
+	done
 	@echo ""
 	@echo "============================================"
 	@echo "  All tests completed."

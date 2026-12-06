@@ -59,6 +59,7 @@ void hal_nvm_write_byte(uint16_t addr, uint8_t d) {
     if (addr < sizeof(mock_eeprom)) mock_eeprom[addr] = d;
 }
 
+uint8_t hal_nvm_ready(void) { return 1; }
 /* ==== Помощники ==== */
 
 static encoder_channel_t chan(speed_wheel_t w) {
