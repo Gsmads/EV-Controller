@@ -65,6 +65,9 @@ UART_BAUD_DEFAULT = 250000        # cfg_board.h, ADR-0015
 # должен уже погаснуть, иначе загрузчик — это полный газ на вывешенном
 # колесе (AUDIT H-1, ADR-0028 §7).
 SERIAL_REOPEN_DELAY_S = 2.0
+# Мост — пульт, как ESP32: объявляет себя командой LINK_STATUS раз
+# в 200 мс и сразу при смене флага (ESP32_CONTRACT п. 8, ADR-0006).
+LINK_STATUS_PERIOD_S = 0.2
 FAULT_BENCH = 0x0004              # app_control.h: выходы 595 в режиме стенда
 PROTO_MAX_PAYLOAD = 60
 PROTO_MAX_PACKET = 1 + PROTO_MAX_PAYLOAD + 2      # cmd + payload + CRC = 63
@@ -77,6 +80,7 @@ CMD_SET_MODE           = 0x03
 CMD_EMERGENCY_STOP     = 0x04
 CMD_RELEASE_CTRL       = 0x05
 CMD_ESTOP_RELEASE      = 0x06
+CMD_LINK_STATUS        = 0x07
 CMD_BENCH_OUTPUTS      = 0x30
 CMD_SET_PARAM          = 0x10
 CMD_SAVE_SETTINGS      = 0x11
@@ -118,6 +122,8 @@ COMMAND_MAP = {
     'emergencyStop':   CMD_EMERGENCY_STOP,
     'releaseControl':  CMD_RELEASE_CTRL,
     'releaseEstop':    CMD_ESTOP_RELEASE,
+    # LINK_STATUS мост шлёт сам (send_link_status); от веба не принимается:
+    # вкладка не может объявить телефон подключённым за другую вкладку
     'benchOutputs':    CMD_BENCH_OUTPUTS,
     'setParam':        CMD_SET_PARAM,
     'saveSettings':    CMD_SAVE_SETTINGS,
@@ -478,6 +484,8 @@ class EVServer:
         """Обработчик одного веб-клиента."""
         self.clients.add(ws)
         self.log.info(f"Client connected: {ws.remote_address}, total: {len(self.clients)}")
+        if len(self.clients) == 1:
+            self.send_link_status()      # первая вкладка — сразу, не ждать 200 мс
 
         # Отправить статус подключения сразу. Отказ разбора телеметрии
         # (прошивка другой версии) — тоже: вкладка, открытая после него,
@@ -507,6 +515,10 @@ class EVServer:
         finally:
             self.clients.discard(ws)
             self.log.info(f"Client disconnected, total: {len(self.clients)}")
+            if not self.clients:
+                # Последняя вкладка закрыта: Nano снимает виртуальные педали
+                # сразу, не дожидаясь сторожа (remote_lost_policy)
+                self.send_link_status()
 
     async def handle_client_message(self, msg: dict):
         """Команда от веб-клиента → бинарный пакет на Arduino."""
@@ -517,14 +529,29 @@ class EVServer:
 
         cmd = COMMAND_MAP[cmd_name]
         payload = self.build_payload(cmd_name, msg)
-        packet = build_packet(cmd, payload)
+        self.write_serial(build_packet(cmd, payload))
 
+    def write_serial(self, packet: bytes) -> None:
+        """Отправить кадр контроллеру; порт закрыт — молча нечего слать."""
         if self.ser:
             try:
                 self.ser.write(packet)
                 self.parser.stats['tx'] += 1
             except Exception as e:
                 self.log.error(f"Serial write failed: {e}")
+
+    def send_link_status(self) -> None:
+        """Объявить мост пультом (ADR-0006): бит 0 — открыта хотя бы одна
+        вкладка. Пока мост объявляется, Nano применяет политики потери
+        связи: мост замолчал дольше uart_timeout_ms — только Eco; закрыта
+        последняя вкладка — виртуальные педали снимаются сразу."""
+        self.write_serial(build_packet(CMD_LINK_STATUS, bytes([1 if self.clients else 0])))
+
+    async def link_status_loop(self):
+        """LINK_STATUS раз в 200 мс, пока мост работает."""
+        while True:
+            self.send_link_status()
+            await asyncio.sleep(LINK_STATUS_PERIOD_S)
 
     def build_payload(self, cmd_name: str, msg: dict) -> bytes:
         """Сформировать payload для команды на основе JSON."""
@@ -591,6 +618,9 @@ class EVServer:
         # Запускаем простой HTTP-сервер для статических файлов
         http_task = asyncio.create_task(self.run_http_server(ws_host, http_port))
 
+        # Мост объявляет себя пультом (ADR-0006)
+        link_task = asyncio.create_task(self.link_status_loop())
+
         # Запускаем WebSocket-сервер. Браузер пускает к ws://localhost любую
         # открытую в нём страницу: политика одного источника на WebSocket
         # не действует. Поэтому сервер сам сверяет заголовок Origin и
@@ -601,7 +631,7 @@ class EVServer:
                                     origins=origins):
             self.log.info(f"WebSocket listening on ws://{ws_host}:{ws_port}")
             self.log.info(f"GUI:    http://{ws_host}:{http_port}/")
-            await asyncio.gather(serial_task, http_task)
+            await asyncio.gather(serial_task, http_task, link_task)
 
     async def run_http_server(self, host: str, port: int):
         """Простой HTTP-сервер для отдачи static/ файлов (без зависимостей)."""
