@@ -186,19 +186,25 @@ python server.py -v                              # verbose log
 ### 6.2 Сервер → Клиент
 
 ```javascript
-// Телеметрия (10 Гц по умолчанию)
+// Телеметрия v4 (протокол 4.0.0, 10 Гц). Поля и их смысл — docs/PROTOCOL.md;
+// мост раскладывает битовые поля, подписи к числам — static/js/protocol.js
 {
   type: 'telemetry',
+  protoMajor, driveMode,                      // версия протокола, режим от рычага
   gasPhysical, gasUart, gasEffective,         // 0-1023 each
   brakePhysical, brakeUart, brakeEffective,
   targetPwm, currentPwm, pwmFreqHz,
   speedRpmL, speedRpmR, speedKmhX10,
-  currentMaL, currentMaR,                     // 0 до MVP-3
-  driveMode, uartActiveFlags, faults,
-  uptimeMs,
+  currentMaL, currentMaR,                     // null — нет данных (датчиков тока ещё нет)
+  faults, uptimeMs,
+  safetyState, standstill, outputsOn, motorPower, reverse, dirHold, saving,
+  lever, peer, remote, wheelStateL, wheelStateR, pcaLink, panelInputs,
+  resetCause, settingsSource, settingsRepairedCount, settingsRepairedOffset,
+  rxBadFrames, txDropped, lateSteps, pcaFaults, pulsesL, pulsesR, longestStepMs,
 }
+// app.js добавляет fresh: кадр не старше 1 с, связь с мостом есть, ошибки нет
 
-// Статус подключения
+// Статус подключения; error — в том числе «прошивка другой версии протокола»
 { type: 'status', state: 'connected'|'disconnected', port, error }
 
 // Debug-текст от Arduino (если попадает в Serial помимо бинарных пакетов)
