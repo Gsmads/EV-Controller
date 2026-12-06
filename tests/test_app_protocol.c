@@ -345,6 +345,23 @@ void test_too_short_unit_rejected(void) {
     ASSERT_EQ(1, find_response(RSP_PONG) >= 0, "и парсер остался рабочим");
 }
 
+/* Счётчик битых кадров уходит в телеметрию v4. Обнулившись после 65535,
+   он показал бы «линия чистая» на самой шумной линии: замирает, как
+   счётчик потерь передачи (util_ring). */
+void test_bad_frame_counter_saturates(void) {
+    printf("--- test_bad_frame_counter_saturates ---\n");
+    reset_all();
+    uint8_t tiny[] = { 0x03, 0x11, 0x22, PROTO_DELIMITER };
+    for (uint32_t i = 0; i < 65535UL; i++) {
+        rx_len = rx_pos = 0;
+        feed(tiny, 4);
+    }
+    ASSERT_EQ(65535, app_protocol_bad_frames(), "65535 битых кадров посчитаны");
+    rx_len = rx_pos = 0;
+    feed(tiny, 4);
+    ASSERT_EQ(65535, app_protocol_bad_frames(), "65536-й: счётчик замер, а не обнулился");
+}
+
 void test_empty_unit_is_not_an_error(void) {
     printf("--- test_empty_unit_is_not_an_error ---\n");
     /* Два разделителя подряд — пустая единица. Считать её испорченным
@@ -762,6 +779,7 @@ int main(void) {
     test_lost_delimiter_costs_exactly_one_more_frame();
     test_recovers_from_noise_in_the_middle_of_a_frame();
     test_too_short_unit_rejected();
+    test_bad_frame_counter_saturates();
     test_empty_unit_is_not_an_error();
     test_oversized_unit_rejected();
     test_ff_byte_in_payload();

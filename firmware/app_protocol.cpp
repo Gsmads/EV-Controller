@@ -48,6 +48,13 @@ static uint8_t  rx_buf[PROTO_MAX_ENCODED];
 static uint8_t  rx_len;
 static uint8_t  rx_too_long;      /* единица обмена уже длиннее кадра */
 static uint16_t rx_bad_frames;
+
+/** Учесть отброшенный кадр. Счётчик замирает на 65535, а не обнуляется:
+    обнулившийся, он показал бы «линия чистая» на самой шумной линии. */
+static void count_bad_frame(void)
+{
+    if (rx_bad_frames != 0xFFFFu) rx_bad_frames++;
+}
 static app_protocol_telemetry_fn telemetry_source = NULL;
 
 /* ====================================================================
@@ -87,7 +94,7 @@ static void send_packet(uint8_t cmd, const uint8_t *payload, uint8_t payload_len
     if (enc < 0) {
         /* Недостижимо: PROTO_MAX_ENCODED посчитан из PROTO_MAX_PACKET с
            учётом прибавки COBS. Молчать всё равно нельзя. */
-        rx_bad_frames++;
+        count_bad_frame();
         return;
     }
     frame[enc + 1] = PROTO_DELIMITER;
@@ -357,7 +364,7 @@ static void parser_take_unit(void)
 
     /* Минимум осмысленного кадра — команда и две байта CRC */
     if (n < 3) {
-        rx_bad_frames++;
+        count_bad_frame();
         return;
     }
 
@@ -371,7 +378,7 @@ static void parser_take_unit(void)
                             ((uint16_t)rx_buf[body + 1] << 8);
 
     if (crc != crc_received) {
-        rx_bad_frames++;
+        count_bad_frame();
         return;
     }
 
@@ -386,7 +393,7 @@ static void parser_feed(uint8_t byte)
             /* Единица обмена не могла быть кадром: она длиннее любого
                возможного. Разделитель её закрывает — следующий кадр
                начинается с чистого места. */
-            rx_bad_frames++;
+            count_bad_frame();
         } else if (rx_len > 0) {
             parser_take_unit();
         }
