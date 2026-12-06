@@ -35,6 +35,7 @@ import asyncio
 import json
 import logging
 import socket
+from urllib.parse import urlsplit
 import struct
 import sys
 import time
@@ -539,6 +540,27 @@ class EVServer:
 #  Утилиты
 # ============================================================================
 
+def normalize_origin(origin: str) -> str:
+    """Привести Origin к виду, в котором его присылает браузер.
+
+    Браузер пишет имя хоста строчными, не пишет порт по умолчанию
+    (80 у http, 443 у https) и не ставит косую черту в конце:
+    new URL('http://DESKTOP-AB12:80/').origin == 'http://desktop-ab12'.
+    Сравнение строк без приведения отвергало собственный GUI моста —
+    имя машины в Windows заглавными, порт 80, --allow-origin с косой
+    чертой (ревью PR #38).
+    """
+    u = urlsplit(origin.strip())
+    scheme = (u.scheme or 'http').lower()
+    hostname = (u.hostname or '').lower()      # urlsplit снимает [] у IPv6
+    if ':' in hostname:
+        hostname = f'[{hostname}]'
+    port = u.port
+    if port is None or (scheme, port) in (('http', 80), ('https', 443)):
+        return f'{scheme}://{hostname}'
+    return f'{scheme}://{hostname}:{port}'
+
+
 def allowed_origins(host: str, http_port: int, extra=()) -> list:
     """Список допустимых значений Origin для WebSocket.
 
@@ -572,8 +594,13 @@ def allowed_origins(host: str, http_port: int, extra=()) -> list:
                 hosts.add(s.getsockname()[0])
         except OSError:
             pass
-    origins = [f'http://{h}:{http_port}' for h in sorted(hosts)]
-    origins += [o for o in extra if o not in origins]
+    origins = []
+    for o in [f'http://{h}:{http_port}' for h in sorted(hosts)] + list(extra):
+        n = normalize_origin(o)
+        if o in extra and n != o:
+            logging.getLogger("ev").warning(f"--allow-origin {o!r} is used as {n!r}")
+        if n not in origins:
+            origins.append(n)
     origins.append(None)
     return origins
 
