@@ -806,6 +806,36 @@ void test_promises_hold_on_slow_loop(void) {
     tick_ms = 10;
 }
 
+/* Такт управления опоздал. Планировщик обещает «не чаще 10 мс»; такт
+   длиннее двух периодов — пропущенный такт, и рампа в нём режет рост
+   (SVC_RAMP_DT_UP_MAX_MS, ADR-0037). Телеметрия v4 показывает, сколько
+   таких тактов было с включения и какой самый длинный: перегрузка цикла
+   должна быть видна, а не угадываться по поведению машины. */
+void test_late_steps_counted(void) {
+    printf("--- test_late_steps_counted ---\n");
+    power_on(0, 0);
+    ticks(100);
+    ASSERT_EQ(0, app_control_late_steps(), "такты по 10 мс: опозданий нет");
+    ASSERT_EQ(10, app_control_longest_step_ms(), "самый длинный такт 10 мс");
+
+    tick_ms = 20; ticks(1);
+    ASSERT_EQ(0, app_control_late_steps(), "20 мс: рампа рост ещё не режет, не опоздание");
+    tick_ms = 21; ticks(1);
+    ASSERT_EQ(1, app_control_late_steps(), "21 мс: пропущен такт");
+    ASSERT_EQ(21, app_control_longest_step_ms(), "самый длинный 21 мс");
+    tick_ms = 400; ticks(1);
+    ASSERT_EQ(2, app_control_late_steps(), "400 мс: ещё одно опоздание");
+    ASSERT_EQ(255, app_control_longest_step_ms(), "длиннее 255 мс показывается как 255");
+    tick_ms = 10; ticks(10);
+    ASSERT_EQ(2, app_control_late_steps(), "счётчик сам не обнуляется");
+    ASSERT_EQ(255, app_control_longest_step_ms(), "максимум тоже");
+
+    mcu_reset();
+    ticks(1);
+    ASSERT_EQ(0, app_control_late_steps(), "после сброса MCU счёт с нуля");
+    ASSERT_EQ(10, app_control_longest_step_ms(), "и максимум тоже");
+}
+
 /* ====================================================================
  *  Реле питания моторов (решение владельца 06.12.2026, ADR-0039)
  * ==================================================================== */
@@ -1020,6 +1050,7 @@ int main(void) {
     test_lever_park_stops_and_cuts_power();
     test_lever_reverse_only_through_stop();
     test_lever_not_wired_stays_parked();
+    test_late_steps_counted();
 
     printf("\n=========================================\n");
     printf("  Results: %d passed, %d failed\n", pass, fail);

@@ -25,6 +25,15 @@
 #pragma once
 #include <stdint.h>
 
+/** Период такта управления: планировщик вызывает такт не чаще (ADR-0037) */
+#define APP_CONTROL_PERIOD_MS   10u
+
+/**
+ * Такт длиннее — опоздание: пропущен хотя бы один такт, и рампа режет
+ * рост (SVC_RAMP_DT_UP_MAX_MS — два номинальных такта)
+ */
+#define APP_CONTROL_LATE_MS     (2u * APP_CONTROL_PERIOD_MS)
+
 /** Бит поля faults: выходы 595 в ручном режиме стенда (ADR-0028) */
 #define CONTROL_FAULT_BENCH     0x0004
 /** Бит поля faults: пульт был на связи и замолчал (ADR-0006) */
@@ -41,3 +50,18 @@ uint16_t app_control_get_target(void);
 
 /** Биты faults для телеметрии: SAFETY_FAULT_* и CONTROL_FAULT_* */
 uint16_t app_control_get_faults(void);
+
+/**
+ * @brief Сколько тактов опоздало с включения (телеметрия v4)
+ *
+ * Опоздание — такт длиннее APP_CONTROL_LATE_MS: цикл перегружен или
+ * какая-то задача держит его дольше такта. Счётчик сам не обнуляется.
+ * @return число тактов, 65535 — и больше
+ */
+uint16_t app_control_late_steps(void);
+
+/**
+ * @brief Самый длинный такт с включения (телеметрия v4)
+ * @return миллисекунды, 255 — и длиннее
+ */
+uint8_t app_control_longest_step_ms(void);

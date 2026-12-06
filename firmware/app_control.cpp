@@ -17,9 +17,18 @@
 
 #include <stddef.h>   /* NULL */
 
+/* Опоздание и обрезка роста в рампе — одна граница: такт, в котором
+   рампа режет рост, и есть опоздавший. Разойдись они — счётчик
+   показывал бы не то, что чувствует машина. */
+#if APP_CONTROL_LATE_MS != SVC_RAMP_DT_UP_MAX_MS
+#error "APP_CONTROL_LATE_MS должен совпадать с SVC_RAMP_DT_UP_MAX_MS"
+#endif
+
 static const drive_profile_t *profile = NULL;
 static uint16_t last_target;
 static uint32_t last_step_ms;   /* время прошлого такта, для dt рампы */
+static uint16_t late_steps;     /* такты длиннее APP_CONTROL_LATE_MS */
+static uint8_t  longest_ms;     /* самый длинный такт, мс */
 
 void app_control_init(void)
 {
@@ -32,6 +41,8 @@ void app_control_init(void)
     svc_link_init();
     last_target = 0;
     last_step_ms = hal_system_millis();
+    late_steps = 0;
+    longest_ms = 0;
 }
 
 void app_control_step(void)
@@ -90,6 +101,8 @@ void app_control_step(void)
     uint32_t elapsed = now - last_step_ms;
     last_step_ms = now;
     uint16_t dt_ms = (elapsed > 0xFFFFUL) ? 0xFFFFu : (uint16_t)elapsed;
+    if (elapsed > APP_CONTROL_LATE_MS && late_steps < 0xFFFFu) late_steps++;
+    if (elapsed > longest_ms) longest_ms = (elapsed > 0xFFUL) ? 0xFFu : (uint8_t)elapsed;
     uint16_t pwm = svc_ramp_update(target, brake, profile, dt_ms);
 
     /* 6. Выходы. Пока ШИМ не ноль, драйверы разрешены — в том числе
@@ -116,6 +129,16 @@ void app_control_step(void)
 uint16_t app_control_get_target(void)
 {
     return last_target;
+}
+
+uint16_t app_control_late_steps(void)
+{
+    return late_steps;
+}
+
+uint8_t app_control_longest_step_ms(void)
+{
+    return longest_ms;
 }
 
 uint16_t app_control_get_faults(void)
