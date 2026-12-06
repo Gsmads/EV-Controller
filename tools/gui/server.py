@@ -366,6 +366,11 @@ class EVServer:
                     try: self.ser.close()
                     except Exception: pass
                 self.ser = None
+                # Последний пакет больше не описывает контроллер: после
+                # переоткрытия порта Nano сбросится. Новому клиенту его не
+                # повторяем, иначе веб покажет, например, защёлку E-STOP,
+                # которой уже нет.
+                self.last_telemetry = None
                 await self.broadcast_status('disconnected', str(e))
                 await asyncio.sleep(SERIAL_REOPEN_DELAY_S)
                 await self.open_serial()
