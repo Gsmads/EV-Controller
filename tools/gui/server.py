@@ -526,8 +526,20 @@ class EVServer:
             self.log.warning(f"static/ directory not found at {static_dir}")
             return
 
-        handler = functools.partial(http.server.SimpleHTTPRequestHandler,
-                                     directory=str(static_dir))
+        class NoFrameHandler(http.server.SimpleHTTPRequestHandler):
+            """Страницу управления нельзя встроить в чужую страницу.
+
+            Проверка Origin пускает только наш GUI, но чужая страница может
+            показать наш GUI в прозрачном iframe и подставить его кнопки
+            под клики пользователя: E-STOP снят, газ, стенд (clickjacking,
+            ревью PR #38). Браузер не встроит страницу с этими заголовками.
+            """
+            def end_headers(self):
+                self.send_header('X-Frame-Options', 'DENY')
+                self.send_header('Content-Security-Policy', "frame-ancestors 'none'")
+                super().end_headers()
+
+        handler = functools.partial(NoFrameHandler, directory=str(static_dir))
         loop = asyncio.get_event_loop()
 
         def serve():
