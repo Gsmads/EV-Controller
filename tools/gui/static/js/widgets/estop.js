@@ -14,11 +14,13 @@
  */
 
 const CMD_EMERGENCY_STOP = 0x04;
+const CMD_ESTOP_RELEASE  = 0x06;
 const FAULT_ESTOP = 0x0001;
 const RETRY_FAST_MS = 100;   // первые FAST_TRIES повторов
 const FAST_TRIES    = 20;    // 2 с
 const RETRY_SLOW_MS = 500;   // дальше — пока не подтвердят
 const TELEM_CONFIRM = 2;     // столько свежих пакетов с защёлкой = подтверждение
+const NACK_SHOW_MS  = 4000;  // сколько держать на виду отказ снятия
 
 export class EStopWidget {
   constructor(container, protocol, transport, store) {
@@ -31,6 +33,7 @@ export class EStopWidget {
     this.tries = 0;
     this.telemSeen = 0;         // свежих пакетов с защёлкой после нажатия
     this.lastUptime = null;
+    this.unlatchAt = 0;         // когда человек последний раз нажал «Снять»
     this._build();
     transport.addEventListener('message', (e) => {
       const m = e.detail;
@@ -45,7 +48,8 @@ export class EStopWidget {
     });
     // Защёлка видна из телеметрии: снять её можно только отдельной кнопкой
     // и только при отпущенном газе (ADR-0029). Контроллер откажет иначе,
-    // и отказ появится в журнале.
+    // и отказ показывается здесь же, под кнопкой: молча проигнорированное
+    // нажатие выглядит как сломанный интерфейс (CLAUDE.md §7).
     this._unsubscribe = store?.subscribe(() => this._renderLatch());
   }
 
@@ -69,7 +73,13 @@ export class EStopWidget {
     const latched = (this.store.getTelemetry().faults & FAULT_ESTOP) !== 0;
     this.$unlatch.disabled = !latched;
     this.$unlatch.classList.toggle('latched', latched);
-    if (latched && !this.pending) this._status('E-STOP защёлкнут', 'confirmed');
+    // Отказ снятия держится на виду, иначе следующий пакет телеметрии
+    // (10 Гц) тут же заменил бы его надписью «защёлкнут».
+    const n = this.store.getUi()?.lastNack;
+    const refused = n && n.cmd === CMD_ESTOP_RELEASE && n.at >= this.unlatchAt &&
+                    (Date.now() - n.at) < NACK_SHOW_MS;
+    if (latched && refused) this._status(`Отказ: ${n.text}`, 'failed');
+    else if (latched && !this.pending) this._status('E-STOP защёлкнут', 'confirmed');
     if (!latched && this.wasLatched) this._status('E-STOP снят', 'pending');
     this.wasLatched = latched;
   }
@@ -98,6 +108,7 @@ export class EStopWidget {
       // защёлкнуть её снова сразу после снятия.
       this._stopRetry();
       this.pending = false;
+      this.unlatchAt = Date.now();
       this.protocol.releaseEstop();
     });
 
