@@ -143,6 +143,30 @@ void test_ramp_accum(void) {
     ASSERT_EQ(1, total, "rate 1 for 1s = 1 step");
 }
 
+/* T-9: аккумулятор шестнадцатибитный, и остаток (до freq-1 = 99) плюс темп
+   выше 65436 не помещается. Эталон посчитан вручную: темп 65535 при 100 Гц
+   — это 655,35 единицы за такт. Такт 1: 0 + 65535 = 65535 → 655, остаток 35.
+   Такт 2: 35 + 65535 = 65570 → 655, остаток 70 (с переполнением выходило
+   65570 − 65536 = 34 → 0 шагов: рампа вставала). За 100 тактов ровно
+   6553500 / 100 = 65535 единиц. */
+void test_ramp_accum_max_rate(void) {
+    printf("--- test_ramp_accum_max_rate (T-9) ---\n");
+    ramp_accum_t ra;
+    util_ramp_accum_init(&ra, 100);
+
+    uint32_t total = 0;
+    uint16_t lo = 0xFFFF, hi = 0;
+    for (int i = 0; i < 100; i++) {
+        uint16_t s = util_ramp_accum_step(&ra, 65535);
+        if (s < lo) lo = s;
+        if (s > hi) hi = s;
+        total += s;
+    }
+    ASSERT_EQ(655, lo, "rate 65535: no tick drops below 655 (overflow gave 0)");
+    ASSERT_EQ(656, hi, "rate 65535: no tick exceeds 656");
+    ASSERT(total == 65535u, "rate 65535 for 1 s = exactly 65535 units");
+}
+
 int main(void) {
     printf("=========================================\n");
     printf("  util_math Unit Tests\n");
@@ -153,6 +177,7 @@ int main(void) {
     test_curves();
     test_pid();
     test_ramp_accum();
+    test_ramp_accum_max_rate();
     printf("\n=========================================\n");
     printf("  Results: %d passed, %d failed\n", pass, fail);
     printf("=========================================\n");

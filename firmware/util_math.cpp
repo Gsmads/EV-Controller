@@ -206,9 +206,13 @@ void util_ramp_accum_init(ramp_accum_t *ra, uint16_t freq)
 
 uint16_t util_ramp_accum_step(ramp_accum_t *ra, uint16_t rate_per_sec)
 {
-    ra->accumulator += rate_per_sec;
-    uint16_t steps = ra->accumulator / ra->freq;
-    ra->accumulator %= ra->freq;
+    /* Сумма считается в 32 битах (AUDIT T-9): остаток до freq-1 плюс темп
+       до 65535 в шестнадцать бит не помещается, и рампа вставала на десятки
+       тактов. Результат влезает в uint16_t при любой частоте: при freq = 1
+       остаток всегда ноль, при freq >= 2 шагов не больше 32768. */
+    uint32_t sum = (uint32_t)ra->accumulator + (uint32_t)rate_per_sec;
+    uint16_t steps = (uint16_t)(sum / ra->freq);
+    ra->accumulator = (uint16_t)(sum % ra->freq);
     return steps;
 }
 
