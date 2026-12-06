@@ -143,6 +143,27 @@ void test_ramp_accum(void) {
     ASSERT_EQ(1, total, "rate 1 for 1s = 1 step");
 }
 
+/* ADR-0035: нижняя граница pedal_ema_alpha = 23 выведена из обещания
+   «скачок педали виден на 90 % не позже 250 мс». Закрытая формула
+   n = ln 0,1 / ln(1 − α/256): α = 23 → 24,46 → 25 тактов; α = 22 → 25,5 →
+   26 тактов. Проверяем её на настоящей целочисленной формуле фильтра:
+   порог 90 % от 1023 — это 920,7, то есть 921. */
+static int ema_ticks_to_90(uint8_t alpha) {
+    int32_t fp = util_ema_init(0);
+    for (int n = 1; n < 1000; n++) {
+        fp = util_ema_update(fp, 1023, alpha);
+        if (util_ema_extract(fp) >= 921) return n;
+    }
+    return -1;
+}
+
+void test_ema_promise(void) {
+    printf("--- test_ema_promise (ADR-0035) ---\n");
+    ASSERT_EQ(25, ema_ticks_to_90(23), "alpha 23: 90 % скачка за 25 тактов = 250 мс");
+    ASSERT_EQ(26, ema_ticks_to_90(22), "alpha 22: 26 тактов — обещание нарушено");
+    ASSERT_EQ(14, ema_ticks_to_90(40), "умолчание 40: 14 тактов = 140 мс");
+}
+
 /* T-9: аккумулятор шестнадцатибитный, и остаток (до freq-1 = 99) плюс темп
    выше 65436 не помещается. Эталон посчитан вручную: темп 65535 при 100 Гц
    — это 655,35 единицы за такт. Такт 1: 0 + 65535 = 65535 → 655, остаток 35.
@@ -178,6 +199,7 @@ int main(void) {
     test_pid();
     test_ramp_accum();
     test_ramp_accum_max_rate();
+    test_ema_promise();
     printf("\n=========================================\n");
     printf("  Results: %d passed, %d failed\n", pass, fail);
     printf("=========================================\n");

@@ -22,11 +22,44 @@
 #define CURVE_MAX          2      /* pedal_curve_t: linear, quadratic, s-curve */
 #define PERCENT_MAX        100
 #define CURRENT_MAX_MA     20000  /* ACS712-20A меряет до 20 А */
-/* Частота ШИМ: F_CPU / (делитель × (TOP+1)). При девяти битах и делителе 1
-   это 31250 Гц, при десяти битах и делителе 1024 — 15,26 Гц. Границы взяты
-   как объединение достижимого, а не как «разумный диапазон». */
-#define PWM_FREQ_MIN_HZ    15
-#define PWM_FREQ_MAX_HZ    31250
+/* Частота ШИМ. Вход скорости ZS-X11H по паспорту — 50 Гц…20 кГц
+   (docs/datasheets/zs-x11h-v2, стр. 1, 8, 9). Таймер svc_motor_init
+   настраивает в Phase-Correct с делителем 1: f = F_CPU / (2 × TOP), а TOP
+   не больше 65535, поэтому ниже F_CPU / 131070 = 122,07 Гц частота не идёт —
+   запрошенные 50 Гц молча стали бы 122. Граница — пересечение паспорта
+   и достижимого. Сменится делитель — сменится и нижняя граница. */
+#define PWM_FREQ_MIN_HZ    ((BOARD_CLOCK_HZ + 2UL * 65535UL - 1UL) / (2UL * 65535UL))
+#define PWM_FREQ_MAX_HZ    20000
+
+/* ---- Обещания отклика (ADR-0035) ----
+   Темпы рампы — единицы ШИМ (0…1023) в секунду. Обещание задаёт время
+   прохода всей шкалы при любых настройках; граница темпа считается из него,
+   а не выбирается. Время на машине: рампа спадает от текущего ШИМ, который
+   не выше 1023, значит обещание держится с любой точки. */
+#define RELEASE_PROMISE_MS      3000  /* отпущенный газ: 1023 → 0 не дольше */
+#define LIGHT_BRAKE_PROMISE_MS  3500  /* лёгкий тормоз: 1023 → 0 не дольше */
+#define FULL_BRAKE_PROMISE_MS   1000  /* полный тормоз и E-STOP: не дольше */
+#define ACCEL_PROMISE_MS        500   /* разгон 0 → 1023 не быстрее */
+
+/* Наименьший темп, укладывающийся в обещание (округление вверх),
+   и наибольший, не быстрее обещания (округление вниз). */
+#define RATE_FLOOR(ms)  ((uint16_t)(((uint32_t)PWM_MAX * 1000UL + (ms) - 1UL) / (ms)))
+#define RATE_CEIL(ms)   ((uint16_t)(((uint32_t)PWM_MAX * 1000UL) / (ms)))
+
+/* Фильтр педали: скачок виден на 90 % не позже чем через 250 мс (25 тактов
+   при 100 Гц). Экспоненциальный фильтр доходит до 90 % за
+   n = ln 0,1 / ln(1 − α/256) тактов: α = 23 → 24,46, то есть 25 тактов;
+   α = 22 → 25,5, то есть 26. Число не вычисляется препроцессором, поэтому
+   стоит литералом; эталон на целочисленной формуле — test_util_math.c. */
+#define PEDAL_EMA_ALPHA_MIN     23
+
+/* Сторож виртуальной педали. Клиент повторяет удерживаемую команду раз
+   в 100 мс (PROTOCOL.md): сторож короче двух повторов роняет педаль между
+   кадрами, и родительский тормоз мигает. Сверху — обещание: веб,
+   замолчавший с газом, ведёт машину не дольше секунды. */
+#define PEDAL_REPEAT_MS         100
+#define PEDAL_TIMEOUT_MIN_MS    (2 * PEDAL_REPEAT_MS)
+#define PEDAL_TIMEOUT_MAX_MS    1000
 
 /* ====================================================================
  *  Поля профиля режима. Описаны один раз на все девять профилей.
@@ -34,14 +67,23 @@
 
 static const param_desc_t UTIL_ROM profile_params[] = {
     /* id, смещение в drive_profile_t, тип, флаги, min, max */
+    /* Связь: не ниже motor_deadzone, если не ноль (cfg_params_check_relations). */
     { 0x0101, P(max_pwm),        PARAM_U16, PARAM_FLAG_NONE,     0, PWM_MAX },
-    /* Темп, равный нулю, означает «никогда»: разгон не начнётся,
-       замедление не произойдёт, торможение не сработает. Для тормоза
-       это прямо дефект S-3, ради которого реестр и заводился. */
-    { 0x0102, P(accel_rate),     PARAM_U16, PARAM_FLAG_TYPE_MAX, 1, 65535 },
-    { 0x0103, P(decel_rate),     PARAM_U16, PARAM_FLAG_TYPE_MAX, 1, 65535 },
-    { 0x0104, P(brake_rate_min), PARAM_U16, PARAM_FLAG_TYPE_MAX, 1, 65535 },
-    { 0x0105, P(brake_rate_max), PARAM_U16, PARAM_FLAG_TYPE_MAX, 1, 65535 },
+    /* Разгон: темп ноль — «никогда», верх — обещание без рывка: полная шкала
+       не быстрее 0,5 с (2046). Выше 65436 к тому же переполнялся
+       аккумулятор рампы (T-9). */
+    { 0x0102, P(accel_rate),     PARAM_U16, PARAM_FLAG_NONE,
+                                 1, RATE_CEIL(ACCEL_PROMISE_MS) },
+    /* Замедление и тормоз: низ — обещания отклика (341, 293, 1023), верх —
+       предел типа. Быстрый спад ШИМ на ZS-X11H — накат; тормозит ли
+       драйвер мотор при нулевой команде, покажут замеры M1 и M2, и тогда
+       верх может понадобиться. Связь: brake_rate_min не выше brake_rate_max. */
+    { 0x0103, P(decel_rate),     PARAM_U16, PARAM_FLAG_TYPE_MAX,
+                                 RATE_FLOOR(RELEASE_PROMISE_MS), 65535 },
+    { 0x0104, P(brake_rate_min), PARAM_U16, PARAM_FLAG_TYPE_MAX,
+                                 RATE_FLOOR(LIGHT_BRAKE_PROMISE_MS), 65535 },
+    { 0x0105, P(brake_rate_max), PARAM_U16, PARAM_FLAG_TYPE_MAX,
+                                 RATE_FLOOR(FULL_BRAKE_PROMISE_MS), 65535 },
     { 0x0106, P(pwm_freq_hz),    PARAM_U16, PARAM_FLAG_NONE,
                                  PWM_FREQ_MIN_HZ, PWM_FREQ_MAX_HZ },
     { 0x0107, P(pwm_resolution), PARAM_U8,  PARAM_FLAG_NONE,     9, 10 },
@@ -58,7 +100,8 @@ static const param_desc_t UTIL_ROM profile_params[] = {
  * ==================================================================== */
 
 static const param_desc_t UTIL_ROM scalar_params[] = {
-    /* --- Калибровка педалей: сырые значения АЦП --- */
+    /* --- Калибровка педалей: сырые значения АЦП. Связь: min ниже max,
+       иначе педаль читается нулём при любом нажатии --- */
     { 0x0201, S(pedal_gas_min),         PARAM_U16, PARAM_FLAG_NONE, 0, ADC_RAW_MAX },
     { 0x0202, S(pedal_gas_max),         PARAM_U16, PARAM_FLAG_NONE, 0, ADC_RAW_MAX },
     { 0x0203, S(pedal_brake_min),       PARAM_U16, PARAM_FLAG_NONE, 0, ADC_RAW_MAX },
@@ -68,8 +111,11 @@ static const param_desc_t UTIL_ROM scalar_params[] = {
     { 0x0207, S(pedal_gas_curve),       PARAM_U8,  PARAM_FLAG_NONE, 0, CURVE_MAX },
     { 0x0208, S(pedal_brake_curve),     PARAM_U8,  PARAM_FLAG_NONE, 0, CURVE_MAX },
     /* Коэффициент ноль останавливает фильтр: значение никогда не обновится,
-       то есть педаль замрёт в последнем прочитанном состоянии. */
-    { 0x0209, S(pedal_ema_alpha),       PARAM_U8,  PARAM_FLAG_NONE, 1, 255 },
+       то есть педаль замрёт в последнем прочитанном состоянии. Малый
+       коэффициент — почти то же: при alpha = 1 ШИМ после отпускания газа
+       спадал 9,6 с. Низ — обещание отклика педали (250 мс до 90 %). */
+    { 0x0209, S(pedal_ema_alpha),       PARAM_U8,  PARAM_FLAG_NONE,
+                                        PEDAL_EMA_ALPHA_MIN, 255 },
     { 0x020A, S(_pad1),                 PARAM_U8,  PARAM_FLAG_READONLY, 0, 0 },
 
     /* --- PID руля. Физической границы нет до замеров на железе --- */
@@ -83,15 +129,17 @@ static const param_desc_t UTIL_ROM scalar_params[] = {
     { 0x0402, S(current_limit_hard_ma), PARAM_U16, PARAM_FLAG_NONE, 0, CURRENT_MAX_MA },
     { 0x0403, S(current_limit_time_ms), PARAM_U16, PARAM_FLAG_TYPE_MAX, 0, 65535 },
 
-    /* --- Таймауты связи. Верхняя граница неизвестна до замеров --- */
+    /* --- Таймауты связи. uart_timeout_ms пока никто не читает: его смысл
+       задаст политика потери связи (ADR-0006), тогда и границы --- */
     { 0x0501, S(uart_timeout_ms),       PARAM_U16, PARAM_FLAG_TYPE_MAX, 1, 65535 },
-    { 0x0502, S(uart_pedal_timeout_ms), PARAM_U16, PARAM_FLAG_TYPE_MAX, 1, 65535 },
+    { 0x0502, S(uart_pedal_timeout_ms), PARAM_U16, PARAM_FLAG_NONE,
+                                        PEDAL_TIMEOUT_MIN_MS, PEDAL_TIMEOUT_MAX_MS },
 
     /* --- Электронный дифференциал --- */
     { 0x0601, S(diff_enabled), PARAM_U8, PARAM_FLAG_NONE, 0, 1 },
     { 0x0602, S(diff_gain),    PARAM_U8, PARAM_FLAG_NONE, 0, PERCENT_MAX },
 
-    /* --- Мотор --- */
+    /* --- Мотор. Связь: пол не выше потолка ни одного режима с движением --- */
     { 0x0701, S(motor_deadzone), PARAM_U8, PARAM_FLAG_NONE, 0, 255 },
     /* Полярность DIR «вперёд» по колёсам: два бита (ADR-0028). На ходу
        её смена — реверс под газом, поэтому только на стоянке. До прозвонки
@@ -235,4 +283,60 @@ uint8_t cfg_params_check(const param_desc_t *d, int32_t value)
         return PARAM_OUT_OF_RANGE;
     }
     return PARAM_OK;
+}
+
+/* ====================================================================
+ *  Связи полей и проверка образа целиком (ADR-0035)
+ * ==================================================================== */
+
+uint8_t cfg_params_check_relations(const settings_t *s)
+{
+    /* min не ниже max: util_map_u16 отдаёт 0 при любом нажатии. Для газа
+       это мёртвая педаль, для тормоза — тормоз, которого нет. */
+    if (s->pedal_gas_min   >= s->pedal_gas_max)   return PARAM_RELATION;
+    if (s->pedal_brake_min >= s->pedal_brake_max) return PARAM_RELATION;
+
+    for (uint8_t m = 0; m < DRIVE_MODE_COUNT; m++) {
+        const drive_profile_t *p = &s->profiles[m];
+        /* Сильнее нажатие — не слабее тормоз. При min > max формула темпа
+           к тому же расходится между AVR и компьютером (T-8). */
+        if (p->brake_rate_min > p->brake_rate_max) return PARAM_RELATION;
+        /* Пол мотора не выше потолка режима: иначе Eco, ограниченный
+           родителем до 100, едет на 255. Режим с потолком 0 не едет вовсе,
+           пол к нему не относится. */
+        if (p->max_pwm > 0 && s->motor_deadzone > p->max_pwm) return PARAM_RELATION;
+    }
+
+    /* Карта каналов: два сигнала на одном входе (ADR-0009). */
+    if (cfg_settings_validate_adc(s) != ADC_MAP_OK) return PARAM_RELATION;
+
+    return PARAM_OK;
+}
+
+uint16_t cfg_params_field_count(void)
+{
+    return (uint16_t)(SCALAR_PARAM_COUNT + (uint16_t)PROFILE_PARAM_COUNT * DRIVE_MODE_COUNT);
+}
+
+uint8_t cfg_params_field(uint16_t index, param_desc_t *out)
+{
+    if (index < SCALAR_PARAM_COUNT) {
+        load(&scalar_params[index], out);
+        return 1;
+    }
+    index = (uint16_t)(index - SCALAR_PARAM_COUNT);
+    if (index >= (uint16_t)PROFILE_PARAM_COUNT * DRIVE_MODE_COUNT) {
+        return 0;
+    }
+    uint8_t mode  = (uint8_t)(index / PROFILE_PARAM_COUNT);
+    uint8_t field = (uint8_t)(index % PROFILE_PARAM_COUNT);
+    load(&profile_params[field], out);
+    out->offset = (uint16_t)(S(profiles) + (uint16_t)mode * sizeof(drive_profile_t)
+                             + out->offset);
+    return 1;
+}
+
+uint8_t cfg_params_size(const param_desc_t *d)
+{
+    return type_size(d->type);
 }

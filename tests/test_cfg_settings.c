@@ -333,11 +333,11 @@ void test_adc_map_guarded_at_write(void) {
     cfg_settings_init();
     uint8_t v;
     v = 7;   /* занят тормозом */
-    ASSERT_EQ(PARAM_OUT_OF_RANGE,
+    ASSERT_EQ(PARAM_RELATION,
               cfg_settings_set_field(offsetof(settings_t, adc_ch_pedal_gas), &v, 1),
-              "газ на канал тормоза — отказ");
+              "газ на канал тормоза — отказ: связь полей карты");
     v = 4;
-    ASSERT_EQ(PARAM_OUT_OF_RANGE,
+    ASSERT_EQ(PARAM_RELATION,
               cfg_settings_set_field(offsetof(settings_t, adc_ch_pedal_gas), &v, 1),
               "газ на I2C — отказ");
     ASSERT_EQ(6, cfg_settings_get()->adc_ch_pedal_gas, "после отказов карта не изменилась");
@@ -361,6 +361,81 @@ void test_adc_bad_map_in_eeprom_rejected(void) {
     ASSERT_EQ(0, cfg_settings_is_loaded_from_eeprom(),
               "целый по CRC, но бессмысленный блок не принимается");
     ASSERT_EQ(10, cfg_settings_get()->pedal_gas_min, "взяты умолчания");
+}
+
+/* S-11, ADR-0035: целый по CRC блок, нарушающий реестр, приводится
+   к нынешним правилам. Поле вне границ получает умолчание, остальное
+   берётся из блока: калибровку, добытую замерами, ради одного темпа не
+   теряем. Нарушенная связь — блок целиком заменяется умолчаниями. Иначе
+   значение, принятое прежней прошивкой с более широкими границами, жило
+   бы дальше: decel_rate = 1 — ШИМ от 400 до нуля 400 с. */
+void test_block_violating_registry_adopted(void) {
+    printf("--- test_block_violating_registry_adopted ---\n");
+    settings_t *m;
+
+    memset(mock_eeprom, 0xFF, sizeof(mock_eeprom));
+    cfg_settings_init();
+    m = cfg_settings_get_mutable();
+    m->pedal_gas_min = 111;                                /* калибровка */
+    m->profiles[DRIVE_MODE_ECO].decel_rate = 1;            /* вне границ */
+    cfg_settings_save();
+    cfg_settings_init();
+    ASSERT_EQ(1, cfg_settings_is_loaded_from_eeprom(), "блок принят");
+    ASSERT_EQ(400, cfg_settings_get_profile(DRIVE_MODE_ECO)->decel_rate,
+              "decel_rate = 1 заменён умолчанием 400");
+    ASSERT_EQ(111, cfg_settings_get()->pedal_gas_min, "калибровка сохранена");
+
+    /* Блок прежней прошивки: в её умолчаниях темпы профилей без движения
+       были нулями, Failsafe — 200. Миграции существуют, чтобы калибровка
+       переживала обновление (ADR-0017), — и это обновление тоже. */
+    memset(mock_eeprom, 0xFF, sizeof(mock_eeprom));
+    cfg_settings_init();
+    m = cfg_settings_get_mutable();
+    m->pedal_gas_min = 111;
+    for (int i = DRIVE_MODE_LOCKED; i <= DRIVE_MODE_HANDBRAKE; i++) {
+        m->profiles[i].accel_rate = 0;     m->profiles[i].decel_rate = 0;
+        m->profiles[i].brake_rate_min = 0; m->profiles[i].brake_rate_max = 0;
+    }
+    m->profiles[DRIVE_MODE_FAILSAFE].accel_rate = 0;
+    m->profiles[DRIVE_MODE_FAILSAFE].decel_rate = 200;
+    m->profiles[DRIVE_MODE_FAILSAFE].brake_rate_min = 200;
+    m->profiles[DRIVE_MODE_FAILSAFE].brake_rate_max = 200;
+    cfg_settings_save();
+    cfg_settings_init();
+    ASSERT_EQ(1, cfg_settings_is_loaded_from_eeprom(), "блок прежних умолчаний принят");
+    ASSERT_EQ(111, cfg_settings_get()->pedal_gas_min, "калибровка пережила обновление");
+    ASSERT_EQ(400, cfg_settings_get_profile(DRIVE_MODE_NEUTRAL)->decel_rate,
+              "Neutral: нулевой темп заменён настоящим");
+    ASSERT_EQ(1500, cfg_settings_get_profile(DRIVE_MODE_FAILSAFE)->brake_rate_max,
+              "Failsafe: тормоз 200 заменён 1500");
+    ASSERT_EQ(300, cfg_settings_get_profile(DRIVE_MODE_FAILSAFE)->brake_rate_min,
+              "Failsafe: и нижний темп тормоза тоже");
+
+    /* Связь нарушена: какая сторона верна, не угадать — умолчания целиком */
+    memset(mock_eeprom, 0xFF, sizeof(mock_eeprom));
+    cfg_settings_init();
+    m = cfg_settings_get_mutable();
+    m->pedal_gas_min = 111;
+    m->profiles[DRIVE_MODE_SPORT].brake_rate_min = 2600;   /* выше max 2500 */
+    cfg_settings_save();
+    cfg_settings_init();
+    ASSERT_EQ(0, cfg_settings_is_loaded_from_eeprom(),
+              "brake_rate_min выше brake_rate_max — блок не принят");
+    ASSERT_EQ(10, cfg_settings_get()->pedal_gas_min, "умолчания целиком");
+    ASSERT_EQ(500, cfg_settings_get_profile(DRIVE_MODE_SPORT)->brake_rate_min,
+              "и в профиле тоже");
+
+    /* Поле вне границ заменено, но умолчание конфликтует с соседом из
+       блока: brake_rate_max = 5 → 2500, а brake_rate_min в блоке 3000. */
+    memset(mock_eeprom, 0xFF, sizeof(mock_eeprom));
+    cfg_settings_init();
+    m = cfg_settings_get_mutable();
+    m->profiles[DRIVE_MODE_SPORT].brake_rate_min = 3000;
+    m->profiles[DRIVE_MODE_SPORT].brake_rate_max = 5;
+    cfg_settings_save();
+    cfg_settings_init();
+    ASSERT_EQ(0, cfg_settings_is_loaded_from_eeprom(),
+              "замена поля нарушила связь — умолчания целиком");
 }
 
 /* Блок версии 3: v2 плюс четыре байта параметров UART. Проверяем, что
@@ -531,6 +606,7 @@ int main(void) {
     test_adc_i2c_channels_reserved();
     test_adc_map_guarded_at_write();
     test_adc_bad_map_in_eeprom_rejected();
+    test_block_violating_registry_adopted();
     test_migration_from_v3();
     test_background_save_step_rules();
     test_background_save_survives_change_mid_write();

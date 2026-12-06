@@ -66,10 +66,14 @@ static void fill_defaults(settings_t *s)
     s->pedal_brake_curve   = PEDAL_CURVE_LINEAR;
     s->pedal_ema_alpha     = 40;
 
-    /* --- Профиль: Locked --- */
+    /* --- Профиль: Locked ---
+       Потолок 0: режим не едет. Темпы всё равно настоящие, Eco-уровня
+       (ADR-0035): если автомат режимов переведёт машину сюда на ходу,
+       рампа снимает ШИМ этими темпами. Нулевой темп означал бы «никогда»:
+       ШИМ замер бы, и в Neutral мотор тянул бы дальше. */
     s->profiles[DRIVE_MODE_LOCKED] = (drive_profile_t){
-        .max_pwm = 0, .accel_rate = 0, .decel_rate = 0,
-        .brake_rate_min = 0, .brake_rate_max = 0,
+        .max_pwm = 0, .accel_rate = 200, .decel_rate = 400,
+        .brake_rate_min = 300, .brake_rate_max = 1500,
         .pwm_freq_hz = 7812, .pwm_resolution = 10,
         .direction = 0, .pedal_curve = 0xFF, ._pad = 0
     };
@@ -150,13 +154,16 @@ static void fill_defaults(settings_t *s)
         ._pad = 0
     };
 
-    /* --- Профиль: Failsafe (потеря связи) --- */
+    /* --- Профиль: Failsafe (потеря связи) ---
+       Темпы Eco-уровня (ADR-0035). Прежние 200 нарушали обещания: спад
+       с 1023 за 5,1 с, тормоз ребёнка в этом режиме — тоже 5,1 с. Как
+       именно машина ведёт себя при потере связи, решает политика ADR-0006. */
     s->profiles[DRIVE_MODE_FAILSAFE] = (drive_profile_t){
         .max_pwm       = 0,
-        .accel_rate    = 0,
-        .decel_rate    = 200,       /* Мягкое замедление Eco-уровня */
-        .brake_rate_min= 200,
-        .brake_rate_max= 200,
+        .accel_rate    = 200,
+        .decel_rate    = 400,
+        .brake_rate_min= 300,
+        .brake_rate_max= 1500,
         .pwm_freq_hz   = 7812,
         .pwm_resolution= 10,
         .direction     = 0,
@@ -325,6 +332,53 @@ static uint16_t size_of_version(uint8_t version)
  * @param version Версия блока в EEPROM
  * @return 1 — мигрировано, 0 — нельзя (умолчания уже проставлены)
  */
+/**
+ * @brief Привести блок из EEPROM к нынешним правилам реестра (ADR-0035)
+ *
+ * CRC подтверждает целость блока, но не годность. Блок мог записать
+ * прежней прошивкой с более широкими границами: темп 200 тогда был
+ * допустим, а теперь нарушает обещание отклика. Правило:
+ *   - поле вне границ получает умолчание, остальные берутся из блока —
+ *     калибровку, добытую замерами, ради одного темпа не теряем;
+ *   - нарушенная связь (тормоз min выше max, пол выше потолка, негодная
+ *     карта АЦП) — блок целиком заменяется умолчаниями: какая из двух
+ *     сторон верна, не угадать (так же поступает ADR-0031 с картой АЦП).
+ *
+ * Умолчания строятся прямо в current_settings, годные поля перечитываются
+ * из EEPROM: второй копии settings_t на стеке не нужно.
+ *
+ * @param size Сколько байт данных в блоке: у старых версий меньше,
+ *             поля за его концом остаются умолчаниями
+ * @return 1 — блок принят (возможно, с заменой полей), 0 — умолчания целиком
+ */
+static uint8_t adopt_block(uint16_t size)
+{
+    fill_defaults(&current_settings);
+    uint8_t *dst = (uint8_t *)&current_settings;
+
+    for (uint16_t i = 0; i < cfg_params_field_count(); i++) {
+        param_desc_t d;
+        (void)cfg_params_field(i, &d);
+        uint8_t n = cfg_params_size(&d);
+        if ((uint32_t)d.offset + n > size) continue;   /* поле новее блока */
+        if (d.flags & PARAM_FLAG_READONLY) continue;    /* выравнивание */
+
+        uint8_t raw[2];
+        hal_nvm_read((uint16_t)(EEPROM_DATA_OFFSET + d.offset), raw, n);
+        int32_t value;
+        if (cfg_params_decode(&d, raw, n, &value) == PARAM_OK &&
+            cfg_params_check(&d, value) == PARAM_OK) {
+            memcpy(dst + d.offset, raw, n);
+        }
+    }
+
+    if (cfg_params_check_relations(&current_settings) != PARAM_OK) {
+        fill_defaults(&current_settings);
+        return 0;
+    }
+    return 1;
+}
+
 static uint8_t migrate_from(uint8_t version)
 {
     uint16_t old_size = size_of_version(version);
@@ -359,7 +413,9 @@ static uint8_t migrate_from(uint8_t version)
         fill_defaults(&current_settings);   /* блок повреждён — не гадаем */
         return 0;
     }
-    return 1;
+    /* Блок цел: поля, которые нынешний реестр не пускает, получают
+       умолчания, связи проверяются (ADR-0035). */
+    return adopt_block(old_size);
 }
 
 void cfg_settings_init(void)
@@ -380,12 +436,6 @@ void cfg_settings_init(void)
     /* 3. Проверяем версию */
     if (header.version != SETTINGS_VERSION) {
         loaded_from_eeprom = migrate_from(header.version);
-        if (loaded_from_eeprom && cfg_settings_validate_adc(&current_settings) != ADC_MAP_OK) {
-            /* Блок цел, но карта каналов негодна: два сигнала на одном входе
-               означали бы, что педаль газа читает ток мотора (ADR-0009). */
-            fill_defaults(&current_settings);
-            loaded_from_eeprom = 0;
-        }
         return;
     }
 
@@ -405,16 +455,13 @@ void cfg_settings_init(void)
         return;
     }
 
-    /* 7. Проверяем карту каналов АЦП (ADR-0009).
-       CRC подтверждает целостность блока, но не его осмысленность: два
-       сигнала на одном канале означали бы, что педаль газа читает ток
-       мотора, и прочитанное было бы выдано за верное. */
-    if (cfg_settings_validate_adc(&current_settings) != ADC_MAP_OK) {
-        fill_defaults(&current_settings);
-        return;
-    }
-
-    loaded_from_eeprom = 1;
+    /* 7. Проверяем годность: каждое поле против реестра и связи полей,
+       включая карту каналов АЦП (ADR-0009, ADR-0035). CRC подтверждает
+       целостность блока, но не его осмысленность: два сигнала на одном
+       канале означали бы, что педаль газа читает ток мотора, а темп,
+       принятый прежней прошивкой с более широкими границами, нарушал бы
+       обещание отклика. */
+    loaded_from_eeprom = adopt_block((uint16_t)sizeof(settings_t));
 }
 
 /* ====================================================================
@@ -572,22 +619,22 @@ uint8_t cfg_settings_set_field(uint16_t offset, const void *data, uint8_t size)
         return status;
     }
 
-    /* Карта каналов проверяется целиком, а не по одному полю: годность
-       зависит от соседей (дубликат, занятый канал). Негодную карту нельзя
-       пускать даже в ОЗУ: после SAVE и перезагрузки все настройки молча
-       откатились бы к умолчаниям (cfg_settings_init). Перестановка двух
-       сигналов делается через свободный канал. */
-    if (offset >= offsetof(settings_t, adc_ch_pedal_gas) &&
-        offset <= offsetof(settings_t, adc_ch_steering_pos)) {
-        settings_t probe = current_settings;
-        memcpy((uint8_t *)&probe + offset, data, size);
-        if (cfg_settings_validate_adc(&probe) != ADC_MAP_OK) {
-            return PARAM_OUT_OF_RANGE;
-        }
-    }
-
+    /* Связи полей (ADR-0035): годность зависит от соседей — тормоз min
+       и max, пол мотора и потолки режимов, карта каналов АЦП. Значение
+       кладётся на место, связи проверяются, при нарушении прежние байты
+       возвращаются. Раньше для карты АЦП копировалась вся settings_t на
+       стек; теперь копируются два байта поля. Негодный образ нельзя
+       пускать даже в ОЗУ: после SAVE и перезагрузки он не прошёл бы
+       проверку блока, и все настройки откатились бы к умолчаниям. */
     uint8_t *ptr = (uint8_t *)&current_settings;
+    uint8_t  before[2];
+    memcpy(before, ptr + offset, size);     /* size — 1 или 2: проверено decode */
     memcpy(ptr + offset, data, size);
+    status = cfg_params_check_relations(&current_settings);
+    if (status != PARAM_OK) {
+        memcpy(ptr + offset, before, size);
+        return status;
+    }
     return PARAM_OK;
 }
 

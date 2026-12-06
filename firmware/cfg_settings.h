@@ -296,9 +296,12 @@ void cfg_settings_reset_defaults(void);
 const settings_t* cfg_settings_get(void);
 
 /**
- * @brief Получить указатель на настройки для записи
+ * @brief Получить указатель на настройки для записи — мимо реестра
  *
- * Используется для прямого изменения полей перед вызовом cfg_settings_save().
+ * Только для тестов: так собирают блоки EEPROM, которые реестр не пустил
+ * бы (ADR-0035). Прошивка этот вызов не использует и не должна: поле
+ * пишется через cfg_settings_set_field(), где проверяются границы и связи
+ * (ADR-0005).
  * @return Указатель на settings_t в RAM (mutable)
  */
 settings_t* cfg_settings_get_mutable(void);

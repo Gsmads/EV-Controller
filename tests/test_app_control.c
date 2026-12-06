@@ -21,6 +21,7 @@
 #include "../firmware/svc_speed.h"
 #include "../firmware/svc_safety.h"
 #include "../firmware/cfg_settings.h"
+#include "../firmware/cfg_params.h"
 #include "../firmware/cfg_board.h"
 #include "../firmware/hal_adc.h"
 #include "../firmware/hal_pwm.h"
@@ -570,6 +571,83 @@ void test_reset_defaults_at_standstill_rearms(void) {
     ASSERT_EQ(ERR_NOT_STOPPED, last_nack(CMD_RESET_DEFAULTS), "газ нажат, ШИМ растёт — не стоянка");
 }
 
+/* ====================================================================
+ *  Обещания отклика на нижних границах реестра (ADR-0035)
+ *
+ *  Все темпы и фильтр поставлены на самое медленное, что пускает реестр,
+ *  потолок Eco — на всю шкалу 1023. Худший случай для тормоза: мёртвая
+ *  зона 100 и квадратичная кривая. Обещания должны держаться и здесь.
+ * ==================================================================== */
+
+static void set16(uint16_t off, uint16_t v) {
+    uint8_t b[2] = { (uint8_t)v, (uint8_t)(v >> 8) };
+    ASSERT_EQ(PARAM_OK, cfg_settings_set_field(off, b, 2), "граница реестра принята");
+}
+static void set8(uint16_t off, uint8_t v) {
+    ASSERT_EQ(PARAM_OK, cfg_settings_set_field(off, &v, 1), "граница реестра принята");
+}
+#define ECO(field) ((uint16_t)(offsetof(settings_t, profiles) \
+    + DRIVE_MODE_ECO * sizeof(drive_profile_t) + offsetof(drive_profile_t, field)))
+
+static void slowest_allowed(void) {
+    power_on(10, 10);
+    set16(ECO(max_pwm), 1023);
+    set16(ECO(accel_rate), 2046);
+    set16(ECO(decel_rate), 341);
+    set16(ECO(brake_rate_min), 293);
+    set16(ECO(brake_rate_max), 1023);
+    set8(offsetof(settings_t, pedal_ema_alpha), 23);
+    set8(offsetof(settings_t, pedal_brake_deadzone), 100);
+    set8(offsetof(settings_t, pedal_brake_curve), PEDAL_CURVE_QUADRATIC);
+    settle();
+}
+
+/** Тактов до нуля ШИМ, не больше limit */
+static int ticks_to_zero(int limit) {
+    int n = 0;
+    while (pwm_out > 0 && n < limit) { ticks(1); n++; }
+    return n;
+}
+
+void test_promises_hold_at_registry_floors(void) {
+    printf("--- test_promises_hold_at_registry_floors ---\n");
+    int n;
+
+    /* Разгон не быстрее 0,5 с: 2046 в с — это 50 тактов на шкалу.
+       Газ — чуть дальше калиброванного максимума 1000: ровно в максимуме
+       целочисленный фильтр останавливается на 999, и цель 1020, а не 1023
+       (AUDIT T-11). */
+    slowest_allowed();
+    adc[ANALOG_PEDAL_GAS] = 1010;
+    ticks(49);
+    ASSERT_TRUE(pwm_out < 1023, "разгон: за 0,49 с полная шкала не набрана");
+    ticks(100);
+    ASSERT_EQ(1023, pwm_out, "разгон: полная шкала набрана");
+
+    /* Отпущенный газ: 1023 → 0 не дольше 3 с */
+    adc[ANALOG_PEDAL_GAS] = 10;
+    n = ticks_to_zero(1000);
+    printf("    отпущенный газ: %d тактов\n", n);
+    ASSERT_TRUE(n <= 300, "отпущенный газ: ШИМ ноль не позже 3,00 с");
+
+    /* Полный тормоз при газе в полу: фильтр плюс темп — не дольше 1,2 с */
+    adc[ANALOG_PEDAL_GAS] = 1010; ticks(150);
+    ASSERT_EQ(1023, pwm_out, "снова полная шкала");
+    adc[ANALOG_PEDAL_BRAKE] = 1000;    /* ровно максимум — худший случай */
+    n = ticks_to_zero(1000);
+    printf("    полный тормоз: %d тактов\n", n);
+    ASSERT_TRUE(n <= 120, "полный тормоз: ШИМ ноль не позже 1,2 с");
+
+    /* E-STOP: темп brake_rate_max мимо фильтра — не дольше 1,0 с */
+    adc[ANALOG_PEDAL_BRAKE] = 10; ticks(50);
+    ticks(150);
+    ASSERT_EQ(1023, pwm_out, "и снова полная шкала");
+    send(CMD_EMERGENCY_STOP, NULL, 0);
+    n = ticks_to_zero(1000);
+    printf("    E-STOP: %d тактов\n", n);
+    ASSERT_TRUE(n <= 100, "E-STOP: ШИМ ноль не позже 1,00 с");
+}
+
 int main(void) {
     printf("=========================================\n");
     printf("  app_control (end-to-end) Unit Tests\n");
@@ -591,6 +669,7 @@ int main(void) {
     test_bench_is_a_held_command();
     test_estop_latch_survives_mcu_reset();
     test_save_writes_in_background();
+    test_promises_hold_at_registry_floors();
 
     printf("\n=========================================\n");
     printf("  Results: %d passed, %d failed\n", pass, fail);
