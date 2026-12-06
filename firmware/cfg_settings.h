@@ -362,3 +362,43 @@ uint16_t cfg_settings_get_size(void);
  * @return 1 если загружены из EEPROM, 0 если defaults
  */
 uint8_t cfg_settings_is_loaded_from_eeprom(void);
+
+/**
+ * @brief Откуда взяты действующие настройки (телеметрия v4)
+ *
+ * Причин взять умолчания несколько, и у того, у кого пропала
+ * калибровка, это разные ответы: чистая память, повреждённый блок,
+ * незнакомая версия, нарушенная связь полей, команда сброса.
+ * Значение выставляют cfg_settings_init() и cfg_settings_reset_defaults().
+ */
+typedef enum {
+    SETTINGS_SRC_BLANK        = 0, /**< В EEPROM нет образца: чистая память или чужие данные */
+    SETTINGS_SRC_LOADED       = 1, /**< Блок нынешней версии принят */
+    SETTINGS_SRC_MIGRATED     = 2, /**< Блок прежней версии перенесён, новые поля — умолчания */
+    SETTINGS_SRC_BAD_CRC      = 3, /**< CRC не сошлась: блок повреждён, взяты умолчания */
+    SETTINGS_SRC_BAD_VERSION  = 4, /**< Версия незнакома (новее прошивки), взяты умолчания */
+    SETTINGS_SRC_BAD_RELATION = 5, /**< Нарушена связь полей: блок заменён умолчаниями целиком */
+    SETTINGS_SRC_RESET        = 6  /**< Команда RESET_DEFAULTS */
+} settings_source_t;
+
+/** Смещение «поля нет»: у settings_t такого смещения не бывает */
+#define CFG_SETTINGS_NO_FIELD   0xFFFFu
+
+/** @return откуда взяты действующие настройки */
+settings_source_t cfg_settings_source(void);
+
+/**
+ * @brief Сколько полей принятого блока заменено умолчаниями
+ *
+ * Поле, которое нынешний реестр не пускает (вне границ, ADR-0035),
+ * получает умолчание, остальной блок принимается. Поля новее блока
+ * (миграция) и блок, отброшенный целиком, сюда не входят.
+ * @return число полей, не больше 255
+ */
+uint8_t cfg_settings_repaired_count(void);
+
+/**
+ * @brief Первое заменённое поле
+ * @return смещение в settings_t, как в SET_PARAM; CFG_SETTINGS_NO_FIELD — замен не было
+ */
+uint16_t cfg_settings_repaired_first(void);

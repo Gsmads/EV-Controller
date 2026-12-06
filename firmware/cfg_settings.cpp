@@ -22,8 +22,11 @@
 /** RAM-копия настроек (рабочая) */
 static settings_t current_settings;
 
-/** Флаг: загружено из EEPROM (vs defaults) */
-static uint8_t loaded_from_eeprom = 0;
+/** Откуда взяты действующие настройки (телеметрия v4) */
+static settings_source_t source = SETTINGS_SRC_BLANK;
+/** Поля принятого блока, заменённые умолчаниями: сколько и первое */
+static uint8_t  repaired_count;
+static uint16_t repaired_first = CFG_SETTINGS_NO_FIELD;
 
 /* ====================================================================
  *  Заголовок EEPROM
@@ -333,22 +336,6 @@ static uint16_t size_of_version(uint8_t version)
 }
 
 /**
- * @brief Миграция настроек прошлой версии в текущую
- *
- * Одно правило вместо ветки на каждую пару версий: поля дописываются только
- * в конец структуры, поэтому блок любой прошлой версии — префикс текущего.
- * Читаем префикс поверх умолчаний, новые поля остаются с умолчаниями.
- *
- * Без миграции первый же запуск после обновления сбрасывал бы калибровку
- * педалей, которую добывают замерами на железе.
- *
- * Целостность старого блока проверяется правилами ЕГО версии: CRC считался
- * по его размеру и его номеру версии.
- *
- * @param version Версия блока в EEPROM
- * @return 1 — мигрировано, 0 — нельзя (умолчания уже проставлены)
- */
-/**
  * @brief Привести блок из EEPROM к нынешним правилам реестра (ADR-0035)
  *
  * CRC подтверждает целость блока, но не годность. Блок мог записать
@@ -371,6 +358,8 @@ static uint8_t adopt_block(uint16_t size)
 {
     fill_defaults(&current_settings);
     uint8_t *dst = (uint8_t *)&current_settings;
+    repaired_count = 0;
+    repaired_first = CFG_SETTINGS_NO_FIELD;
 
     for (uint16_t i = 0; i < cfg_params_field_count(); i++) {
         param_desc_t d;
@@ -385,24 +374,49 @@ static uint8_t adopt_block(uint16_t size)
         if (cfg_params_decode(&d, raw, n, &value) == PARAM_OK &&
             cfg_params_check(&d, value) == PARAM_OK) {
             memcpy(dst + d.offset, raw, n);
+        } else {
+            /* Поле осталось умолчанием: это должно быть видно в телеметрии.
+               Поля перебираются не по возрастанию смещения (сначала
+               скалярные, потом профили), поэтому первое — наименьшее. */
+            if (repaired_count < 0xFF) repaired_count++;
+            if (d.offset < repaired_first) repaired_first = d.offset;
         }
     }
 
     if (cfg_params_check_relations(&current_settings) != PARAM_OK) {
         fill_defaults(&current_settings);
+        repaired_count = 0;                 /* блок отброшен целиком */
+        repaired_first = CFG_SETTINGS_NO_FIELD;
         return 0;
     }
     return 1;
 }
 
-static uint8_t migrate_from(uint8_t version)
+/**
+ * @brief Миграция настроек прошлой версии в текущую
+ *
+ * Одно правило вместо ветки на каждую пару версий: поля дописываются только
+ * в конец структуры, поэтому блок любой прошлой версии — префикс текущего.
+ * Читаем префикс поверх умолчаний, новые поля остаются с умолчаниями.
+ *
+ * Без миграции первый же запуск после обновления сбрасывал бы калибровку
+ * педалей, которую добывают замерами на железе.
+ *
+ * Целостность старого блока проверяется правилами ЕГО версии: CRC считался
+ * по его размеру и его номеру версии.
+ *
+ * @param version Версия блока в EEPROM
+ * @return SETTINGS_SRC_MIGRATED; если нельзя — почему: BAD_VERSION, BAD_CRC,
+ *         BAD_RELATION (умолчания уже проставлены)
+ */
+static settings_source_t migrate_from(uint8_t version)
 {
     uint16_t old_size = size_of_version(version);
 
     fill_defaults(&current_settings);
 
     if (old_size == 0 || old_size > sizeof(settings_t)) {
-        return 0;   /* незнакомая или более новая версия — угадывать нечего */
+        return SETTINGS_SRC_BAD_VERSION;   /* незнакомая или более новая — угадывать нечего */
     }
 
     uint8_t *dst = (uint8_t *)&current_settings;
@@ -427,16 +441,18 @@ static uint8_t migrate_from(uint8_t version)
 
     if (crc != stored_crc) {
         fill_defaults(&current_settings);   /* блок повреждён — не гадаем */
-        return 0;
+        return SETTINGS_SRC_BAD_CRC;
     }
     /* Блок цел: поля, которые нынешний реестр не пускает, получают
        умолчания, связи проверяются (ADR-0035). */
-    return adopt_block(old_size);
+    return adopt_block(old_size) ? SETTINGS_SRC_MIGRATED : SETTINGS_SRC_BAD_RELATION;
 }
 
 void cfg_settings_init(void)
 {
-    loaded_from_eeprom = 0;
+    source         = SETTINGS_SRC_BLANK;
+    repaired_count = 0;
+    repaired_first = CFG_SETTINGS_NO_FIELD;
 
     /* 1. Читаем заголовок */
     eeprom_header_t header;
@@ -446,12 +462,12 @@ void cfg_settings_init(void)
     /* 2. Проверяем magic */
     if (header.magic != SETTINGS_MAGIC) {
         fill_defaults(&current_settings);
-        return;
+        return;                                     /* SETTINGS_SRC_BLANK */
     }
 
     /* 3. Проверяем версию */
     if (header.version != SETTINGS_VERSION) {
-        loaded_from_eeprom = migrate_from(header.version);
+        source = migrate_from(header.version);
         return;
     }
 
@@ -468,6 +484,7 @@ void cfg_settings_init(void)
     uint16_t computed_crc = compute_crc(&current_settings);
     if (stored_crc != computed_crc) {
         fill_defaults(&current_settings);
+        source = SETTINGS_SRC_BAD_CRC;
         return;
     }
 
@@ -477,7 +494,8 @@ void cfg_settings_init(void)
        канале означали бы, что педаль газа читает ток мотора, а темп,
        принятый прежней прошивкой с более широкими границами, нарушал бы
        обещание отклика. */
-    loaded_from_eeprom = adopt_block((uint16_t)sizeof(settings_t));
+    source = adopt_block((uint16_t)sizeof(settings_t)) ? SETTINGS_SRC_LOADED
+                                                       : SETTINGS_SRC_BAD_RELATION;
 }
 
 /* ====================================================================
@@ -597,7 +615,9 @@ void cfg_settings_save(void)
 void cfg_settings_reset_defaults(void)
 {
     fill_defaults(&current_settings);
-    loaded_from_eeprom = 0;
+    source         = SETTINGS_SRC_RESET;
+    repaired_count = 0;
+    repaired_first = CFG_SETTINGS_NO_FIELD;
 }
 
 const settings_t* cfg_settings_get(void)
@@ -670,5 +690,20 @@ uint16_t cfg_settings_get_size(void)
 
 uint8_t cfg_settings_is_loaded_from_eeprom(void)
 {
-    return loaded_from_eeprom;
+    return (source == SETTINGS_SRC_LOADED || source == SETTINGS_SRC_MIGRATED) ? 1 : 0;
+}
+
+settings_source_t cfg_settings_source(void)
+{
+    return source;
+}
+
+uint8_t cfg_settings_repaired_count(void)
+{
+    return repaired_count;
+}
+
+uint16_t cfg_settings_repaired_first(void)
+{
+    return repaired_first;
 }

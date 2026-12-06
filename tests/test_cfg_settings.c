@@ -463,6 +463,85 @@ void test_block_violating_registry_adopted(void) {
               "замена поля нарушила связь — умолчания целиком");
 }
 
+/* Телеметрия v4: откуда взяты настройки и какие поля заменены. У того,
+   у кого пропала калибровка, должно быть объяснение: чистая память,
+   повреждённый блок, незнакомая версия, нарушенная связь полей или
+   команда сброса — это разные ответы, а не один «умолчания». */
+static uint16_t profile_field_offset(int mode, size_t field) {
+    return (uint16_t)(offsetof(settings_t, profiles)
+                      + (size_t)mode * sizeof(drive_profile_t) + field);
+}
+
+void test_settings_source_reported(void) {
+    printf("--- test_settings_source_reported ---\n");
+    settings_t *m;
+
+    memset(mock_eeprom, 0xFF, sizeof(mock_eeprom));
+    cfg_settings_init();
+    ASSERT_EQ(SETTINGS_SRC_BLANK, cfg_settings_source(), "чистая память: образца нет");
+    ASSERT_EQ(0, cfg_settings_repaired_count(), "заменённых полей нет");
+    ASSERT_EQ(CFG_SETTINGS_NO_FIELD, cfg_settings_repaired_first(), "и первого тоже");
+
+    cfg_settings_get_mutable()->pedal_gas_min = 42;
+    cfg_settings_save();
+    cfg_settings_init();
+    ASSERT_EQ(SETTINGS_SRC_LOADED, cfg_settings_source(), "записанный блок принят как есть");
+    ASSERT_EQ(0, cfg_settings_repaired_count(), "без замен");
+
+    mock_eeprom[10] ^= 0x55;
+    cfg_settings_init();
+    ASSERT_EQ(SETTINGS_SRC_BAD_CRC, cfg_settings_source(), "испорченный байт: CRC");
+
+    memset(mock_eeprom, 0xFF, sizeof(mock_eeprom));
+    mock_eeprom[0] = SETTINGS_MAGIC & 0xFF;
+    mock_eeprom[1] = (SETTINGS_MAGIC >> 8) & 0xFF;
+    mock_eeprom[2] = 99;                    /* версия из будущего */
+    mock_eeprom[3] = 0;
+    cfg_settings_init();
+    ASSERT_EQ(SETTINGS_SRC_BAD_VERSION, cfg_settings_source(), "незнакомая версия");
+
+    mock_eeprom[2] = 2;                     /* версия 2, CRC мусорная */
+    cfg_settings_init();
+    ASSERT_EQ(SETTINGS_SRC_BAD_CRC, cfg_settings_source(),
+              "старый блок с битой CRC: повреждение, а не версия");
+
+    /* Два поля вне границ: оба заменены, первое — с меньшим смещением */
+    memset(mock_eeprom, 0xFF, sizeof(mock_eeprom));
+    cfg_settings_init();
+    m = cfg_settings_get_mutable();
+    m->profiles[DRIVE_MODE_SPORT].decel_rate = 1;
+    m->profiles[DRIVE_MODE_ECO].decel_rate = 1;
+    cfg_settings_save();
+    cfg_settings_init();
+    ASSERT_EQ(SETTINGS_SRC_LOADED, cfg_settings_source(), "блок принят");
+    ASSERT_EQ(2, cfg_settings_repaired_count(), "заменено два поля");
+    ASSERT_EQ(profile_field_offset(DRIVE_MODE_ECO, offsetof(drive_profile_t, decel_rate)),
+              cfg_settings_repaired_first(), "первое из них — decel_rate Eco");
+
+    /* Связь нарушена: блок заменён целиком, отдельных замен нет */
+    memset(mock_eeprom, 0xFF, sizeof(mock_eeprom));
+    cfg_settings_init();
+    m = cfg_settings_get_mutable();
+    m->profiles[DRIVE_MODE_SPORT].brake_rate_min = 2600;   /* выше max 2500 */
+    cfg_settings_save();
+    cfg_settings_init();
+    ASSERT_EQ(SETTINGS_SRC_BAD_RELATION, cfg_settings_source(), "нарушена связь полей");
+    ASSERT_EQ(0, cfg_settings_repaired_count(), "блок отброшен целиком");
+    ASSERT_EQ(CFG_SETTINGS_NO_FIELD, cfg_settings_repaired_first(), "первого замененного нет");
+
+    /* Блок с заменой поля, затем сброс командой: замены забыты */
+    memset(mock_eeprom, 0xFF, sizeof(mock_eeprom));
+    cfg_settings_init();
+    cfg_settings_get_mutable()->profiles[DRIVE_MODE_ECO].decel_rate = 1;
+    cfg_settings_save();
+    cfg_settings_init();
+    ASSERT_EQ(1, cfg_settings_repaired_count(), "одно поле заменено");
+    cfg_settings_reset_defaults();
+    ASSERT_EQ(SETTINGS_SRC_RESET, cfg_settings_source(), "сброс к заводским командой");
+    ASSERT_EQ(0, cfg_settings_repaired_count(), "после сброса замен нет");
+    ASSERT_EQ(CFG_SETTINGS_NO_FIELD, cfg_settings_repaired_first(), "и первого тоже");
+}
+
 /* Блок версии 5 (до политик связи): префикс нынешнего. Калибровка
    сохраняется, политики получают умолчания (ADR-0006). */
 void test_migration_from_v5(void) {
@@ -494,6 +573,7 @@ void test_migration_from_v5(void) {
     cfg_settings_init();
     const settings_t *s = cfg_settings_get();
     ASSERT_EQ(1, cfg_settings_is_loaded_from_eeprom(), "версия 5 мигрирована");
+    ASSERT_EQ(SETTINGS_SRC_MIGRATED, cfg_settings_source(), "источник: перенос старой версии");
     ASSERT_EQ(88, s->pedal_gas_min, "калибровка сохранена");
     ASSERT_EQ(LINK_POLICY_LIMIT_ECO, s->link_lost_policy, "пульт замолчал — по умолчанию только Eco");
     ASSERT_EQ(LINK_POLICY_RELEASE_VIRTUAL, s->remote_lost_policy,
@@ -727,6 +807,7 @@ int main(void) {
     test_adc_map_guarded_at_write();
     test_adc_bad_map_in_eeprom_rejected();
     test_block_violating_registry_adopted();
+    test_settings_source_reported();
     test_migration_from_v3();
     test_background_save_step_rules();
     test_background_save_survives_change_mid_write();
