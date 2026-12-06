@@ -110,6 +110,11 @@ TELEMETRY_FMT = "<BB14HHI6B7HB"
 TELEMETRY_SIZE = struct.calcsize(TELEMETRY_FMT)
 assert TELEMETRY_SIZE == 57, "telemetry_packet_t v4 — 57 байт"
 
+# Команды, которые мост не пересылает, пока не может прочитать телеметрию
+# (прошивка другой версии протокола): вслепую нельзя ни ехать, ни снимать
+# E-STOP, ни писать настройки по смещениям, которые могли поменяться.
+BLIND_REFUSED_COMMANDS = {'setGasVirtual', 'benchOutputs', 'releaseEstop', 'setParam'}
+
 # Маппинг JSON-команд (от веба) в CMD-байты
 COMMAND_MAP = {
     'setGasVirtual':   CMD_SET_GAS_VIRTUAL,
@@ -383,6 +388,7 @@ class EVServer:
         self.clients: Set[WebSocketServerProtocol] = set()
         self.last_telemetry: Optional[dict] = None
         self.telemetry_error: Optional[str] = None   # последний отказ разбора
+        self.refusal_logged = False                   # об отказе пересылки уже сказали
         self.log = logging.getLogger("ev")
 
     # ---- Serial ----
@@ -394,6 +400,12 @@ class EVServer:
                 self.ser = serial.Serial(
                     self.port_name, self.baud, timeout=0.05, write_timeout=0.1)
                 self.log.info(f"Serial opened: {self.port_name} @ {self.baud}")
+                # Порт открыт заново — Nano сброшен по DTR, и что он скажет,
+                # неизвестно. Прежний отказ разбора забывается: если версия
+                # всё ещё не та, первый же кадр сообщит об этом снова. Иначе
+                # дедупликация молчала бы, а вкладка получила бы error=None.
+                self.telemetry_error = None
+                self.refusal_logged = False
                 await self.broadcast_status('connected')
                 return
             except Exception as e:
@@ -456,12 +468,14 @@ class EVServer:
                 # Раз на каждое новое объяснение, а не 10 раз в секунду
                 if str(e) != self.telemetry_error:
                     self.telemetry_error = str(e)
+                    self.last_telemetry = None    # новой вкладке — не старый кадр
                     self.log.warning(str(e))
                     await self.broadcast({'type': 'log', 'message': f'[ТЕЛЕМЕТРИЯ] {e}'})
                     await self.broadcast_status('connected', error=str(e))
                 return
             if self.telemetry_error:
                 self.telemetry_error = None
+                self.refusal_logged = False
                 await self.broadcast_status('connected')
             self.last_telemetry = telem
             await self.broadcast(telem)
@@ -513,6 +527,19 @@ class EVServer:
         cmd_name = msg.get('cmd')
         if not cmd_name or cmd_name not in COMMAND_MAP:
             self.log.warning(f"Unknown command: {cmd_name}")
+            return
+
+        # Телеметрия не читается (прошивка другой версии протокола):
+        # состояние машины не видно, а смещения настроек могут быть
+        # другими. Команды, которые двигают колёса, снимают E-STOP или
+        # пишут настройки, не пересылаются. E-STOP, тормоз и остальное —
+        # пересылаются.
+        if self.telemetry_error and cmd_name in BLIND_REFUSED_COMMANDS:
+            if not self.refusal_logged:
+                self.refusal_logged = True
+                await self.broadcast({'type': 'log', 'message':
+                    f'[МОСТ] газ, стенд, снятие E-STOP и запись настроек не '
+                    f'пересылаются, пока телеметрия не читается: {self.telemetry_error}'})
             return
 
         cmd = COMMAND_MAP[cmd_name]
