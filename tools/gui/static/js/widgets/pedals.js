@@ -14,6 +14,13 @@
  * uart_pedal_timeout_ms (200 мс), — и раньше удерживаемый, но неподвижный
  * ползунок терял педаль через 200 мс (AUDIT W-6). Отпустил ползунок —
  * повтор прекращается, педаль плавно возвращается к нулю.
+ *
+ * Повтор опасен, если страница не заметила отпускания: кнопку отпустили
+ * на другой вкладке, после Alt+Tab или над контекстным меню. Тогда повтор
+ * перебивал бы сторож контроллера и вёз машину без человека у экрана
+ * (ревью PR #38). Поэтому повторяется только наблюдаемое удержание:
+ * указатель захвачен ползунком, основная кнопка нажата, вкладка видна
+ * и в фокусе. Потеря фокуса или скрытие вкладки — педаль сразу в ноль.
  */
 
 const DECAY_MS     = 300;  // длительность плавного возврата к 0
@@ -36,6 +43,7 @@ export class PedalSliderWidget {
     this.lastSendMs = 0;
     this.decayHandle = null;
     this.held = false;          // указатель нажат на ползунке
+    this.pointerId = null;
     this.keepaliveTimer = null;
     this._build();
     this._wireEvents();
@@ -82,21 +90,34 @@ export class PedalSliderWidget {
       this._sendThrottled(v);
     });
 
-    // Держит ли человек ползунок. Отпускание ловится на window: палец или
-    // мышь могли уйти с элемента, а педаль всё равно обязана вернуться.
-    this.$input.addEventListener('pointerdown', () => {
+    // Держит ли человек ползунок. Указатель захватывается ползунком, и
+    // отпускание приходит сюда, даже если мышь ушла с элемента. Захват
+    // может не сработать, поэтому отпускание ловится и на window.
+    this.$input.addEventListener('pointerdown', (e) => {
+      if (e.button !== 0) return;              // только основная кнопка или касание
       this.held = true;
+      this.pointerId = e.pointerId;
+      try { this.$input.setPointerCapture(e.pointerId); } catch (_) { /* без захвата */ }
       this._startKeepalive();
-      const release = () => {
-        window.removeEventListener('pointerup', release);
-        window.removeEventListener('pointercancel', release);
-        this.held = false;
-        this._stopKeepalive();
-        this._startDecay();
-      };
-      window.addEventListener('pointerup', release);
-      window.addEventListener('pointercancel', release);
     });
+    this._onRelease = (e) => {
+      if (this.held && e.pointerId === this.pointerId) this._release();
+    };
+    this._onMove = (e) => {
+      // Кнопка уже не нажата, а отпускания мы не видели: оно случилось там,
+      // где страница его не слышит.
+      if (this.held && e.pointerId === this.pointerId && (e.buttons & 1) === 0) this._release();
+    };
+    this._onFocusLost = () => this._dropNow();
+    this._onVisibility = () => {
+      if (document.visibilityState !== 'visible') this._dropNow();
+    };
+    this.$input.addEventListener('lostpointercapture', this._onRelease);
+    window.addEventListener('pointerup', this._onRelease);
+    window.addEventListener('pointercancel', this._onRelease);
+    window.addEventListener('pointermove', this._onMove);
+    window.addEventListener('blur', this._onFocusLost);
+    document.addEventListener('visibilitychange', this._onVisibility);
 
     // Значение, выставленное с клавиатуры, никто не держит: оно тоже
     // возвращается к нулю, иначе интерфейс показывал бы педаль, которую
@@ -109,9 +130,38 @@ export class PedalSliderWidget {
   _startKeepalive() {
     this._stopKeepalive();
     this.keepaliveTimer = setInterval(() => {
+      // Страница без фокуса или скрытая не видит, держат ли ползунок
+      if (!document.hasFocus() || document.visibilityState !== 'visible') {
+        this._dropNow();
+        return;
+      }
       const v = parseInt(this.$input.value);
       if (this.held && v > 0) this._send(v);
     }, KEEPALIVE_MS);
+  }
+
+  /** Обычное отпускание: повтор прекращается, педаль плавно идёт к нулю */
+  _release() {
+    this.held = false;
+    this.pointerId = null;
+    this._stopKeepalive();
+    this._startDecay();
+  }
+
+  /**
+   * Удержание больше не наблюдается (фокус ушёл, вкладка скрыта): педаль
+   * сразу в ноль. Плавный возврат здесь не годится — анимация в скрытой
+   * вкладке не идёт.
+   */
+  _dropNow() {
+    const wasActive = this.held || this.decayHandle || parseInt(this.$input.value) > 0;
+    this.held = false;
+    this.pointerId = null;
+    this._stopKeepalive();
+    this._cancelDecay();
+    if (!wasActive) return;
+    this._setLocal(0);
+    this._send(0);
   }
 
   _stopKeepalive() {
@@ -198,6 +248,11 @@ export class PedalSliderWidget {
   destroy() {
     this._cancelDecay();
     this._stopKeepalive();
+    window.removeEventListener('pointerup', this._onRelease);
+    window.removeEventListener('pointercancel', this._onRelease);
+    window.removeEventListener('pointermove', this._onMove);
+    window.removeEventListener('blur', this._onFocusLost);
+    document.removeEventListener('visibilitychange', this._onVisibility);
     this._unsubscribe?.();
   }
 }
