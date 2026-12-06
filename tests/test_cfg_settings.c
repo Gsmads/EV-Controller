@@ -12,6 +12,8 @@
 #include "../firmware/cfg_settings.h"
 #include "../firmware/cfg_params.h"
 #include "../firmware/util_crc.h"
+#include "../firmware/cfg_board.h"
+#include "../firmware/svc_pedals.h"
 
 static int pass = 0, fail = 0;
 #define ASSERT(cond, msg) do { if (cond) pass++; else { printf("  FAIL: %s\n", msg); fail++; } } while(0)
@@ -410,6 +412,22 @@ void test_block_violating_registry_adopted(void) {
               "Failsafe: тормоз 200 заменён 1500");
     ASSERT_EQ(300, cfg_settings_get_profile(DRIVE_MODE_FAILSAFE)->brake_rate_min,
               "Failsafe: и нижний темп тормоза тоже");
+
+#if !BOARD_BRAKE_COMBINATOR_ANY
+    /* Блок отладочной сборки в рабочей прошивке: тормоз возвращается к MAX,
+       калибровка остаётся (REVIEW строка 7) */
+    memset(mock_eeprom, 0xFF, sizeof(mock_eeprom));
+    cfg_settings_init();
+    m = cfg_settings_get_mutable();
+    m->pedal_gas_min = 111;
+    m->brake_combinator = PEDAL_COMBINE_PHYSICAL_ONLY;
+    cfg_settings_save();
+    cfg_settings_init();
+    ASSERT_EQ(1, cfg_settings_is_loaded_from_eeprom(), "блок отладочной сборки принят");
+    ASSERT_EQ(PEDAL_COMBINE_MAX, cfg_settings_get()->brake_combinator,
+              "комбинатор тормоза вернулся к MAX");
+    ASSERT_EQ(111, cfg_settings_get()->pedal_gas_min, "калибровка осталась");
+#endif
 
     /* Связь нарушена: какая сторона верна, не угадать — умолчания целиком */
     memset(mock_eeprom, 0xFF, sizeof(mock_eeprom));

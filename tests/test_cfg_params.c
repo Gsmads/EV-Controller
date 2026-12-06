@@ -18,6 +18,7 @@
 #include "../firmware/cfg_settings.h"
 #include "../firmware/cfg_params.h"
 #include "../firmware/svc_pedals.h"
+#include "../firmware/cfg_board.h"
 
 static int pass = 0, fail = 0;
 #define ASSERT_EQ(a, b, msg) do { if ((a)==(b)) pass++; else { printf("  FAIL: %s (exp=%d got=%d)\n", msg, (int)(a), (int)(b)); fail++; } } while(0)
@@ -269,6 +270,30 @@ void test_pedal_calibration_order(void) {
               "газ: холловая педаль в покое 0,8 В — принята");
 }
 
+void test_brake_combinator_max_only(void) {
+    printf("--- test_brake_combinator_max_only ---\n");
+    fresh();
+    /* Решение REVIEW строка 7: в машине тормоз — всегда сильнейший из двух.
+       UART_PRIORITY даёт лёгкому тормозу из веба перебить полный тормоз
+       ребёнка, PHYSICAL_ONLY отнимает тормоз у родителя, UART_ONLY —
+       у ребёнка. Все пять — только в отладочной сборке. */
+#if BOARD_BRAKE_COMBINATOR_ANY
+    ASSERT_EQ(PARAM_OK, set_u8(offsetof(settings_t, brake_combinator), PEDAL_COMBINE_UART_ONLY),
+              "отладочная сборка: любой комбинатор тормоза");
+#else
+    for (uint8_t c = PEDAL_COMBINE_ADDITIVE_CLAMP; c < PEDAL_COMBINE_COUNT; c++) {
+        char msg[128];
+        snprintf(msg, sizeof(msg), "комбинатор тормоза %u в рабочей сборке — отказ", (unsigned)c);
+        ASSERT_EQ(PARAM_OUT_OF_RANGE, set_u8(offsetof(settings_t, brake_combinator), c), msg);
+    }
+    ASSERT_EQ(PEDAL_COMBINE_MAX, cfg_settings_get()->brake_combinator, "тормоз остался MAX");
+#endif
+    ASSERT_EQ(PARAM_OK, set_u8(offsetof(settings_t, brake_combinator), PEDAL_COMBINE_MAX),
+              "MAX допустим всегда");
+    ASSERT_EQ(PARAM_OK, set_u8(offsetof(settings_t, gas_combinator), PEDAL_COMBINE_UART_ONLY),
+              "газ — любой: газ, отнятый у ребёнка, машину не разгонит");
+}
+
 void test_defaults_pass_registry(void) {
     printf("--- test_defaults_pass_registry ---\n");
     fresh();
@@ -441,6 +466,7 @@ int main(void) {
     test_brake_rate_order();
     test_deadzone_below_ceiling();
     test_pedal_calibration_order();
+    test_brake_combinator_max_only();
     test_defaults_pass_registry();
     test_readonly_padding();
     test_unknown_offset();

@@ -163,9 +163,13 @@ static const param_desc_t UTIL_ROM scalar_params[] = {
       0, BOARD_595_LAYOUT_CONFIRMED ? 3 : 0 },
 
     /* --- Комбинаторы педалей (ADR-0004). Решают, чья педаль действует:
-       смена на ходу может отнять у родителя удерживаемый тормоз --- */
+       смена на ходу может отнять у родителя удерживаемый тормоз. Тормоз
+       в машине — только MAX (BOARD_BRAKE_COMBINATOR_ANY): иначе одна
+       сторона ослабляет тормоз другой. Газ — любой: газ, отнятый у
+       ребёнка, машину не разгонит --- */
     { 0x0801, S(gas_combinator),   PARAM_U8, STOP_ONLY, 0, PEDAL_COMBINE_COUNT - 1 },
-    { 0x0802, S(brake_combinator), PARAM_U8, STOP_ONLY, 0, PEDAL_COMBINE_COUNT - 1 },
+    { 0x0802, S(brake_combinator), PARAM_U8, STOP_ONLY, 0,
+      BOARD_BRAKE_COMBINATOR_ANY ? PEDAL_COMBINE_COUNT - 1 : PEDAL_COMBINE_MAX },
 
     /* --- UART (ADR-0016, ADR-0019) --- */
     { 0x0901, S(uart_baud_code),  PARAM_U8, PARAM_FLAG_NONE, 0, UART_BAUD_CODE_COUNT - 1 },
