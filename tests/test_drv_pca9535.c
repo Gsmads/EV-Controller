@@ -124,6 +124,27 @@ void test_inputs_unknown_on_failure(void) {
     ASSERT_EQ(1, drv_pca9535_fault_count(), "отказ посчитан");
 }
 
+/* Телеметрия v4 показывает входы разъёмов панели как прочитаны: при
+   подключении рычага (HARDWARE_BRINGUP П-7) видно, какой вход замкнут,
+   и не нужно второго обмена по I2C ради телеметрии. */
+void test_last_inputs_kept_for_telemetry(void) {
+    printf("--- test_last_inputs_kept_for_telemetry ---\n");
+    reset_model();
+    drv_pca9535_init();
+    ASSERT_EQ(0xFF, drv_pca9535_last_inputs(), "до первого чтения: все входы разомкнуты");
+    panel = 0xF7;                       /* замкнут IO1_3 */
+    uint8_t in;
+    (void)drv_pca9535_read_inputs(&in);
+    ASSERT_EQ(0xF7, drv_pca9535_last_inputs(), "последнее удачное чтение");
+    panel = 0x00;
+    fail_next = 1;
+    (void)drv_pca9535_read_inputs(&in);
+    ASSERT_EQ(0xF7, drv_pca9535_last_inputs(),
+              "неудачное чтение не подменяет данные: свежесть показывает связь");
+    drv_pca9535_init();
+    ASSERT_EQ(0xFF, drv_pca9535_last_inputs(), "настройка заново забывает прочитанное");
+}
+
 void test_check_restores_after_chip_reset(void) {
     printf("--- test_check_restores_after_chip_reset ---\n");
     /* Реле на +5 В просадили питание, и PCA9535 сбросилась (AUDIT H-9):
@@ -191,6 +212,7 @@ int main(void) {
     test_init_never_pulses_relays();
     test_outputs_land_on_relay_pins();
     test_inputs_unknown_on_failure();
+    test_last_inputs_kept_for_telemetry();
     test_check_restores_after_chip_reset();
     test_lost_write_retried_by_check();
     test_missing_chip_is_a_fault_not_a_hang();

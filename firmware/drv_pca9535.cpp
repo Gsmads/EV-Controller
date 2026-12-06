@@ -8,6 +8,7 @@
 static uint8_t        wanted_out;     /* заданные выходы порта 0 */
 static pca9535_link_t link_state = PCA9535_LINK_UNKNOWN;
 static uint16_t       faults;
+static uint8_t        last_in = 0xFF; /* входы порта 1, последнее удачное чтение */
 
 /** Учесть исход обмена. */
 static uint8_t note(uint8_t st)
@@ -35,6 +36,7 @@ static uint8_t configure(void)
 uint8_t drv_pca9535_init(void)
 {
     wanted_out = 0;            /* все реле выключены */
+    last_in    = 0xFF;         /* ничего не прочитано */
     return note(configure());
 }
 
@@ -53,8 +55,16 @@ uint8_t drv_pca9535_read_inputs(uint8_t *bits)
 {
     uint8_t v;
     uint8_t st = note(hal_i2c_read_reg(PCA9535_ADDR, PCA9535_REG_INPUT1, &v));
-    if (st == HAL_I2C_OK) *bits = v;
+    if (st == HAL_I2C_OK) {
+        *bits   = v;
+        last_in = v;
+    }
     return st;
+}
+
+uint8_t drv_pca9535_last_inputs(void)
+{
+    return last_in;
 }
 
 uint8_t drv_pca9535_check(void)
