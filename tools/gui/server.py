@@ -108,6 +108,9 @@ COMMAND_MAP = {
     'resetDefaults':   CMD_RESET_DEFAULTS,
     'resetOdometer':   CMD_RESET_ODOMETER,
     'getTelemetry':    CMD_GET_TELEMETRY,
+    # Прошивка пока отвечает NACK 0x05 «не реализовано»; без строки здесь
+    # мост молча выбрасывал команду, и веб не получал вообще ничего
+    'setTelemRate':    CMD_SET_TELEM_RATE,
     'ping':            CMD_PING,
 }
 
