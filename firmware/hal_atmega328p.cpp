@@ -457,8 +457,28 @@ ISR(TIMER0_OVF_vect)
     timer0_millis = ms;
 }
 
+/* Причина последнего сброса: биты HAL_RESET_*, снимаются один раз при
+   старте (hal_system_reset_cause). */
+static uint8_t reset_cause;
+
 void hal_system_init(void)
 {
+    /* Причина сброса — до всего остального. MCUSR очищается: старый
+       загрузчик его не трогает, и флаги копились бы. Очистка WDRF
+       watchdog не выключает и не включает: WDE в WDTCSR не меняется
+       (S-10, ADR-0022). Образец .noinit проверяется раньше, чем
+       svc_safety_init() его перепишет. */
+    uint8_t mcusr = MCUSR;
+    MCUSR = 0;
+    uint8_t cause = 0;
+    if (mcusr & (1 << PORF))  cause |= HAL_RESET_POWER_ON;
+    if (mcusr & (1 << EXTRF)) cause |= HAL_RESET_EXTERNAL;
+    if (mcusr & (1 << BORF))  cause |= HAL_RESET_BROWN_OUT;
+    if (mcusr & (1 << WDRF))  cause |= HAL_RESET_WATCHDOG;
+    uint8_t kept;
+    if (hal_system_retained_read(&kept)) cause |= HAL_RESET_RAM_KEPT;
+    reset_cause = cause;
+
     /* Timer0: обычный режим счёта, предделитель 64, прерывание переполнения.
        Timer1 занят ШИМ моторов, Timer2 свободен. */
     TCCR0A = 0;
@@ -472,6 +492,11 @@ void hal_system_init(void)
     timer0_millis_frac_us = 0;
 
     sei();
+}
+
+uint8_t hal_system_reset_cause(void)
+{
+    return reset_cause;
 }
 
 uint32_t hal_system_millis(void)
