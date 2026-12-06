@@ -37,8 +37,11 @@ uint8_t hal_nvm_read_byte(uint16_t addr) {
 }
 
 static int mock_byte_writes;
+static int mock_last_addr = -1;     /* куда была последняя побайтовая запись */
 void hal_nvm_write_byte(uint16_t addr, uint8_t data) {
-    if (addr < sizeof(mock_eeprom)) { mock_eeprom[addr] = data; mock_byte_writes++; }
+    if (addr < sizeof(mock_eeprom)) {
+        mock_eeprom[addr] = data; mock_byte_writes++; mock_last_addr = addr;
+    }
 }
 
 /* Готовность памяти: 0 — прошлая запись ещё идёт (3,3 мс на AVR) */
@@ -602,6 +605,38 @@ void test_background_save_survives_change_mid_write(void) {
     ASSERT_EQ(77, cfg_settings_get()->motor_deadzone, "и в нём новое значение");
 }
 
+/* Ревью PR #39: образ записан и сверен, CRC посчитан — дальше два шага
+   пишут его байты. Если настройку поменяли в эти два такта, CRC
+   подтверждал старое состояние: новое значение терялось, а ACK на SAVE
+   уходил. На машине окно — 20 мс. */
+void test_change_during_crc_phase_is_saved(void) {
+    printf("--- test_change_during_crc_phase_is_saved ---\n");
+    const int crc_addr = (int)(SETTINGS_EEPROM_OFFSET + 4 + sizeof(settings_t));
+    uint8_t dz = 40;
+    memset(mock_eeprom, 0xFF, sizeof(mock_eeprom));
+    cfg_settings_init();
+    ASSERT_EQ(0, cfg_settings_set_field((uint16_t)offsetof(settings_t, motor_deadzone), &dz, 1),
+              "до записи: 40");
+    cfg_settings_save_start();
+    mock_last_addr = -1;
+    int steps = 0;
+    while (cfg_settings_save_busy() && mock_last_addr != crc_addr && steps < 2000) {
+        cfg_settings_save_step(); steps++;
+    }
+    ASSERT_EQ(crc_addr, mock_last_addr, "дошли до первого байта CRC");
+    ASSERT_EQ(1, cfg_settings_save_busy(), "второй байт CRC ещё не записан");
+
+    dz = 77;
+    ASSERT_EQ(0, cfg_settings_set_field((uint16_t)offsetof(settings_t, motor_deadzone), &dz, 1),
+              "настройка меняется между байтами CRC");
+    steps = 0;
+    while (cfg_settings_save_busy() && steps < 2000) { cfg_settings_save_step(); steps++; }
+    ASSERT(steps < 2000, "запись кончилась");
+    cfg_settings_init();
+    ASSERT_EQ(1, cfg_settings_is_loaded_from_eeprom(), "блок целый");
+    ASSERT_EQ(77, cfg_settings_get()->motor_deadzone, "записано состояние на конец записи — 77, а не 40");
+}
+
 int main(void) {
     printf("=========================================\n");
     printf("  cfg_settings Unit Tests\n");
@@ -628,6 +663,7 @@ int main(void) {
     test_migration_from_v3();
     test_background_save_step_rules();
     test_background_save_survives_change_mid_write();
+    test_change_during_crc_phase_is_saved();
     printf("\n=========================================\n");
     printf("  Results: %d passed, %d failed\n", pass, fail);
     printf("=========================================\n");

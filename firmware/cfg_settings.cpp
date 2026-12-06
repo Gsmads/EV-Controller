@@ -549,7 +549,16 @@ void cfg_settings_save_step(void)
         return;
     }
 
-    /* SAVE_CRC: два байта, по одному за шаг */
+    /* SAVE_CRC: два байта, по одному за шаг. Перед каждым — та же сверка:
+       CRC посчитан по состоянию на конец записи образа, и настройку,
+       поменянную в эти два такта, он бы не подтвердил — новое значение
+       потерялось бы, а ACK на SAVE ушёл (ревью PR #39). Сверка — чтение
+       ~200 байт EEPROM, доли миллисекунды, и только в эти два такта. */
+    if (!image_matches()) {
+        save_phase = SAVE_DATA;
+        save_pos   = 0;
+        return;
+    }
     uint16_t addr = (uint16_t)(EEPROM_CRC_OFFSET + save_pos);
     uint8_t b = (save_pos == 0) ? (uint8_t)(save_crc & 0xFF) : (uint8_t)(save_crc >> 8);
     if (hal_nvm_read_byte(addr) != b) {
