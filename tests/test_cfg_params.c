@@ -221,6 +221,21 @@ void test_pedal_watchdog_bounds(void) {
  *  с соседями. Отказ — PARAM_RELATION, поле остаётся прежним.
  * ==================================================================== */
 
+void test_link_policy_bounds(void) {
+    printf("--- test_link_policy_bounds ---\n");
+    fresh();
+    /* Пульт шлёт LINK_STATUS раз в 200 мс: сторож короче двух периодов
+       даёт ложные потери; сверху — отказ замечен не позже 2 с. */
+    edge_u16(offsetof(settings_t, uart_timeout_ms), 399, 400,
+             "uart_timeout_ms: не короче двух периодов LINK_STATUS");
+    edge_u16(offsetof(settings_t, uart_timeout_ms), 2001, 2000,
+             "uart_timeout_ms: отказ пульта замечен не позже 2 с");
+    ASSERT_EQ(PARAM_OK, set_u8(offsetof(settings_t, link_lost_policy), LINK_POLICY_STOP),
+              "политика STOP допустима");
+    ASSERT_EQ(PARAM_OUT_OF_RANGE, set_u8(offsetof(settings_t, remote_lost_policy), LINK_POLICY_COUNT),
+              "политики за пределом перечисления нет");
+}
+
 void test_brake_rate_order(void) {
     printf("--- test_brake_rate_order ---\n");
     fresh();
@@ -468,6 +483,7 @@ int main(void) {
     test_pedal_filter_floor();
     test_pwm_frequency_passport();
     test_pedal_watchdog_bounds();
+    test_link_policy_bounds();
     test_brake_rate_order();
     test_deadzone_below_ceiling();
     test_pedal_calibration_order();

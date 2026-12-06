@@ -162,6 +162,9 @@ void test_set_field(void) {
 void test_settings_size(void) {
     printf("--- test_settings_size ---\n");
     uint16_t sz = cfg_settings_get_size();
+    /* Таблица размеров прошлых версий держит миграцию: v6 — это v5 плюс
+       два байта политик связи. Разъедется — миграция прочтёт не то. */
+    ASSERT_EQ(SETTINGS_SIZE_V5 + 2, sz, "v6 = v5 + два байта политик связи");
     printf("  INFO: settings_t size = %u bytes\n", sz);
     /* Must fit in EEPROM with header + CRC */
     ASSERT(sz + 4 + 2 <= 1024, "settings + header + crc fits in 1KB EEPROM");
@@ -459,6 +462,43 @@ void test_block_violating_registry_adopted(void) {
               "замена поля нарушила связь — умолчания целиком");
 }
 
+/* Блок версии 5 (до политик связи): префикс нынешнего. Калибровка
+   сохраняется, политики получают умолчания (ADR-0006). */
+void test_migration_from_v5(void) {
+    printf("--- test_migration_from_v5 ---\n");
+    /* Годный блок v5 берём из умолчаний: шаблон «i & 0xFF» реестр
+       теперь правит по полям, а здесь проверяется сама миграция. */
+    memset(mock_eeprom, 0xFF, sizeof(mock_eeprom));
+    cfg_settings_init();
+    uint8_t v5[SETTINGS_SIZE_V5];
+    memcpy(v5, cfg_settings_get(), SETTINGS_SIZE_V5);
+    v5[0] = 88; v5[1] = 0;            /* pedal_gas_min = 88 */
+
+    const uint16_t DATA_OFF = 4;
+    memset(mock_eeprom, 0xFF, sizeof(mock_eeprom));
+    mock_eeprom[0] = SETTINGS_MAGIC & 0xFF;
+    mock_eeprom[1] = (SETTINGS_MAGIC >> 8) & 0xFF;
+    mock_eeprom[2] = 5;
+    mock_eeprom[3] = 0;
+    memcpy(mock_eeprom + DATA_OFF, v5, SETTINGS_SIZE_V5);
+    uint16_t crc = 0xFFFF;
+    crc = util_crc16_update(crc, (uint8_t)(SETTINGS_MAGIC & 0xFF));
+    crc = util_crc16_update(crc, (uint8_t)(SETTINGS_MAGIC >> 8));
+    crc = util_crc16_update(crc, 5);
+    crc = util_crc16_update(crc, 0);
+    for (uint16_t i = 0; i < SETTINGS_SIZE_V5; i++) crc = util_crc16_update(crc, v5[i]);
+    mock_eeprom[DATA_OFF + SETTINGS_SIZE_V5]     = (uint8_t)(crc & 0xFF);
+    mock_eeprom[DATA_OFF + SETTINGS_SIZE_V5 + 1] = (uint8_t)(crc >> 8);
+
+    cfg_settings_init();
+    const settings_t *s = cfg_settings_get();
+    ASSERT_EQ(1, cfg_settings_is_loaded_from_eeprom(), "версия 5 мигрирована");
+    ASSERT_EQ(88, s->pedal_gas_min, "калибровка сохранена");
+    ASSERT_EQ(LINK_POLICY_LIMIT_ECO, s->link_lost_policy, "пульт замолчал — по умолчанию только Eco");
+    ASSERT_EQ(LINK_POLICY_RELEASE_VIRTUAL, s->remote_lost_policy,
+              "телефон отключился — по умолчанию снять виртуальные педали");
+}
+
 /* Блок версии 3: v2 плюс четыре байта параметров UART. Проверяем, что
    обобщённая миграция тянет и его, а не только версию 2. */
 void test_migration_from_v3(void) {
@@ -679,6 +719,7 @@ int main(void) {
     test_migration_rejects_corrupt_v2();
     test_migration_unknown_version();
     test_migration_from_v4();
+    test_migration_from_v5();
     test_adc_defaults();
     test_adc_validation();
     test_adc_i2c_channels_reserved();

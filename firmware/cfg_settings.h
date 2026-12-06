@@ -28,7 +28,7 @@
  * ==================================================================== */
 
 #define SETTINGS_MAGIC          0x4556  /* "EV" */
-#define SETTINGS_VERSION        5       /* v5: геометрия колеса и энкодера (ADR-0023) */
+#define SETTINGS_VERSION        6       /* v6: политики потери связи (ADR-0006) */
 
 /* Биты settings_t.motor_fwd_dir_high */
 #define MOTOR_FWD_DIR_HIGH_LEFT   0x01
@@ -44,6 +44,17 @@
 #define SETTINGS_SIZE_V2        182     /* слоистые педали */
 #define SETTINGS_SIZE_V3        186     /* + параметры UART */
 #define SETTINGS_SIZE_V4        191     /* + каналы АЦП */
+#define SETTINGS_SIZE_V5        195     /* + геометрия колеса и энкодера */
+
+/** Что делать при потере связи (ADR-0006). Номера хранятся в EEPROM
+    и не меняются. */
+typedef enum {
+    LINK_POLICY_IGNORE          = 0,  /**< ничего */
+    LINK_POLICY_RELEASE_VIRTUAL = 1,  /**< снять виртуальные педали сразу */
+    LINK_POLICY_LIMIT_ECO       = 2,  /**< ехать можно, но только в Eco */
+    LINK_POLICY_STOP            = 3,  /**< остановиться и стоять, пока связи нет */
+    LINK_POLICY_COUNT
+} link_policy_t;
 
 #define SETTINGS_EEPROM_OFFSET  0       /* Начальный адрес в EEPROM */
 
@@ -206,6 +217,13 @@ typedef struct __attribute__((packed)) {
        (ADR-0017). Умолчания берутся из cfg_board.h. */
     uint16_t encoder_pulses_per_rev;
     uint16_t wheel_diameter_mm;
+
+    /* --- Потеря связи (v6), ADR-0006 ---
+       Пульт — ESP32 или мост: он шлёт LINK_STATUS раз в 200 мс. Политики
+       действуют, только если пульт хоть раз был на связи с включения:
+       машина без ESP32 не «теряет связь» вечно. */
+    uint8_t  link_lost_policy;      /**< link_policy_t: пульт замолчал дольше uart_timeout_ms */
+    uint8_t  remote_lost_policy;    /**< link_policy_t: телефон или вкладка отключились от пульта */
 
 } settings_t;
 

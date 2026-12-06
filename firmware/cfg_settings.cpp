@@ -186,7 +186,7 @@ static void fill_defaults(settings_t *s)
     s->current_limit_time_ms = 3000;    /* 3 сек до аварийного */
 
     /* --- Watchdog RS485 --- */
-    s->uart_timeout_ms = 500;           /* 500 мс без связи → failsafe */
+    s->uart_timeout_ms = 500;           /* пульт молчит 500 мс — связь потеряна */
 
     /* --- Электронный дифференциал --- */
     s->diff_enabled = 0;                /* Выключен по умолчанию */
@@ -225,6 +225,12 @@ static void fill_defaults(settings_t *s)
        оборот ожидается скорее 30-70, чем 12. */
     s->encoder_pulses_per_rev = ENCODER_PULSES_PER_REV;
     s->wheel_diameter_mm      = WHEEL_DIAMETER_MM;
+
+    /* --- Потеря связи (v6), ADR-0006, решение владельца 06.12.2026 ---
+       Телефон отключился — снять виртуальные педали; пульт замолчал —
+       ехать только в Eco. */
+    s->link_lost_policy   = LINK_POLICY_LIMIT_ECO;
+    s->remote_lost_policy = LINK_POLICY_RELEASE_VIRTUAL;
 }
 
 uint8_t cfg_settings_validate_adc(const settings_t *s)
@@ -314,6 +320,7 @@ static uint16_t size_of_version(uint8_t version)
         case 2: return SETTINGS_SIZE_V2;
         case 3: return SETTINGS_SIZE_V3;
         case 4: return SETTINGS_SIZE_V4;
+        case 5: return SETTINGS_SIZE_V5;
         case SETTINGS_VERSION: return sizeof(settings_t);
         default: return 0;
     }

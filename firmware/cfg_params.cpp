@@ -70,6 +70,9 @@
    кадрами, и родительский тормоз мигает. Сверху — обещание: веб,
    замолчавший с газом, ведёт машину не дольше секунды. */
 #define PEDAL_REPEAT_MS         100
+/* Пульт (ESP32 или мост) шлёт LINK_STATUS раз в 200 мс (ESP32_CONTRACT §3) */
+#define LINK_STATUS_PERIOD_MS   200
+#define LINK_LOST_DETECT_MAX_MS 2000
 #define PEDAL_TIMEOUT_MIN_MS    (2 * PEDAL_REPEAT_MS)
 #define PEDAL_TIMEOUT_MAX_MS    1000
 
@@ -148,9 +151,12 @@ static const param_desc_t UTIL_ROM scalar_params[] = {
     { 0x0402, S(current_limit_hard_ma), PARAM_U16, PARAM_FLAG_NONE, 0, CURRENT_MAX_MA },
     { 0x0403, S(current_limit_time_ms), PARAM_U16, PARAM_FLAG_TYPE_MAX, 0, 65535 },
 
-    /* --- Таймауты связи. uart_timeout_ms пока никто не читает: его смысл
-       задаст политика потери связи (ADR-0006), тогда и границы --- */
-    { 0x0501, S(uart_timeout_ms),       PARAM_U16, PARAM_FLAG_TYPE_MAX, 1, 65535 },
+    /* --- Таймауты связи. uart_timeout_ms — сколько молчит пульт, прежде
+       чем связь считается потерянной (ADR-0006). Пульт шлёт LINK_STATUS
+       раз в 200 мс: короче двух периодов — ложные потери; сверху —
+       обещание: отказ пульта замечен не позже 2 с --- */
+    { 0x0501, S(uart_timeout_ms),       PARAM_U16, PARAM_FLAG_NONE,
+                                        2 * LINK_STATUS_PERIOD_MS, LINK_LOST_DETECT_MAX_MS },
     { 0x0502, S(uart_pedal_timeout_ms), PARAM_U16, PARAM_FLAG_NONE,
                                         PEDAL_TIMEOUT_MIN_MS, PEDAL_TIMEOUT_MAX_MS },
 
@@ -197,6 +203,10 @@ static const param_desc_t UTIL_ROM scalar_params[] = {
        на машине. */
     { 0x0B01, S(encoder_pulses_per_rev), PARAM_U16, PARAM_FLAG_TYPE_MAX, 1, ENCODER_PPR_MAX },
     { 0x0B02, S(wheel_diameter_mm),      PARAM_U16, PARAM_FLAG_TYPE_MAX, 1, WHEEL_DIAMETER_MM_MAX },
+
+    /* --- Потеря связи (v6), ADR-0006 --- */
+    { 0x0C01, S(link_lost_policy),   PARAM_U8, PARAM_FLAG_NONE, 0, LINK_POLICY_COUNT - 1 },
+    { 0x0C02, S(remote_lost_policy), PARAM_U8, PARAM_FLAG_NONE, 0, LINK_POLICY_COUNT - 1 },
 };
 
 #define SCALAR_PARAM_COUNT ((uint8_t)(sizeof(scalar_params) / sizeof(scalar_params[0])))
