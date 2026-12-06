@@ -64,72 +64,16 @@ test_app_protocol: test_app_protocol.c $(FW)/app_protocol.cpp $(FW)/svc_safety.c
 
 # --- Run all ---
 
+# Каждый тест из TESTS запускается: перечислять их здесь второй раз нельзя,
+# иначе новый тест можно забыть, и CI будет зелёным, не запуская его.
 run: all
-	@echo ""
-	@echo "============================================"
-	@echo "  Running test_util_math"
-	@echo "============================================"
-	@./test_util_math
-	@echo ""
-	@echo "============================================"
-	@echo "  Running test_cfg_settings"
-	@echo "============================================"
-	@./test_cfg_settings
-	@echo ""
-	@echo "============================================"
-	@echo "  Running test_svc_ramp"
-	@echo "============================================"
-	@./test_svc_ramp
-	@echo ""
-	@echo "============================================"
-	@echo "  Running test_util_ring"
-	@echo "============================================"
-	@./test_util_ring
-	@echo ""
-	@echo "============================================"
-	@echo "  Running test_svc_speed"
-	@echo "============================================"
-	@./test_svc_speed
-	@echo ""
-	@echo "============================================"
-	@echo "  Running test_svc_pedals"
-	@echo "============================================"
-	@./test_svc_pedals
-	@echo ""
-	@echo "============================================"
-	@echo "  Running test_cfg_params"
-	@echo "============================================"
-	@./test_cfg_params
-	@echo ""
-	@echo "============================================"
-	@echo "  Running test_util_cobs"
-	@echo "============================================"
-	@./test_util_cobs
-	@echo ""
-	@echo "============================================"
-	@echo "  Running test_app_protocol"
-	@echo "============================================"
-	@./test_app_protocol
-	@echo ""
-	@echo "============================================"
-	@echo "  Running test_drv_hc595"
-	@echo "============================================"
-	@./test_drv_hc595
-	@echo ""
-	@echo "============================================"
-	@echo "  Running test_svc_motor"
-	@echo "============================================"
-	@./test_svc_motor
-	@echo ""
-	@echo "============================================"
-	@echo "  Running test_svc_safety"
-	@echo "============================================"
-	@./test_svc_safety
-	@echo ""
-	@echo "============================================"
-	@echo "  Running test_app_control"
-	@echo "============================================"
-	@./test_app_control
+	@set -e; for t in $(TESTS); do \
+		echo ""; \
+		echo "============================================"; \
+		echo "  Running $$t"; \
+		echo "============================================"; \
+		./$$t; \
+	done
 	@echo ""
 	@echo "============================================"
 	@echo "  All tests completed."
