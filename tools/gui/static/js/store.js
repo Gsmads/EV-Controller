@@ -27,8 +27,8 @@ export class Store {
         speedRpmL: 0,
         speedRpmR: 0,
         speedKmhX10: 0,
-        currentMaL: 0,
-        currentMaR: 0,
+        currentMaL: null,      // null — «нет данных» (датчиков тока ещё нет)
+        currentMaR: null,
         driveMode: 0,
         faults: 0,
         uptimeMs: 0,

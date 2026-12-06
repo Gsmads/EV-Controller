@@ -897,7 +897,9 @@ void test_telemetry_at_power_on(void) {
     ASSERT_EQ(0, t.pca9535_faults, "отказов PCA9535 нет");
     ASSERT_EQ(0, t.pulses_l, "импульсов нет");
     ASSERT_EQ(10, t.longest_step_ms, "самый длинный такт 10 мс");
-    ASSERT_EQ(0, t.current_ma_l, "ток: заглушка (B-4)");
+    ASSERT_EQ(TLM_CURRENT_NO_DATA, t.current_ma_l,
+              "датчиков тока нет — «нет данных», а не ноль (AUDIT T-12)");
+    ASSERT_EQ(TLM_CURRENT_NO_DATA, t.current_ma_r, "и справа");
     ASSERT_TRUE(t.uptime_ms == now_ms, "uptime — время MCU");
 }
 

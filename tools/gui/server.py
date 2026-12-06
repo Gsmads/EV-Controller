@@ -271,8 +271,9 @@ def parse_telemetry(payload: bytes) -> dict:
         "speedRpmL":       rpm_l,
         "speedRpmR":       rpm_r,
         "speedKmhX10":     kmh_x10,
-        "currentMaL":      cur_l,
-        "currentMaR":      cur_r,
+        # 0xFFFF — «нет данных» (TLM_CURRENT_NO_DATA): датчиков тока ещё нет
+        "currentMaL":      None if cur_l == 0xFFFF else cur_l,
+        "currentMaR":      None if cur_r == 0xFFFF else cur_r,
         "faults":          faults,
         "uptimeMs":        uptime_ms,
         # state (TLM_STATE_*)

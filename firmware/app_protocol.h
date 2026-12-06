@@ -134,7 +134,7 @@ typedef struct __attribute__((packed)) {
     uint16_t speed_rpm_r;        /* 22 */
     uint16_t speed_kmh_x10;      /* 24 */
 
-    /* Токи (заглушка до защиты по току, AUDIT T-12) */
+    /* Токи: TLM_CURRENT_NO_DATA, пока нет защиты по току (AUDIT T-12) */
     uint16_t current_ma_l;       /* 26 */
     uint16_t current_ma_r;       /* 28 */
 
@@ -159,6 +159,10 @@ typedef struct __attribute__((packed)) {
     uint16_t pulses_r;           /* 54: импульсы правого колеса */
     uint8_t  longest_step_ms;    /* 56: самый длинный такт, 255 — и длиннее */
 } telemetry_packet_t;
+
+/** Ток мотора неизвестен: датчика нет или он не читается. Ноль был бы
+    неотличим от «мотор не потребляет» (CLAUDE.md §7, AUDIT T-12). */
+#define TLM_CURRENT_NO_DATA      0xFFFFu
 
 /* Поле state */
 #define TLM_STATE_SAFETY_MASK    0x03u  /**< safety_state_t: 0 LOCKED, 1 DRIVE, 2 ESTOP */

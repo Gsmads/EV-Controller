@@ -100,9 +100,11 @@ void app_telemetry_fill(telemetry_packet_t *t)
     t->speed_rpm_r   = svc_speed_get_rpm(SPEED_WHEEL_RIGHT);
     t->speed_kmh_x10 = svc_speed_get_kmh_x10();
 
-    /* Токи — заглушка до защиты по току (заход 3, AUDIT T-12) */
-    t->current_ma_l = 0;
-    t->current_ma_r = 0;
+    /* Токи: датчиков в прошивке ещё нет (защита по току — заход 3).
+       «Нет данных», а не ноль: ноль выглядел бы как «мотор стоит»
+       (AUDIT T-12). */
+    t->current_ma_l = TLM_CURRENT_NO_DATA;
+    t->current_ma_r = TLM_CURRENT_NO_DATA;
 
     t->faults    = app_control_get_faults();
     t->uptime_ms = hal_system_millis();
