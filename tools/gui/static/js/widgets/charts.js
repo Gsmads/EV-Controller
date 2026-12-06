@@ -46,13 +46,26 @@ export class ChartsWidget {
     this.container = container;
     this.store = store;
     this.charts = [];
-    if (typeof Chart === 'undefined') {
-      // Chart.js грузится с CDN и без интернета недоступен. Это не повод
-      // ронять остальной интерфейс: графики просто не показываются.
-      throw new Error('Chart.js не загрузился (нет интернета?)');
-    }
+    this.started = false;
+    // Chart.js грузится с CDN асинхронно (index.html): к этому моменту он
+    // мог прийти, не прийти или ещё грузиться. Без интернета графиков
+    // просто нет — остальной интерфейс от них не зависит.
+    if (typeof Chart !== 'undefined') { this._start(); return; }
+    if (window.__chartjs === 'fail') throw new Error('Chart.js не загрузился (нет интернета?)');
+    const tag = document.getElementById('chartjs');
+    if (!tag) throw new Error('Chart.js не подключён');
+    container.textContent = 'Графики: загружается Chart.js…';
+    tag.addEventListener('load', () => this._start(), { once: true });
+    tag.addEventListener('error', () => {
+      container.textContent = 'Графики: недоступно (Chart.js не загрузился, нет интернета?)';
+    }, { once: true });
+  }
+
+  _start() {
+    if (this.started || typeof Chart === 'undefined') return;
+    this.started = true;
     this._build();
-    this._unsubscribe = store.subscribe((s) => this._push(s));
+    this._unsubscribe = this.store.subscribe((s) => this._push(s));
   }
 
   _build() {

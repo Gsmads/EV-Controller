@@ -5,11 +5,19 @@
 <meta name="viewport" content="width=1440">
 <title>EV Control Room</title>
 
+<!-- Шрифты и Chart.js внешние и не должны задерживать страницу. Обычная
+     таблица стилей и обычный script в head держат запуск app.js, пока
+     запрос не завершится; без интернета он может висеть минутами, и
+     кнопки E-STOP всё это время нет (ревью PR #38). Поэтому шрифты
+     подключаются как media="print" и включаются по загрузке, а Chart.js
+     грузится async: графики появятся, когда он придёт. -->
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Geist:wght@300;400;500;600;700&family=Geist+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@300;400;500;600;700&family=Geist+Mono:wght@400;500;600&display=swap"
+      rel="stylesheet" media="print" onload="this.media='all'">
 
-<script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.js"></script>
+<script id="chartjs" async src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.js"
+        onload="window.__chartjs = 'ok'" onerror="window.__chartjs = 'fail'"></script>
 <link rel="stylesheet" href="css/style.css">
 </head>
 
