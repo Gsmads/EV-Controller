@@ -101,9 +101,15 @@
 #define PCA9535_P0_POWER_MOT_R  6
 #define PCA9535_P0_POWER_MOT_L  7
 
-/* ==== Энкодеры и колёса ==== */
-#define ENCODER_PULSES_PER_REV  12
-#define WHEEL_DIAMETER_MM       200
+/* ==== Энкодеры и колёса ====
+ * Умолчания — из скетчей владельца (архив 06.12.2026), а не выдуманные:
+ *   45 импульсов тахометра ZS-X11H на оборот колеса — AnalogInOutSerial.ino,
+ *      pulsePerTern 45 (15 пар полюсов x 3, паспорт A-0);
+ *   255 мм — 01_EngineController.ino, wDiam 255, окружность 800,7 мм.
+ * Оба значения меняются из веба без перепрошивки; проверка на колесе —
+ * HARDWARE_BRINGUP П-6 и B-4. */
+#define ENCODER_PULSES_PER_REV  45
+#define WHEEL_DIAMETER_MM       255
 
 /* Фильтр дребезга энкодера (ADR-0023).
  *
