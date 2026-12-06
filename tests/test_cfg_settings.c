@@ -594,15 +594,18 @@ void test_background_save_survives_change_mid_write(void) {
     cfg_settings_init();
     cfg_settings_save_start();
     for (int i = 0; i < 50; i++) cfg_settings_save_step();     /* полпути */
-    uint8_t dz = 77;
-    ASSERT_EQ(0, cfg_settings_set_field((uint16_t)offsetof(settings_t, motor_deadzone), &dz, 1),
-              "параметр меняется посреди записи");
+    /* Меняется поле, которое уже записано (байты образа 4–5): только так
+       образ сшивается из двух состояний. Поле впереди записи (ревью
+       PR #39: так было раньше) дописалось бы и без повтора прохода. */
+    uint8_t gm[2] = { 111, 0 };
+    ASSERT_EQ(0, cfg_settings_set_field((uint16_t)offsetof(settings_t, pedal_gas_min), gm, 2),
+              "уже записанный параметр меняется посреди записи");
     int steps = 0;
     while (cfg_settings_save_busy() && steps < 2000) { cfg_settings_save_step(); steps++; }
     ASSERT(steps < 2000, "запись всё равно кончилась");
     cfg_settings_init();
     ASSERT_EQ(1, cfg_settings_is_loaded_from_eeprom(), "образ целый: CRC сошёлся");
-    ASSERT_EQ(77, cfg_settings_get()->motor_deadzone, "и в нём новое значение");
+    ASSERT_EQ(111, cfg_settings_get()->pedal_gas_min, "и в нём новое значение");
 }
 
 /* Профили без движения держатся двумя слоями: потолок 0 и нулевой разгон.

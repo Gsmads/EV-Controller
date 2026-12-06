@@ -551,13 +551,16 @@ void test_save_writes_in_background(void) {
     cfg_settings_init();
     ASSERT_TRUE(cfg_settings_is_loaded_from_eeprom(), "записанный образ читается: CRC сошёлся");
 
-    /* E-STOP во время сохранения обрабатывается в тот же такт */
-    uint16_t v = 25;
-    uint8_t pl[5] = { (uint8_t)offsetof(settings_t, motor_deadzone), 0, 1, (uint8_t)v, 0 };
-    send(CMD_SET_PARAM, pl, 4); ticks(1);
-    send(CMD_SAVE_SETTINGS, NULL, 0); ticks(1);
-    send(CMD_EMERGENCY_STOP, NULL, 0); ticks(1);
-    ASSERT_TRUE(app_control_get_faults() & SAFETY_FAULT_ESTOP, "E-STOP во время записи — сразу");
+    /* E-STOP во время сохранения обрабатывается в тот же такт. EEPROM
+       стёрта, поэтому запись длинная — около 200 тактов. Проверяется, что
+       запись к этому такту ещё идёт: блокирующая запись (ревью PR #39)
+       закончилась бы внутри обработчика SAVE и прошла бы прежнюю проверку. */
+    memset(nvm, 0xFF, sizeof(nvm));
+    send(CMD_SAVE_SETTINGS, NULL, 0);
+    send(CMD_EMERGENCY_STOP, NULL, 0);
+    ticks(1);
+    ASSERT_TRUE(cfg_settings_save_busy(), "запись ещё идёт");
+    ASSERT_TRUE(app_control_get_faults() & SAFETY_FAULT_ESTOP, "а E-STOP уже защёлкнут — в тот же такт");
 }
 
 void test_reset_defaults_at_standstill_rearms(void) {
@@ -621,13 +624,19 @@ void test_stop_only_fields_refused_while_moving(void) {
     adc[ANALOG_PEDAL_GAS] = 900; enc_mode = ENC_MOVING; ticks(200);
     ASSERT_TRUE(pwm_out > 0, "едем");
 
+    uint16_t pwm_before = pwm_out;
     for (int i = 0; i < STOP_ONLY_COUNT; i++) {
         tx_len = 0;
         rewrite_param(STOP_ONLY_IDS[i]); ticks(1);
         snprintf(msg, sizeof(msg), "0x%04X на ходу — NACK «только на стоянке»", STOP_ONLY_IDS[i]);
         ASSERT_EQ(ERR_NOT_STOPPED, last_nack(CMD_SET_PARAM), msg);
     }
-    ASSERT_TRUE(pwm_out > 0, "отказы не останавливали машину: блокировка не взводилась");
+    /* Отказ ничего не меняет — и блокировку старта не взводит. Прежняя
+       проверка «ШИМ больше нуля» проходила и со взводом: за 21 такт ШИМ
+       успевал спасть только с 357 до 273 (ревью PR #39). */
+    ASSERT_EQ(SAFETY_DRIVE, svc_safety_get_state(), "после отказов супервизор по-прежнему «ехать»");
+    ASSERT_TRUE(app_control_get_target() > 0, "цель не обнулилась");
+    ASSERT_EQ(pwm_before, pwm_out, "ШИМ тот же, что до отказов");
 
     /* Поля, которые родитель меняет на ходу: потолок, темпы, пол */
     tx_len = 0;
