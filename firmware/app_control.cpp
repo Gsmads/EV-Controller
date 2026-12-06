@@ -10,6 +10,7 @@
 #include "svc_speed.h"
 #include "svc_safety.h"
 #include "svc_power.h"
+#include "svc_link.h"
 #include "cfg_settings.h"
 #include "hal_system.h"
 
@@ -26,6 +27,7 @@ void app_control_init(void)
     profile = cfg_settings_get_profile(DRIVE_MODE_ECO);
     svc_safety_init();
     svc_power_init();
+    svc_link_init();
     last_target = 0;
     last_step_ms = hal_system_millis();
 }
@@ -35,12 +37,29 @@ void app_control_step(void)
     /* 1. Команды. E-STOP и снятие защёлки идут через svc_safety. */
     app_protocol_update();
 
+    /* 1а. Связь с пультом (ADR-0006): телефон ушёл или пульт замолчал.
+       Снятие виртуальных педалей — до их опроса, чтобы этот же такт уже
+       ехал без них. */
+    uint8_t link = svc_link_update();
+    if (link & LINK_ACT_RELEASE_VIRTUAL) {
+        svc_pedals_set_uart_gas(0);
+        svc_pedals_set_uart_brake(0);
+    }
+
     /* 2. Педали: АЦП, фильтр, калибровка, комбинатор с вебом. */
     svc_pedals_update();
     uint16_t gas = svc_pedals_get_gas();
 
-    /* 3. Супервизор: можно ли ехать. */
+    /* 3. Супервизор: можно ли ехать. Политика «стоять» взводит блокировку
+       ПОСЛЕ его решения: иначе давно отпущенный газ снял бы её в том же
+       такте. Так цель — ноль каждый такт, пока связи нет, а когда она
+       вернётся, ехать можно только после отпускания газа (ADR-0030).
+       «Только Eco» соблюдается само: других режимов пока нет. */
     safety_state_t st = svc_safety_update(gas);
+    if (link & LINK_ACT_HOLD_STOP) {
+        svc_safety_rearm();
+        st = svc_safety_get_state();
+    }
 
     /* 4. Цель. Решает супервизор, а не педаль: в LOCKED и ESTOP цель 0,
        в ESTOP ещё и максимальный темп тормоза мимо комбинатора. */
@@ -93,5 +112,6 @@ uint16_t app_control_get_faults(void)
 {
     uint16_t f = svc_safety_faults();
     if (svc_motor_bench_active()) f |= CONTROL_FAULT_BENCH;
+    if (svc_link_peer() == LINK_PEER_LOST) f |= CONTROL_FAULT_LINK_LOST;
     return f;
 }

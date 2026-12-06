@@ -56,6 +56,7 @@
 #define CMD_EMERGENCY_STOP     0x04    /* —: мягкая аварийная остановка */
 #define CMD_RELEASE_CTRL       0x05    /* —: сбросить обе UART-педали в 0 */
 #define CMD_ESTOP_RELEASE      0x06    /* —: снять защёлку E-STOP (ADR-0029) */
+#define CMD_LINK_STATUS        0x07    /* uint8 флаги: пульт на связи, бит 0 — телефон подключён (ADR-0006) */
 
 #define CMD_SET_PARAM          0x10    /* u16 offset + u8 size + data */
 #define CMD_SAVE_SETTINGS      0x11    /* —: сохранить в EEPROM */

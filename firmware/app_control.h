@@ -27,6 +27,8 @@
 
 /** Бит поля faults: выходы 595 в ручном режиме стенда (ADR-0028) */
 #define CONTROL_FAULT_BENCH     0x0004
+/** Бит поля faults: пульт был на связи и замолчал (ADR-0006) */
+#define CONTROL_FAULT_LINK_LOST 0x0008
 
 /** Инициализация после настроек и сервисов. Профиль — Eco (режимов нет). */
 void app_control_init(void);
@@ -37,5 +39,5 @@ void app_control_step(void);
 /** Цель ШИМ последнего такта: 0 в LOCKED и ESTOP */
 uint16_t app_control_get_target(void);
 
-/** Биты faults для телеметрии: SAFETY_FAULT_* и CONTROL_FAULT_BENCH */
+/** Биты faults для телеметрии: SAFETY_FAULT_* и CONTROL_FAULT_* */
 uint16_t app_control_get_faults(void);

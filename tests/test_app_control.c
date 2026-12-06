@@ -31,6 +31,7 @@
 #include "../firmware/util_cobs.h"
 #include "../firmware/hal_i2c.h"
 #include "../firmware/drv_pca9535.h"
+#include "../firmware/svc_link.h"
 
 static int pass = 0, fail = 0;
 #define ASSERT_EQ(a, b, msg) do { if ((a)==(b)) pass++; else { printf("  FAIL: %s (exp=%d got=%d)\n", msg, (int)(a), (int)(b)); fail++; } } while(0)
@@ -827,6 +828,79 @@ void test_motor_relays_follow_supervisor(void) {
     ASSERT_EQ(MOTOR_RELAYS, relays(), "и реле моторов снова включены");
 }
 
+/* ====================================================================
+ *  Потеря связи с пультом (ADR-0006, решение владельца 06.12.2026)
+ * ==================================================================== */
+
+/** n тактов; пульт шлёт LINK_STATUS каждые 200 мс, а при газе > 0 —
+    ещё и виртуальный газ каждые 100 мс, как удерживаемую команду */
+static void ticks_with_peer(int n, uint8_t flags, uint16_t vgas) {
+    for (int i = 0; i < n; i++) {
+        if (i % 20 == 0) { uint8_t f = flags; send(CMD_LINK_STATUS, &f, 1); }
+        if (vgas && i % 10 == 0) {
+            uint8_t g[2] = { (uint8_t)vgas, (uint8_t)(vgas >> 8) };
+            send(CMD_SET_GAS_VIRTUAL, g, 2);
+        }
+        ticks(1);
+    }
+}
+
+void test_phone_gone_releases_virtual_gas_at_once(void) {
+    printf("--- test_phone_gone_releases_virtual_gas_at_once ---\n");
+    /* Родитель ведёт машину с телефона, и телефон отключился от ESP32.
+       Виртуальный газ снимается в тот же такт, не дожидаясь сторожа
+       педали (200 мс). */
+    power_on(10, 10);
+    settle();
+    ticks_with_peer(100, LINK_STATUS_REMOTE, 900);
+    ASSERT_TRUE(svc_pedals_get_gas_uart() > 0, "виртуальный газ держится");
+    uint8_t f = 0;
+    send(CMD_LINK_STATUS, &f, 1); ticks(1);
+    ASSERT_EQ(0, svc_pedals_get_gas_uart(), "телефон ушёл — виртуальный газ снят в тот же такт");
+}
+
+void test_peer_silent_stop_policy_holds(void) {
+    printf("--- test_peer_silent_stop_policy_holds ---\n");
+    /* Политика STOP: пульт замолчал — машина останавливается и стоит,
+       пока связи нет, даже если ребёнок отпустит и снова нажмёт газ. */
+    power_on(10, 10);
+    uint8_t v = LINK_POLICY_STOP;
+    ASSERT_EQ(PARAM_OK, cfg_settings_set_field((uint16_t)offsetof(settings_t, link_lost_policy), &v, 1),
+              "политика STOP задана");
+    settle();
+    adc[ANALOG_PEDAL_GAS] = 900;
+    ticks_with_peer(200, 0, 0);
+    ASSERT_TRUE(pwm_out > 0, "пульт на связи — едем от физической педали");
+
+    ticks(60);                          /* 0,6 с тишины: больше 500 мс */
+    ASSERT_TRUE(app_control_get_faults() & CONTROL_FAULT_LINK_LOST, "в телеметрии: связь потеряна");
+    ASSERT_EQ(0, app_control_get_target(), "цель — ноль");
+    ticks(300);
+    ASSERT_EQ(0, pwm_out, "машина встала");
+    adc[ANALOG_PEDAL_GAS] = 10; ticks(50);
+    adc[ANALOG_PEDAL_GAS] = 900; ticks(100);
+    ASSERT_EQ(0, pwm_out, "отпустил и нажал газ — стоит, пока связи нет");
+
+    adc[ANALOG_PEDAL_GAS] = 10;
+    ticks_with_peer(50, 0, 0);
+    ASSERT_EQ(0, app_control_get_faults() & CONTROL_FAULT_LINK_LOST, "пульт вернулся");
+    adc[ANALOG_PEDAL_GAS] = 900;
+    ticks_with_peer(100, 0, 0);
+    ASSERT_TRUE(pwm_out > 0, "связь есть, газ был отпущен — снова едем");
+}
+
+void test_link_status_needs_payload(void) {
+    printf("--- test_link_status_needs_payload ---\n");
+    power_on(10, 10);
+    tx_len = 0;
+    send(CMD_LINK_STATUS, NULL, 0); ticks(1);
+    ASSERT_EQ(ERR_BAD_PAYLOAD, last_nack(CMD_LINK_STATUS), "LINK_STATUS без флагов — NACK");
+    tx_len = 0;
+    uint8_t f = LINK_STATUS_REMOTE;
+    send(CMD_LINK_STATUS, &f, 1); ticks(1);
+    ASSERT_TRUE(acked(CMD_LINK_STATUS), "с флагами — ACK");
+}
+
 int main(void) {
     printf("=========================================\n");
     printf("  app_control (end-to-end) Unit Tests\n");
@@ -852,6 +926,9 @@ int main(void) {
     test_stop_only_fields_refused_while_moving();
     test_promises_hold_on_slow_loop();
     test_motor_relays_follow_supervisor();
+    test_phone_gone_releases_virtual_gas_at_once();
+    test_peer_silent_stop_policy_holds();
+    test_link_status_needs_payload();
 
     printf("\n=========================================\n");
     printf("  Results: %d passed, %d failed\n", pass, fail);

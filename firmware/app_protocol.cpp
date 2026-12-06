@@ -23,6 +23,7 @@
 #include "svc_safety.h"
 #include "cfg_params.h"
 #include "svc_motor.h"
+#include "svc_link.h"
 #include "util_crc.h"
 #include "util_cobs.h"
 
@@ -152,6 +153,15 @@ static void handle_emergency_stop(void)
     svc_safety_estop();
     svc_pedals_set_uart_gas(0);
     send_ack(CMD_EMERGENCY_STOP);
+}
+
+static void handle_link_status(const uint8_t *payload, uint8_t len)
+{
+    /* Пульт объявляет себя и сообщает, подключён ли к нему телефон
+       (ADR-0006). Шлёт раз в 200 мс и сразу при смене флага. */
+    if (len < 1) { send_nack(CMD_LINK_STATUS, ERR_BAD_PAYLOAD); return; }
+    svc_link_status(payload[0]);
+    send_ack(CMD_LINK_STATUS);
 }
 
 static void handle_estop_release(void)
@@ -301,6 +311,7 @@ static void dispatch_packet(const uint8_t *packet, uint8_t len)
         case CMD_EMERGENCY_STOP:    handle_emergency_stop();                         break;
         case CMD_RELEASE_CTRL:      handle_release_control();                        break;
         case CMD_ESTOP_RELEASE:     handle_estop_release();                          break;
+        case CMD_LINK_STATUS:       handle_link_status(payload, payload_len);       break;
         case CMD_BENCH_OUTPUTS:     handle_bench_outputs(payload, payload_len);     break;
         case CMD_SET_PARAM:         handle_set_param(payload, payload_len);         break;
         case CMD_SAVE_SETTINGS:     handle_save_settings();                          break;
@@ -364,6 +375,7 @@ static void parser_take_unit(void)
         return;
     }
 
+    svc_link_frame();               /* целый кадр — связь с пультом жива (ADR-0006) */
     dispatch_packet(rx_buf, body);
 }
 
