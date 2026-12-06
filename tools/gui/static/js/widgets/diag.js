@@ -37,6 +37,7 @@ export class DiagWidget {
     this.container = container;
     this.store = store;
     this.mark = null;            // отметка импульсов {l, r}
+    this.lastUptime = null;      // перезапуск Nano обнуляет счётчики импульсов
     this._build();
     this._unsubscribe = store.subscribe(() => this.render());
     this.render();
@@ -78,12 +79,17 @@ export class DiagWidget {
     // Отказ моста (например, прошивка другой версии протокола) виден здесь:
     // без этой строки веб просто стоял бы без телеметрии, не объясняя почему
     const err = this.store.getConnection().error;
-    if (t.protoMajor === null) {
+    if (!t.fresh) {
       for (const [key] of ROWS) this._set(key, '—');
-      if (err) this._set('proto', err, true);
-      this.$delta.textContent = '—';
+      this._set('proto', err || 'нет свежей телеметрии', true);
+      this.$delta.textContent = '— ';
       return;
     }
+
+    // Nano перезапустился: счётчики импульсов начались с нуля, и разность
+    // с прежней отметкой дала бы около 65000
+    if (this.lastUptime !== null && t.uptimeMs < this.lastUptime) this.mark = null;
+    this.lastUptime = t.uptimeMs;
 
     if (err) this._set('proto', err, true);
     else this._set('proto', `${t.protoMajor}.x`, t.protoMajor !== PROTO_VERSION_MAJOR);

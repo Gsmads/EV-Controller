@@ -56,6 +56,13 @@ export class HeaderWidget {
 
     this.$freq.textContent = t.pwmFreqHz ? `${t.pwmFreqHz} Hz` : '— Hz';
 
+    // Нет свежей телеметрии — неизвестно, а не «нет ошибок»
+    if (!t.fresh) {
+      this.$faultsCnt.textContent = '—';
+      this.$faults.classList.remove('has-faults');
+      return;
+    }
+
     // Имена активных битов, а не их число: «E-STOP» понятнее, чем «1»
     const names = FAULT_BITS.filter(f => t.faults & f.bit).map(f => f.name);
     const known = FAULT_BITS.reduce((m, f) => m | f.bit, 0);

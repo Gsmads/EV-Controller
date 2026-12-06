@@ -31,8 +31,21 @@ const protocol  = new Protocol(transport);
 
 // ============== Transport → Store ==============
 
+// Свежесть телеметрии: кадр не старше TELEMETRY_STALE_MS, связь с мостом
+// есть, мост не сообщает об ошибке. Иначе последний кадр — история, и
+// виджеты v4 показывают «—», а не прежнее состояние как живое (ревью v4).
+const TELEMETRY_STALE_MS = 1000;
+let lastTelemetryAt = 0;
+const markStale = () => {
+  if (store.getTelemetry().fresh) store.update({ telemetry: { fresh: false } });
+};
+setInterval(() => {
+  if (Date.now() - lastTelemetryAt > TELEMETRY_STALE_MS) markStale();
+}, 250);
+
 transport.addEventListener('connection', (e) => {
   store.update({ connection: { connected: e.detail.connected } });
+  if (!e.detail.connected) markStale();
 });
 
 transport.addEventListener('message', (e) => {
@@ -40,13 +53,15 @@ transport.addEventListener('message', (e) => {
   switch (msg.type) {
     case 'telemetry':
       // Все поля телеметрии записываем в store
-      store.update({ telemetry: msg });
+      lastTelemetryAt = Date.now();
+      store.update({ telemetry: { ...msg, fresh: true } });
       break;
     case 'status':
       store.update({
         connection: { connected: msg.state === 'connected', port: msg.port,
                       baud: msg.baud, error: msg.error }
       });
+      if (msg.state !== 'connected' || msg.error) markStale();
       break;
     case 'log':
       store.appendLog(msg.message);

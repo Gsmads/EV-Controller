@@ -77,8 +77,8 @@ export class ExternalInputsWidget {
 
   render() {
     const t = this.store.getTelemetry();
-    // Данные свежие, только пока последний обмен с PCA9535 удался
-    const fresh = t.protoMajor !== null && t.pcaLink === 1;
+    // Данные свежие, только пока кадр свежий и последний обмен с PCA9535 удался
+    const fresh = t.fresh && t.pcaLink === 1;
     for (const { bit } of PANEL_INPUTS) {
       const row = this.container.querySelector(`[data-input="${bit}"]`);
       const closed = fresh && (t.panelInputs & (1 << bit)) === 0;

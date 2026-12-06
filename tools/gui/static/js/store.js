@@ -33,6 +33,7 @@ export class Store {
         faults: 0,
         uptimeMs: 0,
         // v4: до первого кадра — «неизвестно», а не правдоподобный ноль
+        fresh: false,          // кадр свежий: app.js, TELEMETRY_STALE_MS
         protoMajor: null,
         safetyState: null,
         lever: 6,              // входы не прочитаны
