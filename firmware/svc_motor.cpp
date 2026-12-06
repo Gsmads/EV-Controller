@@ -53,11 +53,11 @@ static void set_pwm(uint16_t pwm_normalized)
     current_norm[MOTOR_RIGHT] = pwm_normalized;
 }
 
-static void safe_pin(uint8_t pin)
+static void safe_pin(uint8_t pin, uint8_t safe_high)
 {
     /* Сначала уровень, потом направление: вывод становится выходом сразу
        в нужном уровне. */
-    hal_gpio_write(pin, BOARD_PWM_SAFE_HIGH ? GPIO_HIGH : GPIO_LOW);
+    hal_gpio_write(pin, safe_high ? GPIO_HIGH : GPIO_LOW);
     hal_gpio_mode(pin, GPIO_OUTPUT);
 }
 
@@ -67,11 +67,12 @@ static void safe_pin(uint8_t pin)
 
 void svc_motor_safe_init(void)
 {
-    safe_pin(PIN_MOTOR_LEFT_PWM);
-    safe_pin(PIN_MOTOR_RIGHT_PWM);
+    safe_pin(PIN_MOTOR_LEFT_PWM,  BOARD_PWM_SAFE_HIGH);
+    safe_pin(PIN_MOTOR_RIGHT_PWM, BOARD_PWM_SAFE_HIGH);
     /* D6 — ШИМ руля. Таймер под него ещё не настроен (ТЗ §6.3), но вывод
-       в Hi-Z через оптрон — полный ШИМ на обоих входах BTS7960 (ADR-0027). */
-    safe_pin(PIN_EPS_PWM);
+       в Hi-Z через оптрон — полный ШИМ на обоих входах BTS7960 (ADR-0027).
+       Полярность у руля своя: канал переделывается отдельно от колёс. */
+    safe_pin(PIN_EPS_PWM, BOARD_EPS_PWM_SAFE_HIGH);
 
     drv_hc595_init();             /* 0x00: STOP, BRAKE снят, EN выключены */
 

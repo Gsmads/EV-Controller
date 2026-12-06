@@ -93,7 +93,9 @@ void test_safe_init(void) {
     ASSERT_EQ(GPIO_OUTPUT, pin_mode[PIN_EPS_PWM],         "D6 — выход, а не Hi-Z");
     ASSERT_EQ(BOARD_PWM_SAFE_HIGH, pin_level[PIN_MOTOR_LEFT_PWM],  "D9 в уровне нулевого газа");
     ASSERT_EQ(BOARD_PWM_SAFE_HIGH, pin_level[PIN_MOTOR_RIGHT_PWM], "D10 в уровне нулевого газа");
-    ASSERT_EQ(BOARD_PWM_SAFE_HIGH, pin_level[PIN_EPS_PWM],         "D6 в уровне нулевого газа");
+    /* Руль может быть переделан отдельно от колёс (вариант Б правки H-1),
+       поэтому у D6 свой флаг полярности. */
+    ASSERT_EQ(BOARD_EPS_PWM_SAFE_HIGH, pin_level[PIN_EPS_PWM],     "D6 в уровне нулевого ШИМ руля");
     ASSERT_EQ(1, hc595_inits, "595 инициализирован");
     ASSERT_EQ(0x00, hc595, "в 595 безопасный шаблон");
 }
