@@ -105,7 +105,10 @@ static const param_desc_t UTIL_ROM profile_params[] = {
     { 0x0106, P(pwm_freq_hz),    PARAM_U16, STOP_ONLY,
                                  PWM_FREQ_MIN_HZ, PWM_FREQ_MAX_HZ },
     { 0x0107, P(pwm_resolution), PARAM_U8,  STOP_ONLY,           9, 10 },
-    { 0x0108, P(direction),      PARAM_U8,  STOP_ONLY,           0, 1 },
+    /* Направление задаёт рычаг (ADR-0040). Поле, которое пишется, но не
+       действует, было бы молчаливой заглушкой — хуже того, опасной: Eco
+       с direction = 1 поехал бы назад, если бы кто-то начал его читать. */
+    { 0x0108, P(direction),      PARAM_U8,  PARAM_FLAG_READONLY, 0, 1 },
     /* 0xFF означает «брать общую кривую», поэтому допустимо сверх диапазона. */
     { 0x0109, P(pedal_curve),    PARAM_U8,  STOP_ONLY | PARAM_FLAG_ALLOW_FF,
                                  0, CURVE_MAX },
@@ -207,6 +210,11 @@ static const param_desc_t UTIL_ROM scalar_params[] = {
     /* --- Потеря связи (v6), ADR-0006 --- */
     { 0x0C01, S(link_lost_policy),   PARAM_U8, PARAM_FLAG_NONE, 0, LINK_POLICY_COUNT - 1 },
     { 0x0C02, S(remote_lost_policy), PARAM_U8, PARAM_FLAG_NONE, 0, LINK_POLICY_COUNT - 1 },
+
+    /* --- Рычаг (v7), ADR-0040: только профили «вперёд». На ходу можно —
+       это как переключить позицию рычага --- */
+    { 0x0D01, S(lever_f1_profile), PARAM_U8, PARAM_FLAG_NONE, DRIVE_MODE_ECO, DRIVE_MODE_SPORT },
+    { 0x0D02, S(lever_f2_profile), PARAM_U8, PARAM_FLAG_NONE, DRIVE_MODE_ECO, DRIVE_MODE_SPORT },
 };
 
 #define SCALAR_PARAM_COUNT ((uint8_t)(sizeof(scalar_params) / sizeof(scalar_params[0])))

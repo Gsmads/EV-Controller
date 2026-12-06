@@ -618,7 +618,7 @@ void test_reset_defaults_at_standstill_rearms(void) {
  * ==================================================================== */
 
 static const uint16_t STOP_ONLY_IDS[] = {
-    0x0106, 0x0107, 0x0108, 0x0109,                  /* ШИМ, направление, кривая профиля */
+    0x0106, 0x0107, 0x0109,                          /* ШИМ, кривая профиля */
     0x0201, 0x0202, 0x0203, 0x0204, 0x0205,          /* чтение педалей */
     0x0206, 0x0207, 0x0208, 0x0209,
     0x0702,                                          /* полярность DIR */
@@ -667,6 +667,12 @@ void test_stop_only_fields_refused_while_moving(void) {
     ASSERT_EQ(SAFETY_DRIVE, svc_safety_get_state(), "после отказов супервизор по-прежнему «ехать»");
     ASSERT_TRUE(app_control_get_target() > 0, "цель не обнулилась");
     ASSERT_EQ(pwm_before, pwm_out, "ШИМ тот же, что до отказов");
+
+    /* Направление профиля задаёт рычаг (ADR-0040): поле только для
+       чтения, отказ и на ходу, и на стоянке */
+    tx_len = 0;
+    rewrite_param(0x0108); ticks(1);
+    ASSERT_EQ(ERR_PARAM_RANGE, last_nack(CMD_SET_PARAM), "направление профиля не пишется");
 
     /* Поля, которые родитель меняет на ходу: потолок, темпы, пол */
     tx_len = 0;

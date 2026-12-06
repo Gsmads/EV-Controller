@@ -28,7 +28,7 @@
  * ==================================================================== */
 
 #define SETTINGS_MAGIC          0x4556  /* "EV" */
-#define SETTINGS_VERSION        6       /* v6: политики потери связи (ADR-0006) */
+#define SETTINGS_VERSION        7       /* v7: профили позиций рычага (ADR-0040) */
 
 /* Биты settings_t.motor_fwd_dir_high */
 #define MOTOR_FWD_DIR_HIGH_LEFT   0x01
@@ -45,6 +45,7 @@
 #define SETTINGS_SIZE_V3        186     /* + параметры UART */
 #define SETTINGS_SIZE_V4        191     /* + каналы АЦП */
 #define SETTINGS_SIZE_V5        195     /* + геометрия колеса и энкодера */
+#define SETTINGS_SIZE_V6        197     /* + политики потери связи */
 
 /** Что делать при потере связи (ADR-0006). Номера хранятся в EEPROM
     и не меняются. */
@@ -129,7 +130,7 @@ typedef struct __attribute__((packed)) {
     uint16_t brake_rate_max;    /**< Макс. скорость торможения педалью */
     uint16_t pwm_freq_hz;       /**< Целевая частота ШИМ (Гц) */
     uint8_t  pwm_resolution;    /**< Разрешение: 9 или 10 бит */
-    uint8_t  direction;         /**< 0=forward, 1=reverse */
+    uint8_t  direction;         /**< Только для чтения: направление задаёт рычаг (ADR-0040) */
     uint8_t  pedal_curve;       /**< Переопределение кривой (0xFF=глобальная) */
     uint8_t  _pad;              /**< Выравнивание до чётного размера */
 } drive_profile_t;
@@ -224,6 +225,13 @@ typedef struct __attribute__((packed)) {
        машина без ESP32 не «теряет связь» вечно. */
     uint8_t  link_lost_policy;      /**< link_policy_t: пульт замолчал дольше uart_timeout_ms */
     uint8_t  remote_lost_policy;    /**< link_policy_t: телефон или вкладка отключились от пульта */
+
+    /* --- Рычаг P / R / 1 / 2 (v7), ADR-0040 ---
+       Какой профиль «вперёд» работает на позициях 1 и 2: Eco, Normal или
+       Sport. Что делает профиль, настраивается из веба; «снег» — шаблон,
+       который веб записывает в один из трёх профилей. */
+    uint8_t  lever_f1_profile;      /**< drive_mode_id_t: DRIVE_MODE_ECO…DRIVE_MODE_SPORT */
+    uint8_t  lever_f2_profile;      /**< то же для позиции 2 */
 
 } settings_t;
 

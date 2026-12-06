@@ -221,6 +221,21 @@ void test_pedal_watchdog_bounds(void) {
  *  с соседями. Отказ — PARAM_RELATION, поле остаётся прежним.
  * ==================================================================== */
 
+void test_lever_profiles_and_direction(void) {
+    printf("--- test_lever_profiles_and_direction ---\n");
+    fresh();
+    /* На позиции 1 и 2 рычага — только профили «вперёд» (ADR-0040) */
+    ASSERT_EQ(PARAM_OK, set_u8(offsetof(settings_t, lever_f2_profile), DRIVE_MODE_SPORT),
+              "Sport на позицию 2 — можно");
+    ASSERT_EQ(PARAM_OUT_OF_RANGE, set_u8(offsetof(settings_t, lever_f1_profile), DRIVE_MODE_REVERSE),
+              "Reverse на позицию «вперёд» — нельзя");
+    ASSERT_EQ(PARAM_OUT_OF_RANGE, set_u8(offsetof(settings_t, lever_f1_profile), DRIVE_MODE_NEUTRAL),
+              "профиль без движения — тоже нельзя");
+    /* Направление задаёт рычаг: поле профиля только для чтения */
+    ASSERT_EQ(PARAM_READONLY, set_u8(OFF_PROFILE(DRIVE_MODE_ECO, direction), 1),
+              "Eco назад записать нельзя");
+}
+
 void test_link_policy_bounds(void) {
     printf("--- test_link_policy_bounds ---\n");
     fresh();
@@ -483,6 +498,7 @@ int main(void) {
     test_pedal_filter_floor();
     test_pwm_frequency_passport();
     test_pedal_watchdog_bounds();
+    test_lever_profiles_and_direction();
     test_link_policy_bounds();
     test_brake_rate_order();
     test_deadzone_below_ceiling();

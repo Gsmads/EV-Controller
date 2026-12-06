@@ -164,7 +164,8 @@ void test_settings_size(void) {
     uint16_t sz = cfg_settings_get_size();
     /* Таблица размеров прошлых версий держит миграцию: v6 — это v5 плюс
        два байта политик связи. Разъедется — миграция прочтёт не то. */
-    ASSERT_EQ(SETTINGS_SIZE_V5 + 2, sz, "v6 = v5 + два байта политик связи");
+    ASSERT_EQ(SETTINGS_SIZE_V5 + 2, SETTINGS_SIZE_V6, "v6 = v5 + два байта политик связи");
+    ASSERT_EQ(SETTINGS_SIZE_V6 + 2, sz, "v7 = v6 + два байта профилей рычага");
     printf("  INFO: settings_t size = %u bytes\n", sz);
     /* Must fit in EEPROM with header + CRC */
     ASSERT(sz + 4 + 2 <= 1024, "settings + header + crc fits in 1KB EEPROM");

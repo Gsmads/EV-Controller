@@ -231,6 +231,11 @@ static void fill_defaults(settings_t *s)
        ехать только в Eco. */
     s->link_lost_policy   = LINK_POLICY_LIMIT_ECO;
     s->remote_lost_policy = LINK_POLICY_RELEASE_VIRTUAL;
+
+    /* --- Рычаг (v7), ADR-0040: позиция 1 — Eco, позиция 2 — Normal;
+       Sport включает родитель, назначив его на позицию из веба --- */
+    s->lever_f1_profile = DRIVE_MODE_ECO;
+    s->lever_f2_profile = DRIVE_MODE_NORMAL;
 }
 
 uint8_t cfg_settings_validate_adc(const settings_t *s)
@@ -321,6 +326,7 @@ static uint16_t size_of_version(uint8_t version)
         case 3: return SETTINGS_SIZE_V3;
         case 4: return SETTINGS_SIZE_V4;
         case 5: return SETTINGS_SIZE_V5;
+        case 6: return SETTINGS_SIZE_V6;
         case SETTINGS_VERSION: return sizeof(settings_t);
         default: return 0;
     }
