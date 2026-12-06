@@ -145,6 +145,13 @@ void test_polarity_latched_only_while_safe(void) {
 
 void test_drive_pattern_safe_under_block_diagram_mapping(void) {
     printf("--- test_drive_pattern_safe_under_block_diagram_mapping ---\n");
+#if BOARD_595_LAYOUT_CONFIRMED
+    /* Раскладка подтверждена (по листу), блок-схема ошибочна: проверять
+       шаблон по её раскладке незачем. Проверка остаётся на случай, если
+       флаг снова станет 0. */
+    printf("  раскладка 595 подтверждена — проверка по блок-схеме не нужна\n");
+    return;
+#endif
     /* Блок-схема раскладывает биты иначе, чем лист (AUDIT H-6):
        Q0 R_EN, Q1 L_EN, Q2..Q4 ~DIR/BRAKE/~STOP верхнего, Q5..Q7 — нижнего.
        Если права блок-схема, шаблон «ехать» не должен разрешить ни один
@@ -174,6 +181,33 @@ void test_drive_pattern_safe_under_block_diagram_mapping(void) {
 #else
         (void)accepted;
 #endif
+    }
+}
+
+void test_drive_pattern_by_sheet_layout_for_every_polarity(void) {
+    printf("--- test_drive_pattern_by_sheet_layout_for_every_polarity ---\n");
+    /* Раскладка битов 595 подтверждена владельцем 06.12.2026: она совпадает
+       с листом Isol_IN_OUT и его описанием (BOARD_595_LAYOUT_CONFIRMED).
+       Значит, полярность DIR можно выставлять любой из четырёх, и шаблон
+       «ехать» обязан для каждой: снять оба ~STOP, выставить DIR колёс по
+       полярности и не трогать BRAKE и EN руля. */
+    for (uint8_t v = 0; v <= 3; v++) {
+        reset_all();
+        uint8_t accepted = (cfg_settings_set_field(
+            (uint16_t)offsetof(settings_t, motor_fwd_dir_high), &v, 1) == 0);
+        svc_motor_apply(MOTOR_OUT_SAFE, 0);         /* полярность берётся на стоянке */
+        uint8_t p = svc_motor_drive_pattern();
+        uint8_t expect = (uint8_t)(STOP_BOTH
+            | ((v & MOTOR_FWD_DIR_HIGH_LEFT)  ? BIT(HC595_BIT_DIR_LEFT)  : 0)
+            | ((v & MOTOR_FWD_DIR_HIGH_RIGHT) ? BIT(HC595_BIT_DIR_RIGHT) : 0));
+        char msg[96];
+        snprintf(msg, sizeof msg, "0x0702=%u принимается реестром", v);
+        ASSERT_EQ(1, accepted, msg);
+        snprintf(msg, sizeof msg, "0x0702=%u: оба ~STOP сняты, DIR по полярности", v);
+        ASSERT_EQ(expect, p, msg);
+        snprintf(msg, sizeof msg, "0x0702=%u: BRAKE и EN руля выключены", v);
+        ASSERT_EQ(0, p & (BIT(HC595_BIT_BRAKE_LEFT) | BIT(HC595_BIT_BRAKE_RIGHT)
+                          | BIT(HC595_BIT_EPS_LEFT) | BIT(HC595_BIT_EPS_RIGHT)), msg);
     }
 }
 
@@ -278,6 +312,7 @@ int main(void) {
     test_drive_pattern_polarity();
     test_polarity_latched_only_while_safe();
     test_drive_pattern_safe_under_block_diagram_mapping();
+    test_drive_pattern_by_sheet_layout_for_every_polarity();
     test_apply_drive_orders_595_before_pwm();
     test_apply_safe_forces_zero_pwm_first();
     test_595_refreshed_every_call();
