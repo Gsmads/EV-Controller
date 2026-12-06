@@ -19,10 +19,18 @@ uint16_t util_map_u16(uint16_t x, uint16_t in_min, uint16_t in_max,
     if (x <= in_min) return out_min;
     if (x >= in_max) return out_max;
 
-    /* 32-бит для предотвращения переполнения */
-    uint32_t range_in  = in_max - in_min;
-    uint32_t range_out = out_max - out_min;
-    return out_min + (uint16_t)(((uint32_t)(x - in_min) * range_out) / range_in);
+    /* Всё расширяется до 32 бит ДО вычитания (AUDIT T-8): разность
+       uint16_t на AVR считается в 16-битном int, на компьютере — в 32-битном,
+       и при убывающем выходе (out_min > out_max) результаты расходились.
+       Убывающий выход определён: значение идёт от out_min к out_max. */
+    uint32_t range_in = (uint32_t)in_max - (uint32_t)in_min;
+    uint32_t pos      = (uint32_t)x - (uint32_t)in_min;
+    if (out_max >= out_min) {
+        uint32_t range_out = (uint32_t)out_max - (uint32_t)out_min;
+        return (uint16_t)((uint32_t)out_min + (pos * range_out) / range_in);
+    }
+    uint32_t range_out = (uint32_t)out_min - (uint32_t)out_max;
+    return (uint16_t)((uint32_t)out_min - (pos * range_out) / range_in);
 }
 
 uint16_t util_clamp_u16(uint16_t value, uint16_t min_val, uint16_t max_val)
@@ -160,8 +168,10 @@ int16_t util_pid_update(pid_state_t *pid, int16_t error)
     }
     int32_t i_term = ((int32_t)pid->ki * pid->integral) / 100L;
 
-    /* D-составляющая */
-    int32_t d_term = ((int32_t)pid->kd * (int32_t)(error - pid->prev_error)) / 100L;
+    /* D-составляющая. Ошибки расширяются до 32 бит ДО вычитания (AUDIT
+       T-8): разность двух int16_t на AVR считается в 16-битном int и при
+       скачке ошибки больше 32767 переполняется, на компьютере — нет. */
+    int32_t d_term = ((int32_t)pid->kd * ((int32_t)error - (int32_t)pid->prev_error)) / 100L;
     pid->prev_error = error;
 
     /* Суммарный выход */

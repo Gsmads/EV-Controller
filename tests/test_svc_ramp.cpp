@@ -186,6 +186,46 @@ void test_brake_rate_interpolates_between_min_and_max(void) {
     ASSERT_EQ(100, ticks_to_stop(400, 1, &eco_profile), "касание: 100 тиков = 1,00 с");
 }
 
+/* T-8: формула темпа тормоза не должна зависеть от ширины int. Раньше
+   разность rate_max − rate_min считалась в int: на AVR он 16-битный и
+   беззнаковые uint16_t там не расширяются, на компьютере — 32-битный.
+   При min > max результаты расходились в 1021 положении педали из 1022.
+   Реестр такой порядок больше не пускает (ADR-0035), но формула обязана
+   быть определена и для него: темп идёт от min к max в любую сторону.
+   Эталоны посчитаны вручную, от 300 ед. ШИМ, 100 Гц:
+     min 1500, max 300, нажатие 512: 1500 − 1200·512/1023 = 1500 − 600 =
+     900/с = 9 ед/тик → за 10 тиков 90, остаётся 210;
+     нажатие 1: 1500 − 1200/1023 = 1500 − 1 = 1499/с → 14,99 ед/тик;
+     нажатие 1022: 1500 − 1200·1022/1023 = 1500 − 1198 = 302/с. */
+static drive_profile_t reversed_brake_profile = {
+    .max_pwm = 1023, .accel_rate = 200, .decel_rate = 400,
+    .brake_rate_min = 1500, .brake_rate_max = 300,
+    .pwm_freq_hz = 7812, .pwm_resolution = 10,
+    .direction = 0, .pedal_curve = 0xFF, ._pad = 0
+};
+
+void test_brake_rate_both_orders(void) {
+    printf("--- test_brake_rate_both_orders (T-8) ---\n");
+    climb_eco_to_300();
+    for (int i = 0; i < 10; i++) svc_ramp_update(400, 512, &reversed_brake_profile);
+    ASSERT_EQ(210, svc_ramp_get_current(), "min > max, нажатие 512: 900/с, 10 тиков по 9");
+
+    climb_eco_to_300();
+    for (int i = 0; i < 100; i++) svc_ramp_update(400, 1, &reversed_brake_profile);
+    ASSERT_EQ(0, svc_ramp_get_current(), "min > max, нажатие 1: 1499/с — за 1 с ноль");
+
+    climb_eco_to_300();
+    for (int i = 0; i < 99; i++) svc_ramp_update(400, 1022, &reversed_brake_profile);
+    ASSERT_EQ(1, svc_ramp_get_current() > 0, "нажатие 1022: 302/с — за 0,99 с ещё не ноль");
+    ASSERT_EQ(1, ticks_to_stop(400, 1022, &reversed_brake_profile) <= 1,
+              "и ноль на сотом тике: 302 × 1 с ≥ 300");
+
+    /* Прямой порядок тот же, что раньше: 300 + 1200·512/1023 = 900/с */
+    climb_eco_to_300();
+    for (int i = 0; i < 10; i++) svc_ramp_update(400, 512, &eco_profile);
+    ASSERT_EQ(210, svc_ramp_get_current(), "min < max, нажатие 512: тоже 900/с");
+}
+
 void test_light_brake_is_weaker_than_coasting(void) {
     printf("--- test_light_brake_is_weaker_than_coasting ---\n");
     /* Дефект S-5 (docs/AUDIT.md): во всех ходовых профилях
@@ -285,6 +325,7 @@ int main(void) {
     test_accel_below_one_step_per_tick();
     test_accel_fraction_does_not_drift();
     test_brake_rate_interpolates_between_min_and_max();
+    test_brake_rate_both_orders();
     test_light_brake_is_weaker_than_coasting();
     test_brake_overrides_target();
     test_ramp_does_not_clamp_to_max_pwm();

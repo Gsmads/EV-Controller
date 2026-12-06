@@ -28,8 +28,17 @@ static uint16_t brake_decel_rate(uint16_t brake_val,
 {
     if (brake_val == 0)    return rate_min;
     if (brake_val >= 1023) return rate_max;
-    uint32_t range = rate_max - rate_min;
-    return rate_min + (uint16_t)((range * (uint32_t)brake_val) / 1023UL);
+    /* Обе границы расширяются до 32 бит ДО вычитания (AUDIT T-8). Раньше
+       разность uint16_t считалась в int: на AVR он 16-битный, на компьютере
+       32-битный, и при min > max результаты расходились. Реестр такой
+       порядок не пускает (ADR-0035), но формула определена и для него:
+       темп идёт от min к max в любую сторону, результат между ними. */
+    uint32_t lo = (uint32_t)rate_min;
+    uint32_t hi = (uint32_t)rate_max;
+    if (hi >= lo) {
+        return (uint16_t)(lo + ((hi - lo) * (uint32_t)brake_val) / 1023UL);
+    }
+    return (uint16_t)(lo - ((lo - hi) * (uint32_t)brake_val) / 1023UL);
 }
 
 /**

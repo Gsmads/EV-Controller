@@ -23,6 +23,18 @@ void test_map(void) {
     ASSERT_EQ(0,   util_map_u16(500, 500, 500, 0, 1023), "zero range → out_min");
 }
 
+/* T-8: разность out_max − out_min считалась в int — на AVR 16-битном,
+   на компьютере 32-битном. При убывающем выходе (out_min > out_max)
+   результаты расходились. Эталон вручную: map(500, 0..1000 → 1023..0) =
+   1023 − 500·1023/1000 = 1023 − 511 = 512. */
+void test_map_descending(void) {
+    printf("--- test_map_descending (T-8) ---\n");
+    ASSERT_EQ(512,  util_map_u16(500, 0, 1000, 1023, 0), "убывающий выход: середина 512");
+    ASSERT_EQ(1023, util_map_u16(0,   0, 1000, 1023, 0), "начало — out_min");
+    ASSERT_EQ(0,    util_map_u16(1000, 0, 1000, 1023, 0), "конец — out_max");
+    ASSERT_EQ(1022, util_map_u16(1,   0, 1000, 1023, 0), "1023 − 1·1023/1000 = 1022");
+}
+
 void test_clamp(void) {
     printf("--- test_clamp ---\n");
     ASSERT_EQ(50,  util_clamp_u16(50, 0, 100), "in range");
@@ -73,6 +85,21 @@ void test_curves(void) {
 }
 
 /* ==== PID controller ==== */
+/* T-8: скачок ошибки больше 32767. Эталон вручную: Kd = 0,10, ошибка
+   −30000 → +30000, D = 10 · 60000 / 100 = 6000. На AVR прежняя формула
+   считала разность в 16-битном int: 60000 переполнялось в −5536,
+   и D выходил −553 — руль толкало в обратную сторону. Компьютер это
+   переполнение не воспроизводит (int там 32-битный): тест фиксирует смысл
+   формулы, а переносимость обеспечивают приведения до вычитания. */
+void test_pid_derivative_wide_swing(void) {
+    printf("--- test_pid_derivative_wide_swing (T-8) ---\n");
+    pid_state_t pid;
+    util_pid_init(&pid, 0, 0, 10, -32767, 32767);
+    util_pid_reset(&pid);
+    (void)util_pid_update(&pid, -30000);
+    ASSERT_EQ(6000, util_pid_update(&pid, 30000), "D при скачке на 60000: 6000, не −553");
+}
+
 void test_pid(void) {
     printf("--- test_pid ---\n");
     pid_state_t pid;
@@ -193,10 +220,12 @@ int main(void) {
     printf("  util_math Unit Tests\n");
     printf("=========================================\n\n");
     test_map();
+    test_map_descending();
     test_clamp();
     test_ema();
     test_curves();
     test_pid();
+    test_pid_derivative_wide_swing();
     test_ramp_accum();
     test_ramp_accum_max_rate();
     test_ema_promise();

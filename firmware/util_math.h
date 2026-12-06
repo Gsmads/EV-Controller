@@ -26,9 +26,14 @@
  * @param x      Входное значение
  * @param in_min  Минимум входного диапазона
  * @param in_max  Максимум входного диапазона
- * @param out_min Минимум выходного диапазона
- * @param out_max Максимум выходного диапазона
- * @return Масштабированное значение, зажатое в [out_min, out_max]
+ * Выход может убывать (out_min > out_max): значение идёт от out_min
+ * к out_max. Вход обязан возрастать: при in_max <= in_min — out_min.
+ * Результат одинаков на AVR и на компьютере: всё считается в 32 битах
+ * (AUDIT T-8).
+ *
+ * @param out_min Выход при x <= in_min
+ * @param out_max Выход при x >= in_max
+ * @return Масштабированное значение между out_min и out_max
  */
 uint16_t util_map_u16(uint16_t x, uint16_t in_min, uint16_t in_max,
                       uint16_t out_min, uint16_t out_max);
