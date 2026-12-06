@@ -236,17 +236,22 @@ static void handle_set_param(const uint8_t *payload, uint8_t len)
     send_ack(CMD_SET_PARAM);
 }
 
+/* ACK на SAVE отправляется, когда фоновая запись завершилась: ACK
+   на невыполненное действие запрещён (CLAUDE.md §7). */
+static uint8_t save_ack_pending;
+
 static void handle_save_settings(void)
 {
-    /* Запись EEPROM идёт в такте управления и длится до 0,7 с: всё это
-       время ШИМ держится, а педали и E-STOP не читаются (AUDIT S-9).
-       Поэтому только на стоянке. */
+    /* Запись идёт в фоне, по байту за такт (ADR-0034), и такт управления
+       больше не замирает (AUDIT S-9). Ограничение «только на стоянке»
+       оставлено: снять его — отдельное решение, а запись на ходу никому
+       не нужна. */
     if (!svc_safety_is_standstill()) {
         send_nack(CMD_SAVE_SETTINGS, ERR_NOT_STOPPED);
         return;
     }
-    cfg_settings_save();
-    send_ack(CMD_SAVE_SETTINGS);
+    cfg_settings_save_start();
+    save_ack_pending = 1;
 }
 
 static void handle_reset_defaults(void)
@@ -396,6 +401,7 @@ void app_protocol_init(void)
 {
     parser_reset();
     rx_bad_frames = 0;
+    save_ack_pending = 0;
 }
 
 void app_protocol_set_telemetry_source(app_protocol_telemetry_fn fn)
@@ -416,6 +422,12 @@ void app_protocol_update(void)
         int16_t byte = hal_uart_read();
         if (byte < 0) break;    /* B-2: пустота непредставима в данных */
         parser_feed((uint8_t)byte);
+    }
+
+    /* Фоновое сохранение завершилось — теперь ACK честный */
+    if (save_ack_pending && !cfg_settings_save_busy()) {
+        save_ack_pending = 0;
+        send_ack(CMD_SAVE_SETTINGS);
     }
 }
 

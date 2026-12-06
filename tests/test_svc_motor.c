@@ -64,6 +64,7 @@ void hal_nvm_write(uint16_t a, const uint8_t *b, uint16_t l) { if (a + l <= size
 uint8_t hal_nvm_read_byte(uint16_t a) { return a < sizeof(nvm) ? nvm[a] : 0xFF; }
 void hal_nvm_write_byte(uint16_t a, uint8_t d) { if (a < sizeof(nvm)) nvm[a] = d; }
 
+uint8_t hal_nvm_ready(void) { return 1; }
 static uint32_t now_ms = 1000;
 uint32_t hal_system_millis(void) { return now_ms; }
 

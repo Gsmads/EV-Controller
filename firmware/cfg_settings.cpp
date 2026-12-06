@@ -417,24 +417,109 @@ void cfg_settings_init(void)
     loaded_from_eeprom = 1;
 }
 
+/* ====================================================================
+ *  Фоновая запись (ADR-0034, AUDIT S-9)
+ *
+ *  Образ в EEPROM: заголовок, данные, CRC. Заголовок и данные пишутся
+ *  по байту за такт из живых настроек, CRC — последним. Если настройки
+ *  поменялись по ходу, записанный образ сшит из двух состояний: тогда
+ *  CRC не пишется, и проход повторяется (совпадающие байты пропускаются,
+ *  так что повтор короткий). Обрыв питания посреди записи даёт тот же
+ *  исход, что и раньше: CRC не сходится, при старте — умолчания.
+ * ==================================================================== */
+
+typedef enum { SAVE_IDLE = 0, SAVE_DATA, SAVE_CRC } save_phase_t;
+
+static save_phase_t save_phase = SAVE_IDLE;
+static uint16_t     save_pos;
+static uint16_t     save_crc;
+
+#define SAVE_IMAGE_LEN  ((uint16_t)(EEPROM_HEADER_SIZE + sizeof(settings_t)))
+/* Сколько совпадающих байт можно пролистать за один шаг: чтение быстрое,
+   но такт управления должен оставаться коротким. */
+#define SAVE_SCAN_MAX   32u
+
+static uint8_t image_byte(uint16_t i)
+{
+    if (i < EEPROM_HEADER_SIZE) {
+        eeprom_header_t h;
+        h.magic    = SETTINGS_MAGIC;
+        h.version  = SETTINGS_VERSION;
+        h.reserved = 0;
+        return ((const uint8_t *)&h)[i];
+    }
+    return ((const uint8_t *)&current_settings)[i - EEPROM_HEADER_SIZE];
+}
+
+/** Совпадает ли записанное в EEPROM с заголовком и настройками */
+static uint8_t image_matches(void)
+{
+    for (uint16_t i = 0; i < SAVE_IMAGE_LEN; i++) {
+        if (hal_nvm_read_byte((uint16_t)(SETTINGS_EEPROM_OFFSET + i)) != image_byte(i)) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+void cfg_settings_save_start(void)
+{
+    save_phase = SAVE_DATA;
+    save_pos   = 0;
+}
+
+uint8_t cfg_settings_save_busy(void)
+{
+    return (save_phase != SAVE_IDLE) ? 1 : 0;
+}
+
+void cfg_settings_save_step(void)
+{
+    if (save_phase == SAVE_IDLE) return;
+    if (!hal_nvm_ready()) return;           /* прошлая запись ещё идёт */
+
+    if (save_phase == SAVE_DATA) {
+        for (uint8_t n = 0; n < SAVE_SCAN_MAX && save_pos < SAVE_IMAGE_LEN; n++) {
+            uint16_t addr = (uint16_t)(SETTINGS_EEPROM_OFFSET + save_pos);
+            uint8_t want = image_byte(save_pos);
+            save_pos++;
+            if (hal_nvm_read_byte(addr) != want) {
+                hal_nvm_write_byte(addr, want);  /* запись пошла; ждать не будем */
+                return;
+            }
+        }
+        if (save_pos < SAVE_IMAGE_LEN) return;   /* дочитаем в следующем такте */
+
+        /* Образ записан. Пока он писался, настройки могли поменяться —
+           тогда он сшит из двух состояний, и CRC ему давать нельзя. */
+        if (!image_matches()) {
+            save_pos = 0;
+            return;
+        }
+        save_crc   = compute_crc(&current_settings);
+        save_phase = SAVE_CRC;
+        save_pos   = 0;
+        return;
+    }
+
+    /* SAVE_CRC: два байта, по одному за шаг */
+    uint16_t addr = (uint16_t)(EEPROM_CRC_OFFSET + save_pos);
+    uint8_t b = (save_pos == 0) ? (uint8_t)(save_crc & 0xFF) : (uint8_t)(save_crc >> 8);
+    if (hal_nvm_read_byte(addr) != b) {
+        hal_nvm_write_byte(addr, b);
+    }
+    save_pos++;
+    if (save_pos >= 2) {
+        save_phase = SAVE_IDLE;
+    }
+}
+
 void cfg_settings_save(void)
 {
-    /* 1. Записываем заголовок */
-    eeprom_header_t header;
-    header.magic    = SETTINGS_MAGIC;
-    header.version  = SETTINGS_VERSION;
-    header.reserved = 0;
-    hal_nvm_write(SETTINGS_EEPROM_OFFSET,
-                     (const uint8_t *)&header, sizeof(header));
-
-    /* 2. Записываем данные */
-    hal_nvm_write(EEPROM_DATA_OFFSET,
-                     (const uint8_t *)&current_settings, sizeof(settings_t));
-
-    /* 3. Вычисляем и записываем CRC */
-    uint16_t crc = compute_crc(&current_settings);
-    uint8_t crc_buf[2] = { (uint8_t)(crc & 0xFF), (uint8_t)(crc >> 8) };
-    hal_nvm_write(EEPROM_CRC_OFFSET, crc_buf, 2);
+    cfg_settings_save_start();
+    while (cfg_settings_save_busy()) {
+        cfg_settings_save_step();           /* ждёт готовности памяти по кругу */
+    }
 }
 
 void cfg_settings_reset_defaults(void)

@@ -34,10 +34,14 @@ uint8_t hal_nvm_read_byte(uint16_t addr) {
     return (addr < sizeof(mock_eeprom)) ? mock_eeprom[addr] : 0xFF;
 }
 
+static int mock_byte_writes;
 void hal_nvm_write_byte(uint16_t addr, uint8_t data) {
-    if (addr < sizeof(mock_eeprom)) mock_eeprom[addr] = data;
+    if (addr < sizeof(mock_eeprom)) { mock_eeprom[addr] = data; mock_byte_writes++; }
 }
 
+/* Готовность памяти: 0 — прошлая запись ещё идёт (3,3 мс на AVR) */
+static uint8_t mock_ready = 1;
+uint8_t hal_nvm_ready(void) { return mock_ready; }
 /* ==== Tests ==== */
 
 void test_defaults_on_empty_eeprom(void) {
@@ -451,6 +455,60 @@ void test_migration_from_v4(void) {
               "и второе новое поле тоже");
 }
 
+void test_background_save_step_rules(void) {
+    printf("--- test_background_save_step_rules ---\n");
+    /* ADR-0034: шаг фоновой записи не ждёт память и пишет не больше
+       байта за вызов; занятая память — шаг ничего не делает. */
+    memset(mock_eeprom, 0xFF, sizeof(mock_eeprom));
+    cfg_settings_init();
+    cfg_settings_save_start();
+    ASSERT_EQ(1, cfg_settings_save_busy(), "запись началась");
+    mock_ready = 0;
+    mock_byte_writes = 0;
+    for (int i = 0; i < 10; i++) cfg_settings_save_step();
+    ASSERT_EQ(0, mock_byte_writes, "память занята — ни одной записи");
+    mock_ready = 1;
+    int steps = 0, worst = 0;
+    while (cfg_settings_save_busy() && steps < 1000) {
+        mock_byte_writes = 0;
+        cfg_settings_save_step();
+        if (mock_byte_writes > worst) worst = mock_byte_writes;
+        steps++;
+    }
+    ASSERT_EQ(1, worst, "не больше байта за шаг");
+    ASSERT(steps < 1000, "запись кончилась");
+    cfg_settings_init();
+    ASSERT_EQ(1, cfg_settings_is_loaded_from_eeprom(), "образ читается, CRC сошёлся");
+
+    /* Повторное сохранение того же: совпадающие байты пропускаются */
+    mock_byte_writes = 0;
+    steps = 0;
+    cfg_settings_save_start();
+    while (cfg_settings_save_busy() && steps < 1000) { cfg_settings_save_step(); steps++; }
+    ASSERT_EQ(0, mock_byte_writes, "ничего не поменялось — ни одной записи");
+    ASSERT(steps < 20, "и всего несколько шагов");
+}
+
+void test_background_save_survives_change_mid_write(void) {
+    printf("--- test_background_save_survives_change_mid_write ---\n");
+    /* Настройку поменяли, пока шла запись: образ был бы сшит из двух
+       состояний. CRC такому образу давать нельзя — проход повторяется,
+       и в EEPROM оказывается последнее состояние целиком. */
+    memset(mock_eeprom, 0xFF, sizeof(mock_eeprom));
+    cfg_settings_init();
+    cfg_settings_save_start();
+    for (int i = 0; i < 50; i++) cfg_settings_save_step();     /* полпути */
+    uint8_t dz = 77;
+    ASSERT_EQ(0, cfg_settings_set_field((uint16_t)offsetof(settings_t, motor_deadzone), &dz, 1),
+              "параметр меняется посреди записи");
+    int steps = 0;
+    while (cfg_settings_save_busy() && steps < 2000) { cfg_settings_save_step(); steps++; }
+    ASSERT(steps < 2000, "запись всё равно кончилась");
+    cfg_settings_init();
+    ASSERT_EQ(1, cfg_settings_is_loaded_from_eeprom(), "образ целый: CRC сошёлся");
+    ASSERT_EQ(77, cfg_settings_get()->motor_deadzone, "и в нём новое значение");
+}
+
 int main(void) {
     printf("=========================================\n");
     printf("  cfg_settings Unit Tests\n");
@@ -474,6 +532,8 @@ int main(void) {
     test_adc_map_guarded_at_write();
     test_adc_bad_map_in_eeprom_rejected();
     test_migration_from_v3();
+    test_background_save_step_rules();
+    test_background_save_survives_change_mid_write();
     printf("\n=========================================\n");
     printf("  Results: %d passed, %d failed\n", pass, fail);
     printf("=========================================\n");

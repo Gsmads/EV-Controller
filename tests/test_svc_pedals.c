@@ -55,6 +55,7 @@ void hal_nvm_write_byte(uint16_t addr, uint8_t d) {
     if (addr < sizeof(mock_eeprom)) mock_eeprom[addr] = d;
 }
 
+uint8_t hal_nvm_ready(void) { return 1; }
 static void setup_clean(void) {
     memset(mock_eeprom, 0xFF, sizeof(mock_eeprom));
     memset(signal_value, 0, sizeof(signal_value));

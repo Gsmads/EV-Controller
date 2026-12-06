@@ -87,6 +87,7 @@ void hal_nvm_write(uint16_t a, const uint8_t *b, uint16_t l) {
 uint8_t hal_nvm_read_byte(uint16_t a) { return (a < sizeof(mock_nvm)) ? mock_nvm[a] : 0xFF; }
 void    hal_nvm_write_byte(uint16_t a, uint8_t d) { if (a < sizeof(mock_nvm)) mock_nvm[a] = d; }
 
+uint8_t hal_nvm_ready(void) { return 1; }
 /* svc_motor: протоколу нужен только режим стенда — запоминаем вызовы */
 static uint8_t bench_on_mock, bench_bits_mock;
 void svc_motor_bench(uint8_t enable, uint8_t bits) { bench_on_mock = enable; bench_bits_mock = bits; }
@@ -623,6 +624,12 @@ static void send_cmd(uint8_t cmd, const uint8_t *pl, uint8_t n) {
     feed(f, len);
 }
 
+/** Довести фоновую запись настроек до конца, как это делают такты управления */
+static void finish_save(void) {
+    while (cfg_settings_save_busy()) cfg_settings_save_step();
+    app_protocol_update();
+}
+
 void test_estop_latches_beyond_pedal_watchdog(void) {
     printf("--- test_estop_latches_beyond_pedal_watchdog ---\n");
     /* AUDIT S-1: раньше E-STOP был виртуальным тормозом 1023, и через
@@ -669,7 +676,10 @@ void test_save_and_reset_only_at_standstill(void) {
     ASSERT_EQ(ERR_NOT_STOPPED, nack_code_for(CMD_SAVE_SETTINGS), "накат — тоже не стоянка");
     svc_safety_outputs(0, 0, SPEED_MOTION_STOPPED);   /* стоим */
     send_cmd(CMD_SAVE_SETTINGS, NULL, 0);
-    ASSERT_EQ(1, find_response(RSP_ACK) >= 0, "на стоянке SAVE принят");
+    ASSERT_EQ(-1, find_response(RSP_ACK), "ACK не раньше, чем запись кончится (ADR-0034)");
+    ASSERT_EQ(1, cfg_settings_save_busy(), "запись идёт в фоне");
+    finish_save();
+    ASSERT_EQ(1, find_response(RSP_ACK) >= 0, "на стоянке SAVE принят: ACK по окончании записи");
     send_cmd(CMD_RESET_DEFAULTS, NULL, 0);
     ASSERT_EQ(1, find_response(RSP_ACK) >= 0, "на стоянке сброс принят");
     ASSERT_EQ(SAFETY_LOCKED, svc_safety_get_state(), "после сброса — блокировка старта");

@@ -35,6 +35,7 @@ void hal_nvm_write(uint16_t a, const uint8_t *b, uint16_t l) { if (a + l <= size
 uint8_t hal_nvm_read_byte(uint16_t a) { return a < sizeof(nvm) ? nvm[a] : 0xFF; }
 void hal_nvm_write_byte(uint16_t a, uint8_t d) { if (a < sizeof(nvm)) nvm[a] = d; }
 
+uint8_t hal_nvm_ready(void) { return 1; }
 /** Держать газ ms миллисекунд: такт управления 100 Гц */
 static void hold(uint16_t gas, int ms) {
     for (int t = 0; t < ms; t += 10) { svc_safety_update(gas); now_ms += 10; }

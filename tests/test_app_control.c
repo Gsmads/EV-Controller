@@ -65,11 +65,15 @@ void     hal_encoder_take(encoder_channel_t c, encoder_sample_t *o) {
 }
 uint16_t hal_encoder_glitch_count(encoder_channel_t c) { (void)c; return 0; }
 
+/* EEPROM: запись байта на AVR идёт 3,3 мс. Счётчик записей за такт
+   показывает, не застревает ли такт управления в EEPROM (AUDIT S-9). */
 static uint8_t nvm[1024];
+static int nvm_writes;
 void hal_nvm_read(uint16_t a, uint8_t *b, uint16_t l) { if (a + l <= sizeof(nvm)) memcpy(b, nvm + a, l); }
-void hal_nvm_write(uint16_t a, const uint8_t *b, uint16_t l) { if (a + l <= sizeof(nvm)) memcpy(nvm + a, b, l); }
+void hal_nvm_write(uint16_t a, const uint8_t *b, uint16_t l) { if (a + l <= sizeof(nvm)) { memcpy(nvm + a, b, l); nvm_writes += l; } }
 uint8_t hal_nvm_read_byte(uint16_t a) { return a < sizeof(nvm) ? nvm[a] : 0xFF; }
-void hal_nvm_write_byte(uint16_t a, uint8_t d) { if (a < sizeof(nvm)) nvm[a] = d; }
+void hal_nvm_write_byte(uint16_t a, uint8_t d) { if (a < sizeof(nvm)) { nvm[a] = d; nvm_writes++; } }
+uint8_t hal_nvm_ready(void) { return 1; }
 
 /* UART */
 static uint8_t  rx[512]; static uint16_t rx_len, rx_pos;
@@ -280,11 +284,12 @@ void test_save_refused_while_driving(void) {
     tx_len = 0;
     send(CMD_SAVE_SETTINGS, NULL, 0); ticks(1);
     ASSERT_EQ(ERR_NOT_STOPPED, last_nack(CMD_SAVE_SETTINGS),
-              "SAVE на ходу — отказ: запись заморозила бы управление до 0,7 с");
+              "SAVE на ходу — отказ: только на стоянке (ADR-0030)");
     adc[ANALOG_PEDAL_GAS] = 10; ticks(200);
     tx_len = 0;
-    send(CMD_SAVE_SETTINGS, NULL, 0); ticks(1);
-    ASSERT_TRUE(acked(CMD_SAVE_SETTINGS), "на стоянке — принят");
+    send(CMD_SAVE_SETTINGS, NULL, 0);
+    ticks(300);                        /* фоновая запись: байт за такт (ADR-0034) */
+    ASSERT_TRUE(acked(CMD_SAVE_SETTINGS), "на стоянке — принят, ACK по окончании записи");
 }
 
 void test_save_refused_on_first_tick_of_gas(void) {
@@ -519,6 +524,37 @@ void test_estop_latch_survives_mcu_reset(void) {
     ASSERT_EQ(0, app_control_get_faults() & SAFETY_FAULT_ESTOP, "после подачи питания защёлки нет");
 }
 
+void test_save_writes_in_background(void) {
+    printf("--- test_save_writes_in_background ---\n");
+    /* AUDIT S-9: SAVE писал около 200 байт EEPROM подряд, на AVR это
+       до 0,7 с, и всё это время такт управления стоял: педали, E-STOP
+       и ШИМ замирали. Теперь запись идёт в фоне — не больше байта за
+       такт, а ACK приходит, когда образ записан и CRC сошёлся. */
+    power_on(10, 10);
+    settle();
+    tx_len = 0;
+    send(CMD_SAVE_SETTINGS, NULL, 0);
+    int max_per_tick = 0, ack_tick = -1;
+    for (int i = 0; i < 400; i++) {
+        nvm_writes = 0;
+        ticks(1);
+        if (nvm_writes > max_per_tick) max_per_tick = nvm_writes;
+        if (ack_tick < 0 && acked(CMD_SAVE_SETTINGS)) ack_tick = i + 1;
+    }
+    ASSERT_TRUE(max_per_tick <= 1, "не больше одного байта EEPROM за такт");
+    ASSERT_TRUE(ack_tick > 0, "ACK пришёл, когда запись завершилась");
+    cfg_settings_init();
+    ASSERT_TRUE(cfg_settings_is_loaded_from_eeprom(), "записанный образ читается: CRC сошёлся");
+
+    /* E-STOP во время сохранения обрабатывается в тот же такт */
+    uint16_t v = 25;
+    uint8_t pl[5] = { (uint8_t)offsetof(settings_t, motor_deadzone), 0, 1, (uint8_t)v, 0 };
+    send(CMD_SET_PARAM, pl, 4); ticks(1);
+    send(CMD_SAVE_SETTINGS, NULL, 0); ticks(1);
+    send(CMD_EMERGENCY_STOP, NULL, 0); ticks(1);
+    ASSERT_TRUE(app_control_get_faults() & SAFETY_FAULT_ESTOP, "E-STOP во время записи — сразу");
+}
+
 void test_reset_defaults_at_standstill_rearms(void) {
     printf("--- test_reset_defaults_at_standstill_rearms ---\n");
     power_on(10, 10);
@@ -554,6 +590,7 @@ int main(void) {
     test_direction_polarity_only_at_standstill();
     test_bench_is_a_held_command();
     test_estop_latch_survives_mcu_reset();
+    test_save_writes_in_background();
 
     printf("\n=========================================\n");
     printf("  Results: %d passed, %d failed\n", pass, fail);

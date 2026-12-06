@@ -37,6 +37,7 @@ void hal_nvm_write_byte(uint16_t addr, uint8_t d) {
     if (addr < sizeof(mock_nvm)) mock_nvm[addr] = d;
 }
 
+uint8_t hal_nvm_ready(void) { return 1; }
 static void fresh(void) {
     memset(mock_nvm, 0xFF, sizeof(mock_nvm));
     cfg_settings_init();

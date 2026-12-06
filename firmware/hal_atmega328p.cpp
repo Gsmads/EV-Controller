@@ -616,6 +616,11 @@ void hal_nvm_write_byte(uint16_t addr, uint8_t data)
     eeprom_update_byte((uint8_t *)(uintptr_t)addr, data);
 }
 
+uint8_t hal_nvm_ready(void)
+{
+    return eeprom_is_ready() ? 1 : 0;
+}
+
 /* ====================================================================
  *  hal_uart — USART0 на кольцах util_ring + RS485
  *
