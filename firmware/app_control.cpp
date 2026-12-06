@@ -9,6 +9,7 @@
 #include "svc_motor.h"
 #include "svc_speed.h"
 #include "svc_safety.h"
+#include "svc_power.h"
 #include "cfg_settings.h"
 #include "hal_system.h"
 
@@ -24,6 +25,7 @@ void app_control_init(void)
        и телеметрия честно сообщает именно его. */
     profile = cfg_settings_get_profile(DRIVE_MODE_ECO);
     svc_safety_init();
+    svc_power_init();
     last_target = 0;
     last_step_ms = hal_system_millis();
 }
@@ -74,6 +76,10 @@ void app_control_step(void)
        и по датчикам скорости: накат без ШИМ — тоже не стоянка, а молчащие
        датчики — не повод считать колёса стоящими. */
     svc_safety_outputs(pwm, target, svc_speed_get_motion());
+
+    /* 9. Реле питания моторов (ADR-0039): включены, пока можно ехать;
+       после E-STOP — выключаются, когда машина встала. */
+    svc_power_update(st, svc_safety_is_standstill());
 
     last_target = target;
 }

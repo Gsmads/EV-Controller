@@ -29,6 +29,8 @@
 #include "../firmware/hal_encoder.h"
 #include "../firmware/util_crc.h"
 #include "../firmware/util_cobs.h"
+#include "../firmware/hal_i2c.h"
+#include "../firmware/drv_pca9535.h"
 
 static int pass = 0, fail = 0;
 #define ASSERT_EQ(a, b, msg) do { if ((a)==(b)) pass++; else { printf("  FAIL: %s (exp=%d got=%d)\n", msg, (int)(a), (int)(b)); fail++; } } while(0)
@@ -102,6 +104,31 @@ uint16_t hal_pwm_get_frequency(pwm_timer_id_t t) { (void)t; return 7812; }
 uint16_t hal_pwm_get_top(pwm_timer_id_t t) { (void)t; return 1023; }
 
 /* Выводы и модель 74HC595 */
+/* I2C: модель PCA9535 — регистры и уровни на выводах реле (порт 0).
+   Вывод-вход — реле выключено (затвор притянут к земле). */
+static uint8_t pca_reg[8];
+static void pca_power_on(void) {
+    memset(pca_reg, 0, sizeof(pca_reg));
+    pca_reg[PCA9535_REG_OUTPUT0] = 0xFF; pca_reg[PCA9535_REG_OUTPUT1] = 0xFF;
+    pca_reg[PCA9535_REG_CONFIG0] = 0xFF; pca_reg[PCA9535_REG_CONFIG1] = 0xFF;
+}
+static uint8_t relays(void) {
+    return (uint8_t)(pca_reg[PCA9535_REG_OUTPUT0] & (uint8_t)~pca_reg[PCA9535_REG_CONFIG0]);
+}
+void    hal_i2c_init(void) {}
+uint8_t hal_i2c_write_buf(uint8_t a, uint8_t r, const uint8_t *b, uint8_t n) {
+    if (a != PCA9535_ADDR) return HAL_I2C_NACK_ADDR;
+    for (uint8_t i = 0; i < n; i++) if (r + i >= 2 && r + i < 8) pca_reg[r + i] = b[i];
+    return HAL_I2C_OK;
+}
+uint8_t hal_i2c_read_buf(uint8_t a, uint8_t r, uint8_t *b, uint8_t n) {
+    if (a != PCA9535_ADDR) return HAL_I2C_NACK_ADDR;
+    for (uint8_t i = 0; i < n; i++) b[i] = pca_reg[(r + i) & 7];
+    return HAL_I2C_OK;
+}
+uint8_t hal_i2c_write_reg(uint8_t a, uint8_t r, uint8_t d) { return hal_i2c_write_buf(a, r, &d, 1); }
+uint8_t hal_i2c_read_reg(uint8_t a, uint8_t r, uint8_t *d)  { return hal_i2c_read_buf(a, r, d, 1); }
+
 static uint8_t lvl[32], is_out[32], shreg, q595;
 static uint8_t iso(uint8_t p) { return is_out[p] ? lvl[p] : 1; }
 static void edge(uint8_t p, uint8_t b, uint8_t a) {
@@ -127,6 +154,7 @@ static void boot(void);
 static void power_on(uint16_t gas_adc, uint16_t brake_adc) {
     memset(nvm, 0xFF, sizeof(nvm));
     shreg = 0xFF; q595 = 0xFF;        /* мусор после подачи питания */
+    pca_power_on();                   /* выводы — входы, реле обесточены */
     retained_valid = 0;               /* .noinit случайно — проверка не проходит */
     now_ms = 1000;
     adc[ANALOG_PEDAL_GAS] = gas_adc;
@@ -148,6 +176,7 @@ static void boot(void) {
     /* тот же порядок, что в setup() */
     svc_motor_safe_init();
     cfg_settings_init();
+    drv_pca9535_init();
     svc_motor_init();
     svc_pedals_init();
     svc_speed_init();
@@ -759,6 +788,45 @@ void test_promises_hold_on_slow_loop(void) {
     tick_ms = 10;
 }
 
+/* ====================================================================
+ *  Реле питания моторов (решение владельца 06.12.2026, ADR-0039)
+ * ==================================================================== */
+
+#define MOTOR_RELAYS (PCA9535_OUT_RELAY_LEFT | PCA9535_OUT_RELAY_RIGHT)
+
+void test_motor_relays_follow_supervisor(void) {
+    printf("--- test_motor_relays_follow_supervisor ---\n");
+    /* Пока супервизор не разрешил ехать, у моторов нет питания: полный
+       газ от молчащего MCU (AUDIT H-1) на этом отрезке безвреден. */
+    power_on(900, 10);                 /* газ в полу при включении */
+    ticks(100);
+    ASSERT_EQ(0, relays(), "газ в полу при включении — реле выключены");
+
+    adc[ANALOG_PEDAL_GAS] = 10; ticks(50);   /* фильтр спадает, потом 0,2 с покоя */
+    ASSERT_EQ(SAFETY_DRIVE, svc_safety_get_state(), "блокировка снята");
+    ASSERT_EQ(MOTOR_RELAYS, relays(), "блокировка снята — реле моторов включены");
+    ASSERT_EQ(0, relays() & PCA9535_OUT_RELAY_EPS, "реле руля выключено: усилителя руля нет");
+
+    /* E-STOP на ходу: реле держатся, пока ШИМ спадает и колёса крутятся,
+       — разрыв под током жжёт контакты; на стоянке — выключаются. */
+    adc[ANALOG_PEDAL_GAS] = 900; enc_mode = ENC_MOVING; ticks(200);
+    send(CMD_EMERGENCY_STOP, NULL, 0); ticks(50);
+    ASSERT_EQ(0, pwm_out, "E-STOP: ШИМ ноль");
+    ASSERT_EQ(MOTOR_RELAYS, relays(), "колёса ещё крутятся — реле держатся");
+    enc_mode = ENC_STOPPED; ticks(20);
+    ASSERT_EQ(0, relays(), "E-STOP и стоянка — питание моторов снято");
+
+    /* Снятие E-STOP: только при отпущенном газе, затем блокировка старта */
+    adc[ANALOG_PEDAL_GAS] = 10; ticks(50);
+    tx_len = 0;
+    send(CMD_ESTOP_RELEASE, NULL, 0); ticks(1);
+    ASSERT_TRUE(acked(CMD_ESTOP_RELEASE), "E-STOP снят");
+    /* Газ отпущен уже 0,5 с — дольше сторожа, поэтому «ехать» разрешено
+       в том же такте (ADR-0030), и питание моторов возвращается сразу. */
+    ASSERT_EQ(SAFETY_DRIVE, svc_safety_get_state(), "газ отпущен давно — сразу «ехать»");
+    ASSERT_EQ(MOTOR_RELAYS, relays(), "и реле моторов снова включены");
+}
+
 int main(void) {
     printf("=========================================\n");
     printf("  app_control (end-to-end) Unit Tests\n");
@@ -783,6 +851,7 @@ int main(void) {
     test_promises_hold_at_registry_floors();
     test_stop_only_fields_refused_while_moving();
     test_promises_hold_on_slow_loop();
+    test_motor_relays_follow_supervisor();
 
     printf("\n=========================================\n");
     printf("  Results: %d passed, %d failed\n", pass, fail);
