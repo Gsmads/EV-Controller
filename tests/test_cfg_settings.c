@@ -38,9 +38,11 @@ uint8_t hal_nvm_read_byte(uint16_t addr) {
 
 static int mock_byte_writes;
 static int mock_last_addr = -1;     /* куда была последняя побайтовая запись */
+static int mock_stuck_addr = -1;    /* изношенная ячейка: запись не меняет её */
 void hal_nvm_write_byte(uint16_t addr, uint8_t data) {
     if (addr < sizeof(mock_eeprom)) {
-        mock_eeprom[addr] = data; mock_byte_writes++; mock_last_addr = addr;
+        if ((int)addr != mock_stuck_addr) mock_eeprom[addr] = data;
+        mock_byte_writes++; mock_last_addr = addr;
     }
 }
 
@@ -706,6 +708,61 @@ void test_background_save_step_rules(void) {
     ASSERT(steps < 20, "и всего несколько шагов");
 }
 
+/** Старший байт CRC, который запись дала бы нынешним настройкам */
+static uint8_t crc_hi_of_ram(void) {
+    uint16_t crc = 0xFFFF;
+    crc = util_crc16_update(crc, (uint8_t)(SETTINGS_MAGIC & 0xFF));
+    crc = util_crc16_update(crc, (uint8_t)(SETTINGS_MAGIC >> 8));
+    crc = util_crc16_update(crc, SETTINGS_VERSION);
+    crc = util_crc16_update(crc, 0);
+    const uint8_t *b = (const uint8_t *)cfg_settings_get();
+    for (size_t i = 0; i < sizeof(settings_t); i++) crc = util_crc16_update(crc, b[i]);
+    return (uint8_t)(crc >> 8);
+}
+
+/* Изношенная ячейка не держит запись. Раньше сверка образа не сходилась
+   никогда, запись повторялась до перезагрузки по ~14 раз в секунду, а SAVE
+   оставался без ответа (AUDIT S-9, ревью PR #39). Теперь каждый записанный
+   байт проверяется чтением; после трёх неудач запись прекращается
+   с признаком отказа, и протокол отвечает NACK. */
+void test_save_gives_up_on_worn_cell(void) {
+    printf("--- test_save_gives_up_on_worn_cell ---\n");
+    memset(mock_eeprom, 0xFF, sizeof(mock_eeprom));
+    cfg_settings_init();
+    cfg_settings_get_mutable()->pedal_gas_min = 42;
+    mock_stuck_addr = 4;                /* первый байт pedal_gas_min */
+    mock_byte_writes = 0;
+    cfg_settings_save_start();
+    int steps = 0;
+    while (cfg_settings_save_busy() && steps < 5000) { cfg_settings_save_step(); steps++; }
+    ASSERT(steps < 5000, "запись кончилась, а не крутится до перезагрузки");
+    ASSERT_EQ(1, cfg_settings_save_failed(), "и кончилась отказом");
+    ASSERT(mock_byte_writes < 300, "ячейку не долбили: попыток немного");
+    mock_stuck_addr = -1;
+
+    /* Ячейка в порядке — отказа нет, и прежний отказ забыт */
+    cfg_settings_save_start();
+    steps = 0;
+    while (cfg_settings_save_busy() && steps < 5000) { cfg_settings_save_step(); steps++; }
+    ASSERT_EQ(0, cfg_settings_save_failed(), "исправная память — запись удалась");
+    cfg_settings_init();
+    ASSERT_EQ(42, cfg_settings_get()->pedal_gas_min, "и записанное читается");
+
+    /* Последний байт CRC тоже проверяется: его отказ — тоже отказ.
+       Новое значение подбирается так, чтобы старший байт CRC сменился:
+       иначе писать в залипшую ячейку было бы нечего. */
+    const int crc_hi_addr = 4 + (int)sizeof(settings_t) + 1;
+    uint16_t v = 43;
+    do { cfg_settings_get_mutable()->pedal_gas_min = v++; }
+    while (crc_hi_of_ram() == mock_eeprom[crc_hi_addr]);
+    mock_stuck_addr = crc_hi_addr;
+    cfg_settings_save_start();
+    steps = 0;
+    while (cfg_settings_save_busy() && steps < 5000) { cfg_settings_save_step(); steps++; }
+    ASSERT_EQ(1, cfg_settings_save_failed(), "CRC не записалась — отказ, а не ACK");
+    mock_stuck_addr = -1;
+}
+
 void test_background_save_survives_change_mid_write(void) {
     printf("--- test_background_save_survives_change_mid_write ---\n");
     /* Настройку поменяли, пока шла запись: образ был бы сшит из двух
@@ -812,6 +869,7 @@ int main(void) {
     test_background_save_step_rules();
     test_background_save_survives_change_mid_write();
     test_change_during_crc_phase_is_saved();
+    test_save_gives_up_on_worn_cell();
     test_motionless_profiles_cannot_accelerate();
     printf("\n=========================================\n");
     printf("  Results: %d passed, %d failed\n", pass, fail);

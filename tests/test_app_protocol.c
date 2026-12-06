@@ -85,7 +85,10 @@ void hal_nvm_write(uint16_t a, const uint8_t *b, uint16_t l) {
     if (a + l <= sizeof(mock_nvm)) memcpy(mock_nvm + a, b, l);
 }
 uint8_t hal_nvm_read_byte(uint16_t a) { return (a < sizeof(mock_nvm)) ? mock_nvm[a] : 0xFF; }
-void    hal_nvm_write_byte(uint16_t a, uint8_t d) { if (a < sizeof(mock_nvm)) mock_nvm[a] = d; }
+static int stuck_nvm_addr = -1;      /* изношенная ячейка: запись не держится */
+void    hal_nvm_write_byte(uint16_t a, uint8_t d) {
+    if (a < sizeof(mock_nvm) && (int)a != stuck_nvm_addr) mock_nvm[a] = d;
+}
 
 uint8_t hal_nvm_ready(void) { return 1; }
 /* svc_motor: протоколу нужен только режим стенда — запоминаем вызовы */
@@ -702,6 +705,27 @@ void test_save_and_reset_only_at_standstill(void) {
     ASSERT_EQ(SAFETY_LOCKED, svc_safety_get_state(), "после сброса — блокировка старта");
 }
 
+/* Изношенная ячейка EEPROM: раньше SAVE оставался без ответа навсегда
+   (AUDIT S-9). Теперь — отказ с кодом «память не записалась», и веб
+   говорит, что после перезапуска будут умолчания. */
+void test_save_on_worn_eeprom_is_nacked(void) {
+    printf("--- test_save_on_worn_eeprom_is_nacked ---\n");
+    reset_all();
+    cfg_settings_get_mutable()->pedal_gas_min = 55;  /* меняем образ, чтобы было что писать */
+    stuck_nvm_addr = 4;                              /* первый байт данных */
+    send_cmd(CMD_SAVE_SETTINGS, NULL, 0);
+    for (int i = 0; i < 5000 && cfg_settings_save_busy(); i++) cfg_settings_save_step();
+    app_protocol_update();
+    ASSERT_EQ(ERR_SAVE_FAILED, nack_code_for(CMD_SAVE_SETTINGS), "SAVE на изношенной ячейке — NACK 0x09");
+    ASSERT_EQ(-1, find_response(RSP_ACK), "и никакого ACK");
+    stuck_nvm_addr = -1;
+
+    rx_len = rx_pos = tx_len = 0;
+    send_cmd(CMD_SAVE_SETTINGS, NULL, 0);
+    finish_save();
+    ASSERT_EQ(1, find_response(RSP_ACK) >= 0, "исправная память — снова ACK");
+}
+
 void test_set_param_rearms_interlock(void) {
     printf("--- test_set_param_rearms_interlock ---\n");
     reset_all();
@@ -798,6 +822,7 @@ int main(void) {
     test_estop_latches_beyond_pedal_watchdog();
     test_estop_release_refused_with_gas();
     test_save_and_reset_only_at_standstill();
+    test_save_on_worn_eeprom_is_nacked();
     test_set_param_rearms_interlock();
     test_bench_only_under_estop();
     test_bench_refusal_names_the_reason();

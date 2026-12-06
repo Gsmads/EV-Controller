@@ -443,10 +443,15 @@ void app_protocol_update(void)
         parser_feed((uint8_t)byte);
     }
 
-    /* Фоновое сохранение завершилось — теперь ACK честный */
+    /* Фоновое сохранение завершилось — теперь ответ честный: ACK, если
+       память приняла запись, иначе отказ (изношенная ячейка) */
     if (save_ack_pending && !cfg_settings_save_busy()) {
         save_ack_pending = 0;
-        send_ack(CMD_SAVE_SETTINGS);
+        if (cfg_settings_save_failed()) {
+            send_nack(CMD_SAVE_SETTINGS, ERR_SAVE_FAILED);
+        } else {
+            send_ack(CMD_SAVE_SETTINGS);
+        }
     }
 }
 

@@ -514,6 +514,13 @@ typedef enum { SAVE_IDLE = 0, SAVE_DATA, SAVE_CRC } save_phase_t;
 static save_phase_t save_phase = SAVE_IDLE;
 static uint16_t     save_pos;
 static uint16_t     save_crc;
+/* Проверка записанного байта: адрес и значение, сверяются в следующем
+   шаге, когда память освободится (AUDIT S-9, изношенная ячейка). */
+static uint16_t     verify_addr;
+static uint8_t      verify_val;
+static uint8_t      verify_pending;
+static uint8_t      write_failures;
+static uint8_t      save_failed_flag;
 
 #define SAVE_IMAGE_LEN  ((uint16_t)(EEPROM_HEADER_SIZE + sizeof(settings_t)))
 /* Сколько совпадающих байт можно пролистать за один шаг: чтение быстрое,
@@ -545,8 +552,25 @@ static uint8_t image_matches(void)
 
 void cfg_settings_save_start(void)
 {
-    save_phase = SAVE_DATA;
-    save_pos   = 0;
+    save_phase       = SAVE_DATA;
+    save_pos         = 0;
+    verify_pending   = 0;
+    write_failures   = 0;
+    save_failed_flag = 0;
+}
+
+uint8_t cfg_settings_save_failed(void)
+{
+    return save_failed_flag;
+}
+
+/** Записать байт и запомнить его для проверки в следующем шаге */
+static void write_and_verify_later(uint16_t addr, uint8_t value)
+{
+    hal_nvm_write_byte(addr, value);        /* запись пошла; ждать не будем */
+    verify_addr    = addr;
+    verify_val     = value;
+    verify_pending = 1;
 }
 
 uint8_t cfg_settings_save_busy(void)
@@ -559,13 +583,35 @@ void cfg_settings_save_step(void)
     if (save_phase == SAVE_IDLE) return;
     if (!hal_nvm_ready()) return;           /* прошлая запись ещё идёт */
 
+    /* Прошлый записанный байт: сверка с тем, что писали, а не с нынешним
+       образом — настройку могли поменять, и это не отказ памяти. Ячейка,
+       не держащая запись, иначе повторялась бы до перезагрузки, а SAVE
+       остался бы без ответа. */
+    if (verify_pending) {
+        verify_pending = 0;
+        if (hal_nvm_read_byte(verify_addr) != verify_val) {
+            write_failures++;
+            if (write_failures >= CFG_SETTINGS_SAVE_WRITE_TRIES) {
+                save_failed_flag = 1;
+                save_phase = SAVE_IDLE;
+                return;
+            }
+            /* Проход заново: совпадающие байты пропускаются, неудачный
+               пишется ещё раз. Байт CRC иначе не переписался бы вовсе —
+               сверка образа CRC не охватывает. */
+            save_phase = SAVE_DATA;
+            save_pos   = 0;
+            return;
+        }
+    }
+
     if (save_phase == SAVE_DATA) {
         for (uint8_t n = 0; n < SAVE_SCAN_MAX && save_pos < SAVE_IMAGE_LEN; n++) {
             uint16_t addr = (uint16_t)(SETTINGS_EEPROM_OFFSET + save_pos);
             uint8_t want = image_byte(save_pos);
             save_pos++;
             if (hal_nvm_read_byte(addr) != want) {
-                hal_nvm_write_byte(addr, want);  /* запись пошла; ждать не будем */
+                write_and_verify_later(addr, want);
                 return;
             }
         }
@@ -588,6 +634,11 @@ void cfg_settings_save_step(void)
        поменянную в эти два такта, он бы не подтвердил — новое значение
        потерялось бы, а ACK на SAVE ушёл (ревью PR #39). Сверка — чтение
        ~200 байт EEPROM, доли миллисекунды, и только в эти два такта. */
+    if (save_pos >= 2) {
+        /* Оба байта CRC записаны, и последний только что проверен */
+        save_phase = SAVE_IDLE;
+        return;
+    }
     if (!image_matches()) {
         save_phase = SAVE_DATA;
         save_pos   = 0;
@@ -596,12 +647,9 @@ void cfg_settings_save_step(void)
     uint16_t addr = (uint16_t)(EEPROM_CRC_OFFSET + save_pos);
     uint8_t b = (save_pos == 0) ? (uint8_t)(save_crc & 0xFF) : (uint8_t)(save_crc >> 8);
     if (hal_nvm_read_byte(addr) != b) {
-        hal_nvm_write_byte(addr, b);
+        write_and_verify_later(addr, b);
     }
     save_pos++;
-    if (save_pos >= 2) {
-        save_phase = SAVE_IDLE;
-    }
 }
 
 void cfg_settings_save(void)
