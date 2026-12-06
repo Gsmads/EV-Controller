@@ -572,6 +572,75 @@ void test_reset_defaults_at_standstill_rearms(void) {
 }
 
 /* ====================================================================
+ *  Только на стоянке (ADR-0035 §6, AUDIT S-12): поля, смена которых
+ *  действует сразу и опасна, пока машина ещё катится после записи.
+ *  Любая запись взводит блокировку старта (ADR-0030), и газ перестаёт
+ *  действовать; но спад ШИМ длится до 3 с, и всё это время новое значение
+ *  уже работает: тормоз читается по-новому, DIR переворачивается,
+ *  таймер перенастраивается.
+ * ==================================================================== */
+
+static const uint16_t STOP_ONLY_IDS[] = {
+    0x0106, 0x0107, 0x0108, 0x0109,                  /* ШИМ, направление, кривая профиля */
+    0x0201, 0x0202, 0x0203, 0x0204, 0x0205,          /* чтение педалей */
+    0x0206, 0x0207, 0x0208, 0x0209,
+    0x0702,                                          /* полярность DIR */
+    0x0801, 0x0802,                                  /* комбинаторы */
+    0x0A01, 0x0A02, 0x0A03, 0x0A04, 0x0A05,          /* карта АЦП */
+};
+#define STOP_ONLY_COUNT ((int)(sizeof(STOP_ONLY_IDS) / sizeof(STOP_ONLY_IDS[0])))
+
+/** Смещение поля в settings_t; поле профиля — в профиле Eco */
+static uint16_t field_offset(const param_desc_t *d, uint16_t id) {
+    if (id >= 0x0100 && id < 0x0200)
+        return (uint16_t)(offsetof(settings_t, profiles)
+                          + DRIVE_MODE_ECO * sizeof(drive_profile_t) + d->offset);
+    return d->offset;
+}
+
+/** Записать полю его же нынешнее значение по протоколу */
+static void rewrite_param(uint16_t id) {
+    param_desc_t d;
+    if (!cfg_params_find_by_id(id, &d)) { ASSERT_TRUE(0, "id есть в реестре"); return; }
+    uint16_t off = field_offset(&d, id);
+    uint8_t size = (d.type == PARAM_U8) ? 1 : 2;
+    uint8_t pl[5] = { (uint8_t)off, (uint8_t)(off >> 8), size, 0, 0 };
+    memcpy(&pl[3], (const uint8_t *)cfg_settings_get() + off, size);
+    send(CMD_SET_PARAM, pl, (uint8_t)(3 + size));
+}
+
+void test_stop_only_fields_refused_while_moving(void) {
+    printf("--- test_stop_only_fields_refused_while_moving ---\n");
+    char msg[96];
+    power_on(10, 10);
+    settle();
+    adc[ANALOG_PEDAL_GAS] = 900; enc_mode = ENC_MOVING; ticks(200);
+    ASSERT_TRUE(pwm_out > 0, "едем");
+
+    for (int i = 0; i < STOP_ONLY_COUNT; i++) {
+        tx_len = 0;
+        rewrite_param(STOP_ONLY_IDS[i]); ticks(1);
+        snprintf(msg, sizeof(msg), "0x%04X на ходу — NACK «только на стоянке»", STOP_ONLY_IDS[i]);
+        ASSERT_EQ(ERR_NOT_STOPPED, last_nack(CMD_SET_PARAM), msg);
+    }
+    ASSERT_TRUE(pwm_out > 0, "отказы не останавливали машину: блокировка не взводилась");
+
+    /* Поля, которые родитель меняет на ходу: потолок, темпы, пол */
+    tx_len = 0;
+    rewrite_param(0x0101); ticks(1);
+    ASSERT_TRUE(acked(CMD_SET_PARAM), "потолок режима пишется и на ходу");
+
+    adc[ANALOG_PEDAL_GAS] = 10; ticks(400);
+    enc_mode = ENC_STOPPED; ticks(20);
+    for (int i = 0; i < STOP_ONLY_COUNT; i++) {
+        tx_len = 0;
+        rewrite_param(STOP_ONLY_IDS[i]); ticks(1);
+        snprintf(msg, sizeof(msg), "0x%04X на стоянке — принято", STOP_ONLY_IDS[i]);
+        ASSERT_TRUE(acked(CMD_SET_PARAM), msg);
+    }
+}
+
+/* ====================================================================
  *  Обещания отклика на нижних границах реестра (ADR-0035)
  *
  *  Все темпы и фильтр поставлены на самое медленное, что пускает реестр,
@@ -670,6 +739,7 @@ int main(void) {
     test_estop_latch_survives_mcu_reset();
     test_save_writes_in_background();
     test_promises_hold_at_registry_floors();
+    test_stop_only_fields_refused_while_moving();
 
     printf("\n=========================================\n");
     printf("  Results: %d passed, %d failed\n", pass, fail);

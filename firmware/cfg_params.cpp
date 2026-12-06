@@ -16,6 +16,15 @@
 #define S(field)  ((uint16_t)offsetof(settings_t, field))
 #define P(field)  ((uint16_t)offsetof(drive_profile_t, field))
 
+/* Только на стоянке (ADR-0035 §6): поля, смена которых действует сразу
+   и опасна, пока машина ещё катится после записи. Любая запись взводит
+   блокировку старта (ADR-0030), и газ перестаёт действовать, но спад
+   ШИМ длится до 3 с — и всё это время новое значение уже работает.
+   Потолок, темпы, пол мотора, геометрия колеса и таймауты пишутся и на
+   ходу: в спаде ШИМ они ничего опасного не меняют. Скорость и политика
+   UART применяются только при старте. */
+#define STOP_ONLY  PARAM_FLAG_REQUIRES_STOP
+
 /* Границы, вытекающие из устройства системы. */
 #define ADC_RAW_MAX        1023   /* АЦП десятибитный */
 #define PWM_MAX            1023   /* ШИМ десятибитный */
@@ -84,12 +93,15 @@ static const param_desc_t UTIL_ROM profile_params[] = {
                                  RATE_FLOOR(LIGHT_BRAKE_PROMISE_MS), 65535 },
     { 0x0105, P(brake_rate_max), PARAM_U16, PARAM_FLAG_TYPE_MAX,
                                  RATE_FLOOR(FULL_BRAKE_PROMISE_MS), 65535 },
-    { 0x0106, P(pwm_freq_hz),    PARAM_U16, PARAM_FLAG_NONE,
+    /* Таймер перенастраивается только при нулевом ШИМ (ТЗ §6.1), смена
+       направления на ходу — реверс под нагрузкой: только на стоянке. */
+    { 0x0106, P(pwm_freq_hz),    PARAM_U16, STOP_ONLY,
                                  PWM_FREQ_MIN_HZ, PWM_FREQ_MAX_HZ },
-    { 0x0107, P(pwm_resolution), PARAM_U8,  PARAM_FLAG_NONE,     9, 10 },
-    { 0x0108, P(direction),      PARAM_U8,  PARAM_FLAG_NONE,     0, 1 },
+    { 0x0107, P(pwm_resolution), PARAM_U8,  STOP_ONLY,           9, 10 },
+    { 0x0108, P(direction),      PARAM_U8,  STOP_ONLY,           0, 1 },
     /* 0xFF означает «брать общую кривую», поэтому допустимо сверх диапазона. */
-    { 0x0109, P(pedal_curve),    PARAM_U8,  PARAM_FLAG_ALLOW_FF, 0, CURVE_MAX },
+    { 0x0109, P(pedal_curve),    PARAM_U8,  STOP_ONLY | PARAM_FLAG_ALLOW_FF,
+                                 0, CURVE_MAX },
     { 0x010A, P(_pad),           PARAM_U8,  PARAM_FLAG_READONLY, 0, 0 },
 };
 
@@ -100,21 +112,24 @@ static const param_desc_t UTIL_ROM profile_params[] = {
  * ==================================================================== */
 
 static const param_desc_t UTIL_ROM scalar_params[] = {
-    /* --- Калибровка педалей: сырые значения АЦП. Связь: min ниже max,
-       иначе педаль читается нулём при любом нажатии --- */
-    { 0x0201, S(pedal_gas_min),         PARAM_U16, PARAM_FLAG_NONE, 0, ADC_RAW_MAX },
-    { 0x0202, S(pedal_gas_max),         PARAM_U16, PARAM_FLAG_NONE, 0, ADC_RAW_MAX },
-    { 0x0203, S(pedal_brake_min),       PARAM_U16, PARAM_FLAG_NONE, 0, ADC_RAW_MAX },
-    { 0x0204, S(pedal_brake_max),       PARAM_U16, PARAM_FLAG_NONE, 0, ADC_RAW_MAX },
-    { 0x0205, S(pedal_gas_deadzone),    PARAM_U8,  PARAM_FLAG_NONE, 0, PERCENT_MAX },
-    { 0x0206, S(pedal_brake_deadzone),  PARAM_U8,  PARAM_FLAG_NONE, 0, PERCENT_MAX },
-    { 0x0207, S(pedal_gas_curve),       PARAM_U8,  PARAM_FLAG_NONE, 0, CURVE_MAX },
-    { 0x0208, S(pedal_brake_curve),     PARAM_U8,  PARAM_FLAG_NONE, 0, CURVE_MAX },
+    /* --- Чтение педалей: калибровка, мёртвая зона, кривая, фильтр.
+       Только на стоянке: после записи ШИМ спадает до 3 с, и всё это
+       время тормоз читался бы по-новому. Калибровка: сырые значения АЦП;
+       связь — min ниже max, иначе педаль читается нулём при любом
+       нажатии --- */
+    { 0x0201, S(pedal_gas_min),         PARAM_U16, STOP_ONLY, 0, ADC_RAW_MAX },
+    { 0x0202, S(pedal_gas_max),         PARAM_U16, STOP_ONLY, 0, ADC_RAW_MAX },
+    { 0x0203, S(pedal_brake_min),       PARAM_U16, STOP_ONLY, 0, ADC_RAW_MAX },
+    { 0x0204, S(pedal_brake_max),       PARAM_U16, STOP_ONLY, 0, ADC_RAW_MAX },
+    { 0x0205, S(pedal_gas_deadzone),    PARAM_U8,  STOP_ONLY, 0, PERCENT_MAX },
+    { 0x0206, S(pedal_brake_deadzone),  PARAM_U8,  STOP_ONLY, 0, PERCENT_MAX },
+    { 0x0207, S(pedal_gas_curve),       PARAM_U8,  STOP_ONLY, 0, CURVE_MAX },
+    { 0x0208, S(pedal_brake_curve),     PARAM_U8,  STOP_ONLY, 0, CURVE_MAX },
     /* Коэффициент ноль останавливает фильтр: значение никогда не обновится,
        то есть педаль замрёт в последнем прочитанном состоянии. Малый
        коэффициент — почти то же: при alpha = 1 ШИМ после отпускания газа
        спадал 9,6 с. Низ — обещание отклика педали (250 мс до 90 %). */
-    { 0x0209, S(pedal_ema_alpha),       PARAM_U8,  PARAM_FLAG_NONE,
+    { 0x0209, S(pedal_ema_alpha),       PARAM_U8,  STOP_ONLY,
                                         PEDAL_EMA_ALPHA_MIN, 255 },
     { 0x020A, S(_pad1),                 PARAM_U8,  PARAM_FLAG_READONLY, 0, 0 },
 
@@ -144,12 +159,13 @@ static const param_desc_t UTIL_ROM scalar_params[] = {
     /* Полярность DIR «вперёд» по колёсам: два бита (ADR-0028). На ходу
        её смена — реверс под газом, поэтому только на стоянке. До прозвонки
        раскладки 595 (A-2) — только 0: см. BOARD_595_LAYOUT_CONFIRMED. */
-    { 0x0702, S(motor_fwd_dir_high), PARAM_U8, PARAM_FLAG_REQUIRES_STOP,
+    { 0x0702, S(motor_fwd_dir_high), PARAM_U8, STOP_ONLY,
       0, BOARD_595_LAYOUT_CONFIRMED ? 3 : 0 },
 
-    /* --- Комбинаторы педалей (ADR-0004) --- */
-    { 0x0801, S(gas_combinator),   PARAM_U8, PARAM_FLAG_NONE, 0, PEDAL_COMBINE_COUNT - 1 },
-    { 0x0802, S(brake_combinator), PARAM_U8, PARAM_FLAG_NONE, 0, PEDAL_COMBINE_COUNT - 1 },
+    /* --- Комбинаторы педалей (ADR-0004). Решают, чья педаль действует:
+       смена на ходу может отнять у родителя удерживаемый тормоз --- */
+    { 0x0801, S(gas_combinator),   PARAM_U8, STOP_ONLY, 0, PEDAL_COMBINE_COUNT - 1 },
+    { 0x0802, S(brake_combinator), PARAM_U8, STOP_ONLY, 0, PEDAL_COMBINE_COUNT - 1 },
 
     /* --- UART (ADR-0016, ADR-0019) --- */
     { 0x0901, S(uart_baud_code),  PARAM_U8, PARAM_FLAG_NONE, 0, UART_BAUD_CODE_COUNT - 1 },
@@ -157,12 +173,13 @@ static const param_desc_t UTIL_ROM scalar_params[] = {
     /* Границы испытательного периода названы в самом ADR-0019. */
     { 0x0903, S(uart_baud_probation_ms), PARAM_U16, PARAM_FLAG_NONE, 2000, 60000 },
 
-    /* --- Карта каналов АЦП (ADR-0009, ADR-0020) --- */
-    { 0x0A01, S(adc_ch_pedal_gas),     PARAM_U8, PARAM_FLAG_NONE, 0, ADC_CHANNEL_COUNT - 1 },
-    { 0x0A02, S(adc_ch_pedal_brake),   PARAM_U8, PARAM_FLAG_NONE, 0, ADC_CHANNEL_COUNT - 1 },
-    { 0x0A03, S(adc_ch_current_right), PARAM_U8, PARAM_FLAG_NONE, 0, ADC_CHANNEL_COUNT - 1 },
-    { 0x0A04, S(adc_ch_current_left),  PARAM_U8, PARAM_FLAG_NONE, 0, ADC_CHANNEL_COUNT - 1 },
-    { 0x0A05, S(adc_ch_steering_pos),  PARAM_U8, PARAM_FLAG_NONE, 0, ADC_CHANNEL_COUNT - 1 },
+    /* --- Карта каналов АЦП (ADR-0009, ADR-0020). Смена канала на ходу
+       запрещена тем же ADR-0009 --- */
+    { 0x0A01, S(adc_ch_pedal_gas),     PARAM_U8, STOP_ONLY, 0, ADC_CHANNEL_COUNT - 1 },
+    { 0x0A02, S(adc_ch_pedal_brake),   PARAM_U8, STOP_ONLY, 0, ADC_CHANNEL_COUNT - 1 },
+    { 0x0A03, S(adc_ch_current_right), PARAM_U8, STOP_ONLY, 0, ADC_CHANNEL_COUNT - 1 },
+    { 0x0A04, S(adc_ch_current_left),  PARAM_U8, STOP_ONLY, 0, ADC_CHANNEL_COUNT - 1 },
+    { 0x0A05, S(adc_ch_steering_pos),  PARAM_U8, STOP_ONLY, 0, ADC_CHANNEL_COUNT - 1 },
 
     /* --- Геометрия колеса и энкодера (ADR-0023) ---
        Нижняя граница 1: ноль импульсов на оборот — деление на ноль, нулевой
