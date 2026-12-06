@@ -30,6 +30,10 @@
 #define SETTINGS_MAGIC          0x4556  /* "EV" */
 #define SETTINGS_VERSION        5       /* v5: геометрия колеса и энкодера (ADR-0023) */
 
+/* Биты settings_t.motor_fwd_dir_high */
+#define MOTOR_FWD_DIR_HIGH_LEFT   0x01
+#define MOTOR_FWD_DIR_HIGH_RIGHT  0x02
+
 /** Размеры settings_t прошлых версий — для миграции.
  *
  *  Поля всегда дописываются В КОНЕЦ структуры, поэтому блок любой прошлой
@@ -164,7 +168,12 @@ typedef struct __attribute__((packed)) {
 
     /* --- Мотор --- */
     uint8_t  motor_deadzone;        /**< Минимальный PWM для вращения */
-    uint8_t  _pad2;
+    /** Уровень DIR, при котором колесо крутится «вперёд» (ADR-0028):
+        бит MOTOR_FWD_DIR_HIGH_LEFT/RIGHT установлен — DIR высокий.
+        Зависит от того, как смонтирован мотор, и задаётся при сборке.
+        Раньше это был байт выравнивания _pad2, всегда нулевой: старые
+        блоки EEPROM читаются как «DIR низкий», раскладка не менялась. */
+    uint8_t  motor_fwd_dir_high;
 
     /* --- Layered pedal model (v2) --- */
     uint8_t  gas_combinator;        /**< pedal_combinator_t для газа */
@@ -208,7 +217,8 @@ typedef struct __attribute__((packed)) {
 typedef enum {
     ADC_MAP_OK          = 0,  /**< Карта каналов пригодна */
     ADC_MAP_OUT_OF_RANGE= 1,  /**< Канал больше либо равен ADC_CHANNEL_COUNT */
-    ADC_MAP_DUPLICATE   = 2   /**< Два сигнала на одном канале */
+    ADC_MAP_DUPLICATE   = 2,  /**< Два сигнала на одном канале */
+    ADC_MAP_RESERVED    = 3   /**< Канал занят платой (A4/A5 — I2C) */
 } adc_map_status_t;
 
 /**

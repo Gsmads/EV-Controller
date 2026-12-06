@@ -13,6 +13,7 @@
 #include "svc_pedals.h"  /* For pedal_combinator_t enum */
 
 #include <string.h>  /* memcpy, memset */
+#include <stddef.h>  /* offsetof */
 
 /* ====================================================================
  *  Внутренние данные
@@ -194,14 +195,19 @@ static void fill_defaults(settings_t *s)
     s->uart_tx_policy         = TX_OVERFLOW_DROP_PACKET;/* ADR-0016: умолчание */
     s->uart_baud_probation_ms = 10000;                  /* ADR-0019 */
 
-    /* --- Каналы АЦП (v4), ADR-0009 ---
-       Та же карта, что была зашита в cfg_board.h: A0…A3 и A6 — это каналы
-       0…3 и 6. Умолчание, а не истина: проверяется тестером на плате. */
-    s->adc_ch_pedal_gas      = 0;
-    s->adc_ch_pedal_brake    = 1;
-    s->adc_ch_current_right  = 2;
+    /* --- Каналы АЦП (v4), ADR-0009, ADR-0031 ---
+       Карта по листу Analog_input и блок-схеме: ACCELERATOR — A6,
+       BRAKE — A7, положение руля — A3. Токи моторов — A1 и A2 (A0 по
+       блок-схеме — ток руля, для него поля пока нет). Какой ток правый,
+       а какой левый, зависит от того, как легли кабели, — это проверяется
+       при сборке и меняется из веба.
+       Прежнее умолчание сажало газ на A0, то есть на датчик тока: машина
+       стояла с мёртвыми педалями или ехала сама (AUDIT S-13). */
+    s->adc_ch_pedal_gas      = 6;
+    s->adc_ch_pedal_brake    = 7;
+    s->adc_ch_current_right  = 1;
+    s->adc_ch_current_left   = 2;
     s->adc_ch_steering_pos   = 3;
-    s->adc_ch_current_left   = 6;
 
     /* --- Геометрия колеса и энкодера (ADR-0023) ---
        Умолчания из cfg_board.h. Оба значения выдуманы и подлежат замеру
@@ -221,6 +227,9 @@ uint8_t cfg_settings_validate_adc(const settings_t *s)
     for (uint8_t i = 0; i < 5; i++) {
         if (ch[i] >= ADC_CHANNEL_COUNT) {
             return ADC_MAP_OUT_OF_RANGE;
+        }
+        if (ADC_RESERVED_MASK & (1u << ch[i])) {
+            return ADC_MAP_RESERVED;
         }
         for (uint8_t j = i + 1; j < 5; j++) {
             if (ch[i] == ch[j]) {
@@ -476,6 +485,20 @@ uint8_t cfg_settings_set_field(uint16_t offset, const void *data, uint8_t size)
     status = cfg_params_check(&desc, value);
     if (status != PARAM_OK) {
         return status;
+    }
+
+    /* Карта каналов проверяется целиком, а не по одному полю: годность
+       зависит от соседей (дубликат, занятый канал). Негодную карту нельзя
+       пускать даже в ОЗУ: после SAVE и перезагрузки все настройки молча
+       откатились бы к умолчаниям (cfg_settings_init). Перестановка двух
+       сигналов делается через свободный канал. */
+    if (offset >= offsetof(settings_t, adc_ch_pedal_gas) &&
+        offset <= offsetof(settings_t, adc_ch_steering_pos)) {
+        settings_t probe = current_settings;
+        memcpy((uint8_t *)&probe + offset, data, size);
+        if (cfg_settings_validate_adc(&probe) != ADC_MAP_OK) {
+            return PARAM_OUT_OF_RANGE;
+        }
     }
 
     uint8_t *ptr = (uint8_t *)&current_settings;

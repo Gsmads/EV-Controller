@@ -9,7 +9,7 @@ EV Controller — WebSocket Server
 
     ┌──────────────┐   USB-UART    ┌──────────┐   WebSocket   ┌─────────┐
     │  Arduino     │ ◀══════════▶  │  server  │ ◀══════════▶  │ browser │
-    │  Nano        │  9600 baud    │  (this)  │  port 8765    │  (JS)   │
+    │  Nano        │ 250000 baud   │  (this)  │  port 8765    │  (JS)   │
     │  binary proto│               │          │  JSON proto   │         │
     └──────────────┘               └──────────┘               └─────────┘
 
@@ -26,7 +26,7 @@ EV Controller — WebSocket Server
 Запуск:
     python server.py                          # автопоиск порта
     python server.py --port /dev/ttyUSB0      # явный порт
-    python server.py --port COM3 --baud 9600  # Windows
+    python server.py --port COM3              # Windows; скорость 250000 (ADR-0015)
     python server.py --ws-port 8765           # другой порт WebSocket
 """
 
@@ -34,6 +34,8 @@ import argparse
 import asyncio
 import json
 import logging
+import socket
+from urllib.parse import urlsplit
 import struct
 import sys
 import time
@@ -54,6 +56,16 @@ except ImportError:
 # ============================================================================
 
 PROTO_DELIMITER = 0x00
+UART_BAUD_DEFAULT = 250000        # cfg_board.h, ADR-0015
+
+# Пауза перед повторным открытием порта после ошибки. Каждое открытие
+# сбрасывает Nano через DTR (автосброс платы), а 595 держит выходы через
+# сброс. Пауза обязана быть заметно больше срока жизни режима стенда
+# (SVC_MOTOR_BENCH_TIMEOUT_MS = 0,3 с): к сбросу снятый на стенде ~STOP
+# должен уже погаснуть, иначе загрузчик — это полный газ на вывешенном
+# колесе (AUDIT H-1, ADR-0028 §7).
+SERIAL_REOPEN_DELAY_S = 2.0
+FAULT_BENCH = 0x0004              # app_control.h: выходы 595 в режиме стенда
 PROTO_MAX_PAYLOAD = 60
 PROTO_MAX_PACKET = 1 + PROTO_MAX_PAYLOAD + 2      # cmd + payload + CRC = 63
 PROTO_MAX_ENCODED = PROTO_MAX_PACKET + 1          # COBS: +1 байт = 64
@@ -64,6 +76,8 @@ CMD_SET_BRAKE_VIRTUAL  = 0x02
 CMD_SET_MODE           = 0x03
 CMD_EMERGENCY_STOP     = 0x04
 CMD_RELEASE_CTRL       = 0x05
+CMD_ESTOP_RELEASE      = 0x06
+CMD_BENCH_OUTPUTS      = 0x30
 CMD_SET_PARAM          = 0x10
 CMD_SAVE_SETTINGS      = 0x11
 CMD_RESET_DEFAULTS     = 0x12
@@ -88,11 +102,16 @@ COMMAND_MAP = {
     'setMode':         CMD_SET_MODE,
     'emergencyStop':   CMD_EMERGENCY_STOP,
     'releaseControl':  CMD_RELEASE_CTRL,
+    'releaseEstop':    CMD_ESTOP_RELEASE,
+    'benchOutputs':    CMD_BENCH_OUTPUTS,
     'setParam':        CMD_SET_PARAM,
     'saveSettings':    CMD_SAVE_SETTINGS,
     'resetDefaults':   CMD_RESET_DEFAULTS,
     'resetOdometer':   CMD_RESET_ODOMETER,
     'getTelemetry':    CMD_GET_TELEMETRY,
+    # Прошивка пока отвечает NACK 0x05 «не реализовано»; без строки здесь
+    # мост молча выбрасывал команду, и веб не получал вообще ничего
+    'setTelemRate':    CMD_SET_TELEM_RATE,
     'ping':            CMD_PING,
 }
 
@@ -173,11 +192,17 @@ def cobs_decode(data: bytes) -> Optional[bytes]:
 # ============================================================================
 
 def build_packet(cmd: int, payload: bytes = b"") -> bytes:
-    """Построить кадр v3: COBS(CMD | PAYLOAD | CRC16) + разделитель."""
+    """Собрать кадр: 0x00 + COBS(CMD | PAYLOAD | CRC16) + 0x00.
+
+    Ведущий разделитель закрывает обрывок, оставшийся в разборщике
+    контроллера от потерянных байт. Без него обрывок склеился бы
+    со следующим кадром и тот пропал бы, когда бы ни пришёл, даже
+    E-STOP через минуту (AUDIT S-14, ADR-0032).
+    """
     packet = bytes([cmd]) + payload
     crc = crc16_ccitt(packet)
     packet += struct.pack("<H", crc)
-    return cobs_encode(packet) + bytes([PROTO_DELIMITER])
+    return bytes([PROTO_DELIMITER]) + cobs_encode(packet) + bytes([PROTO_DELIMITER])
 
 
 def parse_telemetry(payload: bytes) -> Optional[dict]:
@@ -332,13 +357,22 @@ class EVServer:
                         await self.handle_packet(data)
 
             except (serial.SerialException, OSError) as e:
-                self.log.error(f"Serial error: {e}, reconnecting...")
+                self.log.error(f"Serial error: {e}, reconnecting in "
+                               f"{SERIAL_REOPEN_DELAY_S:.0f} s (DTR will reset the Nano)...")
+                if self.last_telemetry and (self.last_telemetry.get('faults', 0) & FAULT_BENCH):
+                    self.log.warning("Bench mode was active: the firmware drops it after "
+                                     "0.3 s without repeats, before the port is reopened")
                 if self.ser:
                     try: self.ser.close()
                     except Exception: pass
                 self.ser = None
+                # Последний пакет больше не описывает контроллер: после
+                # переоткрытия порта Nano сбросится. Новому клиенту его не
+                # повторяем, иначе веб покажет, например, защёлку E-STOP,
+                # которой уже нет.
+                self.last_telemetry = None
                 await self.broadcast_status('disconnected', str(e))
-                await asyncio.sleep(1)
+                await asyncio.sleep(SERIAL_REOPEN_DELAY_S)
                 await self.open_serial()
 
     async def handle_packet(self, data: bytes):
@@ -436,6 +470,11 @@ class EVServer:
         if cmd_name == 'setTelemRate':
             return bytes([int(msg.get('hz', 10)) & 0xFF])
 
+        if cmd_name == 'benchOutputs':
+            # Без битов — выключить режим стенда (ADR-0028)
+            bits = msg.get('bits')
+            return b"" if bits is None else bytes([int(bits) & 0xFF])
+
         # Все остальные команды без payload
         return b""
 
@@ -457,20 +496,28 @@ class EVServer:
             'type': 'status',
             'state': state,
             'port': self.port_name,
+            'baud': self.baud,
             'error': error,
         })
 
     # ---- Main ----
 
-    async def run(self, ws_host: str, ws_port: int, http_port: int):
+    async def run(self, ws_host: str, ws_port: int, http_port: int,
+                  extra_origins: list = ()):
         # Запускаем Serial-цикл в фоне
         serial_task = asyncio.create_task(self.serial_read_loop())
 
         # Запускаем простой HTTP-сервер для статических файлов
         http_task = asyncio.create_task(self.run_http_server(ws_host, http_port))
 
-        # Запускаем WebSocket-сервер
-        async with websockets.serve(self.handle_client, ws_host, ws_port):
+        # Запускаем WebSocket-сервер. Браузер пускает к ws://localhost любую
+        # открытую в нём страницу: политика одного источника на WebSocket
+        # не действует. Поэтому сервер сам сверяет заголовок Origin и
+        # принимает только страницы своего же HTTP-сервера (AUDIT S-15, W-3).
+        origins = allowed_origins(ws_host, http_port, extra_origins)
+        self.log.info("Allowed origins: " + ", ".join(o or "<без Origin>" for o in origins))
+        async with websockets.serve(self.handle_client, ws_host, ws_port,
+                                    origins=origins):
             self.log.info(f"WebSocket listening on ws://{ws_host}:{ws_port}")
             self.log.info(f"GUI:    http://{ws_host}:{http_port}/")
             await asyncio.gather(serial_task, http_task)
@@ -484,8 +531,20 @@ class EVServer:
             self.log.warning(f"static/ directory not found at {static_dir}")
             return
 
-        handler = functools.partial(http.server.SimpleHTTPRequestHandler,
-                                     directory=str(static_dir))
+        class NoFrameHandler(http.server.SimpleHTTPRequestHandler):
+            """Страницу управления нельзя встроить в чужую страницу.
+
+            Проверка Origin пускает только наш GUI, но чужая страница может
+            показать наш GUI в прозрачном iframe и подставить его кнопки
+            под клики пользователя: E-STOP снят, газ, стенд (clickjacking,
+            ревью PR #38). Браузер не встроит страницу с этими заголовками.
+            """
+            def end_headers(self):
+                self.send_header('X-Frame-Options', 'DENY')
+                self.send_header('Content-Security-Policy', "frame-ancestors 'none'")
+                super().end_headers()
+
+        handler = functools.partial(NoFrameHandler, directory=str(static_dir))
         loop = asyncio.get_event_loop()
 
         def serve():
@@ -497,6 +556,71 @@ class EVServer:
 # ============================================================================
 #  Утилиты
 # ============================================================================
+
+def normalize_origin(origin: str) -> str:
+    """Привести Origin к виду, в котором его присылает браузер.
+
+    Браузер пишет имя хоста строчными, не пишет порт по умолчанию
+    (80 у http, 443 у https) и не ставит косую черту в конце:
+    new URL('http://DESKTOP-AB12:80/').origin == 'http://desktop-ab12'.
+    Сравнение строк без приведения отвергало собственный GUI моста —
+    имя машины в Windows заглавными, порт 80, --allow-origin с косой
+    чертой (ревью PR #38).
+    """
+    u = urlsplit(origin.strip())
+    scheme = (u.scheme or 'http').lower()
+    hostname = (u.hostname or '').lower()      # urlsplit снимает [] у IPv6
+    if ':' in hostname:
+        hostname = f'[{hostname}]'
+    port = u.port
+    if port is None or (scheme, port) in (('http', 80), ('https', 443)):
+        return f'{scheme}://{hostname}'
+    return f'{scheme}://{hostname}:{port}'
+
+
+def allowed_origins(host: str, http_port: int, extra=()) -> list:
+    """Список допустимых значений Origin для WebSocket.
+
+    Принимаются страницы, отданные нашим же HTTP-сервером: http://<хост>:<порт>.
+    Для localhost — все три написания. Если сервер слушает все интерфейсы
+    (0.0.0.0), добавляются имя машины и её адреса, чтобы открыть веб
+    с телефона по адресу в сети. Свои адреса можно добавить ключом
+    --allow-origin.
+
+    None в списке разрешает клиентов без Origin. Браузер присылает Origin
+    всегда, поэтому чужая страница этим путём не пройдёт; без Origin
+    подключаются только программы на этой машине, а они могут подделать
+    любой заголовок и так.
+    """
+    hosts = {'localhost', '127.0.0.1', '[::1]'}
+    if host and host not in ('0.0.0.0', '::'):
+        hosts.add(f'[{host}]' if ':' in host else host)
+    else:
+        try:
+            name = socket.gethostname()
+            hosts.add(name)
+            for info in socket.getaddrinfo(name, None, socket.AF_INET):
+                hosts.add(info[4][0])
+        except OSError:
+            pass
+        try:
+            # Пакет не отправляется: connect у UDP только выбирает интерфейс,
+            # и getsockname возвращает адрес машины в сети.
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+                s.connect(('10.255.255.255', 1))
+                hosts.add(s.getsockname()[0])
+        except OSError:
+            pass
+    origins = []
+    for o in [f'http://{h}:{http_port}' for h in sorted(hosts)] + list(extra):
+        n = normalize_origin(o)
+        if o in extra and n != o:
+            logging.getLogger("ev").warning(f"--allow-origin {o!r} is used as {n!r}")
+        if n not in origins:
+            origins.append(n)
+    origins.append(None)
+    return origins
+
 
 def find_arduino_port() -> Optional[str]:
     """Найти Arduino Nano на COM/USB портах."""
@@ -517,14 +641,20 @@ def main():
         description="EV Controller WebSocket server (Serial ↔ WebSocket bridge)")
     parser.add_argument("--port", "-p", type=str, default=None,
                         help="Serial-порт (автопоиск если не указан)")
-    parser.add_argument("--baud", "-b", type=int, default=9600,
-                        help="Скорость Serial (по умолчанию 9600)")
+    # Скорость обязана совпадать с прошивкой: UART_BAUD_DEFAULT в
+    # firmware/cfg_board.h (ADR-0015). При 9600 мост с платой не говорит.
+    parser.add_argument("--baud", "-b", type=int, default=UART_BAUD_DEFAULT,
+                        help=f"Скорость Serial (по умолчанию {UART_BAUD_DEFAULT}, как в прошивке)")
     parser.add_argument("--ws-host", type=str, default="localhost",
                         help="Хост WebSocket-сервера")
     parser.add_argument("--ws-port", type=int, default=8765,
                         help="Порт WebSocket-сервера")
     parser.add_argument("--http-port", type=int, default=8000,
                         help="Порт HTTP-сервера (для статических файлов GUI)")
+    parser.add_argument("--allow-origin", action="append", default=[],
+                        metavar="URL",
+                        help="Дополнительный допустимый Origin, например "
+                             "http://192.168.4.2:8000 (можно повторять)")
     parser.add_argument("--verbose", "-v", action="store_true",
                         help="Подробный лог")
     args = parser.parse_args()
@@ -542,7 +672,8 @@ def main():
 
     server = EVServer(port, args.baud)
     try:
-        asyncio.run(server.run(args.ws_host, args.ws_port, args.http_port))
+        asyncio.run(server.run(args.ws_host, args.ws_port, args.http_port,
+                               args.allow_origin))
     except KeyboardInterrupt:
         print("\nServer stopped.")
 

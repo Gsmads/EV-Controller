@@ -65,13 +65,26 @@ static encoder_channel_t chan(speed_wheel_t w) {
     return (w == SPEED_WHEEL_LEFT) ? ENCODER_LEFT : ENCODER_RIGHT;
 }
 
-static void setup_clean(void) {
+/* Эталонные точки ниже посчитаны вручную для 12 имп/об и D = 200 мм —
+   на них ловились B-3 и T-3. Чтобы они не зависели от умолчаний
+   cfg_board.h, геометрия в них задаётся явно. Умолчания проверяются
+   отдельно, своими точками. */
+#define REF_PPR      12
+#define REF_DIAM_MM  200
+
+static void setup_defaults(void) {
     memset(mock_enc, 0, sizeof(mock_enc));
     memset(mock_glitch, 0, sizeof(mock_glitch));
     memset(mock_eeprom, 0xFF, sizeof(mock_eeprom));
     mock_now_us = 1000000;
     cfg_settings_init();
     svc_speed_init();
+}
+
+static void setup_clean(void) {
+    setup_defaults();
+    cfg_settings_get_mutable()->encoder_pulses_per_rev = REF_PPR;
+    cfg_settings_get_mutable()->wheel_diameter_mm      = REF_DIAM_MM;
 }
 
 /** Колесо крутится с заданным периодом, последний импульс только что. */
@@ -103,7 +116,8 @@ void test_no_data_before_any_pulse(void) {
     ASSERT_EQ(SPEED_NO_DATA, svc_speed_get_state(SPEED_WHEEL_RIGHT), "и второе колесо");
     ASSERT_EQ(0, svc_speed_get_rpm(SPEED_WHEEL_LEFT), "оборотов нет");
     ASSERT_EQ(0, svc_speed_get_kmh_x10(), "скорости нет");
-    ASSERT_EQ(1, svc_speed_is_stopped(), "машина считается стоящей");
+    ASSERT_EQ(SPEED_MOTION_UNKNOWN, svc_speed_get_motion(),
+              "до первого импульса движение неизвестно, а не «стоит»");
 }
 
 void test_stopped_is_not_no_data(void) {
@@ -119,7 +133,7 @@ void test_stopped_is_not_no_data(void) {
               "колесо встало — это STOPPED, а не NO_DATA: измерения были");
     ASSERT_EQ(0, svc_speed_get_rpm(SPEED_WHEEL_LEFT), "оборотов нет");
     ASSERT_EQ(0, svc_speed_get_kmh_x10(), "скорость ноль");
-    ASSERT_EQ(1, svc_speed_is_stopped(), "машина стоит");
+    ASSERT_EQ(SPEED_MOTION_STOPPED, svc_speed_get_motion(), "машина стоит: измерения были");
 }
 
 /* ====================================================================
@@ -294,7 +308,14 @@ void test_one_silent_wheel_does_not_halve_speed(void) {
     ASSERT_EQ(SPEED_NO_DATA, svc_speed_get_state(SPEED_WHEEL_RIGHT), "правое молчит");
     ASSERT_EQ(151, svc_speed_get_kmh_x10(),
               "молчащее колесо в среднее не входит — иначе скорость занизилась бы вдвое");
-    ASSERT_EQ(0, svc_speed_is_stopped(), "машина не стоит: одно колесо крутится");
+    ASSERT_EQ(SPEED_MOTION_MOVING, svc_speed_get_motion(), "машина едет: одно колесо крутится");
+
+    /* Левое встало, правое так и молчит: стоит ли машина — неизвестно */
+    mock_now_us += ENCODER_STOP_TIMEOUT_US + 1;
+    svc_speed_update();
+    ASSERT_EQ(SPEED_STOPPED, svc_speed_get_state(SPEED_WHEEL_LEFT), "левое стоит");
+    ASSERT_EQ(SPEED_MOTION_UNKNOWN, svc_speed_get_motion(),
+              "одно колесо стоит, другое без данных — движение неизвестно");
 }
 
 /* ====================================================================
@@ -306,8 +327,8 @@ void test_odometer_counts_pulses(void) {
     setup_clean();
     /* π × 200 мм = 628,3 мм за оборот; 16 оборотов = 10053 мм = 10 м */
     for (int rev = 0; rev < 16; rev++) {
-        wheel_spins(SPEED_WHEEL_LEFT,  12500, ENCODER_PULSES_PER_REV);
-        wheel_spins(SPEED_WHEEL_RIGHT, 12500, ENCODER_PULSES_PER_REV);
+        wheel_spins(SPEED_WHEEL_LEFT,  12500, REF_PPR);
+        wheel_spins(SPEED_WHEEL_RIGHT, 12500, REF_PPR);
         svc_speed_update();
     }
     ASSERT_EQ32(10UL, svc_speed_get_odometer_m(),
@@ -339,8 +360,8 @@ void test_odometer_reset(void) {
     printf("--- test_odometer_reset ---\n");
     setup_clean();
     for (int rev = 0; rev < 16; rev++) {
-        wheel_spins(SPEED_WHEEL_LEFT,  12500, ENCODER_PULSES_PER_REV);
-        wheel_spins(SPEED_WHEEL_RIGHT, 12500, ENCODER_PULSES_PER_REV);
+        wheel_spins(SPEED_WHEEL_LEFT,  12500, REF_PPR);
+        wheel_spins(SPEED_WHEEL_RIGHT, 12500, REF_PPR);
         svc_speed_update();
     }
     ASSERT_EQ(1, svc_speed_get_odometer_m() > 0, "путь накоплен");
@@ -432,9 +453,10 @@ void test_pulses_per_rev_comes_from_settings(void) {
     /* По docs/HARDWARE_BRINGUP.md настоящее число импульсов на оборот
        скорее 30-70, чем 12. Пока оно неизвестно, его подбирают - и
        подбирать надо без перепрошивки. */
-    setup_clean();
+    setup_defaults();
     ASSERT_EQ(ENCODER_PULSES_PER_REV, cfg_settings_get()->encoder_pulses_per_rev,
               "умолчание берётся из cfg_board.h");
+    setup_clean();
 
     both_spin(12500);
     ASSERT_EQ(400, svc_speed_get_rpm(SPEED_WHEEL_LEFT), "при 12 имп/об это 400 об/мин");
@@ -451,9 +473,10 @@ void test_pulses_per_rev_comes_from_settings(void) {
 
 void test_wheel_diameter_comes_from_settings(void) {
     printf("--- test_wheel_diameter_comes_from_settings ---\n");
-    setup_clean();
+    setup_defaults();
     ASSERT_EQ(WHEEL_DIAMETER_MM, cfg_settings_get()->wheel_diameter_mm,
               "умолчание берётся из cfg_board.h");
+    setup_clean();
 
     /* Диаметр входит в скорость линейно: вдвое больше колесо — вдвое
        больше путь за оборот, обороты те же */
@@ -470,8 +493,8 @@ void test_odometer_follows_settings(void) {
     setup_clean();
     cfg_settings_get_mutable()->wheel_diameter_mm = 400;
     for (int rev = 0; rev < 10; rev++) {
-        wheel_spins(SPEED_WHEEL_LEFT,  12500, ENCODER_PULSES_PER_REV);
-        wheel_spins(SPEED_WHEEL_RIGHT, 12500, ENCODER_PULSES_PER_REV);
+        wheel_spins(SPEED_WHEEL_LEFT,  12500, REF_PPR);
+        wheel_spins(SPEED_WHEEL_RIGHT, 12500, REF_PPR);
         svc_speed_update();
     }
     ASSERT_EQ32(12UL, svc_speed_get_odometer_m(),
@@ -487,9 +510,32 @@ void test_zero_geometry_falls_back_instead_of_dividing_by_zero(void) {
     cfg_settings_get_mutable()->encoder_pulses_per_rev = 0;
     cfg_settings_get_mutable()->wheel_diameter_mm = 0;
     both_spin(12500);
-    ASSERT_EQ(400, svc_speed_get_rpm(SPEED_WHEEL_LEFT),
+    /* Умолчания 45 имп/об и 255 мм: 60 000 000 / (12500 x 45) = 106,67
+       -> 107 об/мин; 106,67 x pi x 255 x 60 / 1e6 = 5,13 км/ч -> 51 */
+    ASSERT_EQ(107, svc_speed_get_rpm(SPEED_WHEEL_LEFT),
               "нулевая геометрия откатывается к умолчанию, а не роняет расчёт");
-    ASSERT_EQ(151, svc_speed_get_kmh_x10(), "и скорость считается по умолчанию");
+    ASSERT_EQ(51, svc_speed_get_kmh_x10(), "и скорость считается по умолчанию");
+}
+
+void test_owner_geometry_reference_points(void) {
+    printf("--- test_owner_geometry_reference_points ---\n");
+    /* Умолчания взяты из скетчей владельца (архив 06.12.2026):
+       45 импульсов тахометра на оборот (AnalogInOutSerial.ino, pulsePerTern)
+       и колесо 255 мм (01_EngineController.ino, wDiam, окружность 800,7 мм).
+       Точки посчитаны вручную:
+         100 об/мин: период 60 000 000 / (100 x 45) = 13333 мкс;
+                     100 x pi x 255 x 60 / 1e6 = 4,81 км/ч;
+         125 об/мин: период 10667 мкс; 6,01 км/ч — типичная скорость
+                     детской машины. */
+    setup_defaults();
+    ASSERT_EQ(45,  cfg_settings_get()->encoder_pulses_per_rev, "45 имп/об по умолчанию");
+    ASSERT_EQ(255, cfg_settings_get()->wheel_diameter_mm, "колесо 255 мм по умолчанию");
+    both_spin(13333);
+    ASSERT_EQ(100, svc_speed_get_rpm(SPEED_WHEEL_LEFT), "период 13333 мкс = 100 об/мин");
+    ASSERT_EQ(48, svc_speed_get_kmh_x10(), "100 об/мин при D=255 = 4,8 км/ч");
+    both_spin(10667);
+    ASSERT_EQ(125, svc_speed_get_rpm(SPEED_WHEEL_LEFT), "период 10667 мкс = 125 об/мин");
+    ASSERT_EQ(60, svc_speed_get_kmh_x10(), "125 об/мин при D=255 = 6,0 км/ч");
 }
 
 int main(void) {
@@ -519,6 +565,7 @@ int main(void) {
     test_wheel_diameter_comes_from_settings();
     test_odometer_follows_settings();
     test_zero_geometry_falls_back_instead_of_dividing_by_zero();
+    test_owner_geometry_reference_points();
 
     printf("\n=========================================\n");
     printf("  Results: %d passed, %d failed\n", pass, fail);

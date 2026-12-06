@@ -234,41 +234,76 @@ static const uint16_t prescaler_values[] = { 0, 1, 8, 64, 256, 1024 };
 void hal_pwm_init(pwm_timer_id_t timer, const pwm_config_t *config)
 {
     if (timer == PWM_TIMER_MOTORS) {
-        /* --- Timer1: D9 (OC1A) + D10 (OC1B) --- */
+        /* --- Timer1: D9 (OC1A) + D10 (OC1B) ---
+         *
+         * Порядок важен. Как только в TCCR1A появляются биты COM, вывод
+         * показывает внутренний регистр OC1x, а не PORT. После сброса
+         * OC1x = 0, при перенастройке — что осталось от прошлого ШИМ. Для
+         * инверсного выхода ноль — это полный газ до первого совпадения,
+         * то есть до периода ШИМ (ревью PR #38). Поэтому, как советует
+         * даташит ATmega328P («Compare Match Output Unit»): часы стоят,
+         * TOP и нулевая скважность записаны до запуска, OC1x приводится
+         * к уровню нулевого газа стробом FOC1x в режиме Normal (регистр
+         * сохраняет значение при смене режима), и только потом ШИМ и часы.
+         */
+        const gpio_state_t safe = BOARD_PWM_SAFE_HIGH ? GPIO_HIGH : GPIO_LOW;
+        hal_gpio_write(PIN_MOTOR_LEFT_PWM,  safe);
+        hal_gpio_write(PIN_MOTOR_RIGHT_PWM, safe);
+#if BOARD_PWM_INVERTED
+        /* Плата с инвертором после оптрона (вариант Б правки H-1): Hi-Z
+           на выводе гасит светодиод — это ноль газа. Пока OC1x приводится
+           в порядок, выводы — входы, как и велит даташит. */
+        hal_gpio_mode(PIN_MOTOR_LEFT_PWM,  GPIO_INPUT);
+        hal_gpio_mode(PIN_MOTOR_RIGHT_PWM, GPIO_INPUT);
+        const uint8_t com = (1 << COM1A1) | (1 << COM1A0) | (1 << COM1B1) | (1 << COM1B0);
+#else
+        /* Нынешняя плата: Hi-Z — полный газ (AUDIT H-1), поэтому выводы
+           всё время выходы в уровне нулевого газа. При перенастройке с
+           OC1x = 1 остаётся окно в две команды между записью COM и
+           стробом — около 0,13 мкс. */
         hal_gpio_mode(PIN_MOTOR_LEFT_PWM,  GPIO_OUTPUT);
         hal_gpio_mode(PIN_MOTOR_RIGHT_PWM, GPIO_OUTPUT);
-        hal_gpio_write(PIN_MOTOR_LEFT_PWM,  GPIO_LOW);
-        hal_gpio_write(PIN_MOTOR_RIGHT_PWM, GPIO_LOW);
+        const uint8_t com = (1 << COM1A1) | (1 << COM1B1);
+#endif
 
         uint8_t sreg = SREG;
         cli();
 
-        TCCR1A = 0;
-        TCCR1B = 0;
+        TCCR1B = 0;                 /* часы стоят */
+        TCCR1A = 0;                 /* OC1x отключены: на выводах PORT */
         TCNT1  = 0;
+        ICR1   = config->top;       /* TOP и нулевая скважность — до запуска */
+        OCR1A  = 0;
+        OCR1B  = 0;
+
+        /* OC1x — в уровень нулевого газа. В режиме Normal биты COM значат
+           «установить при совпадении» (инверсный выход) или «сбросить»
+           (прямой), а строб FOC1x делает это сразу. */
+        TCCR1A = com;
+        TCCR1C = (1 << FOC1A) | (1 << FOC1B);
 
         if (config->mode == PWM_MODE_PHASE_CORRECT) {
-            /* WGM13:10 = 1010, Phase-Correct PWM, TOP=ICR1 */
-            TCCR1A = (1 << COM1A1) | (1 << COM1B1) | (1 << WGM11);
+            /* WGM13:10 = 1010, Phase-Correct PWM, TOP=ICR1. Прямой выход
+               при OCR = 0 постоянно LOW, инверсный — постоянно HIGH. */
+            TCCR1A = com | (1 << WGM11);
             TCCR1B = (1 << WGM13);
         } else {
             /* WGM13:10 = 1110, Fast PWM, TOP=ICR1 */
-            TCCR1A = (1 << COM1A1) | (1 << COM1B1) | (1 << WGM11);
+            TCCR1A = com | (1 << WGM11);
             TCCR1B = (1 << WGM13) | (1 << WGM12);
         }
 
-        /* Прескалер */
+        /* Прескалер — последним: он запускает часы */
         uint8_t cs = config->prescaler & 0x07;
         TCCR1B |= cs;
 
-        /* TOP */
-        ICR1 = config->top;
-
-        /* PWM = 0 */
-        OCR1A = 0;
-        OCR1B = 0;
-
         SREG = sreg;
+
+#if BOARD_PWM_INVERTED
+        /* OC1x уже HIGH: вывод становится выходом сразу в нуле газа */
+        hal_gpio_mode(PIN_MOTOR_LEFT_PWM,  GPIO_OUTPUT);
+        hal_gpio_mode(PIN_MOTOR_RIGHT_PWM, GPIO_OUTPUT);
+#endif
 
         /* Сохраняем состояние */
         pwm_state[timer].top = config->top;
@@ -481,6 +516,37 @@ void hal_system_delay_us(uint16_t us)
         us = (uint16_t)(us - 16000);
     }
     if (us) _delay_loop_2((uint16_t)(us * 4));
+}
+
+/* ОЗУ, переживающее сброс MCU (ADR-0033). Секция .noinit не очищается
+ * стартовым кодом avr-libc и лежит после .data и .bss — выше области,
+ * которую при старте очищает старый загрузчик (его .bss от 0x100), и
+ * ниже стека. Образец и обратная копия отличают уцелевшее значение от
+ * случайного содержимого ОЗУ после подачи питания. */
+#define RETAINED_MAGIC  0x5AE5u
+
+static struct {
+    uint16_t magic;
+    uint8_t  value;
+    uint8_t  value_inv;
+} retained __attribute__((section(".noinit")));
+
+uint8_t hal_system_retained_read(uint8_t *value)
+{
+    if (retained.magic != RETAINED_MAGIC) return 0;
+    if ((uint8_t)~retained.value != retained.value_inv) return 0;
+    *value = retained.value;
+    return 1;
+}
+
+void hal_system_retained_write(uint8_t value)
+{
+    uint8_t sreg = SREG;
+    cli();
+    retained.value     = value;
+    retained.value_inv = (uint8_t)~value;
+    retained.magic     = RETAINED_MAGIC;
+    SREG = sreg;
 }
 
 void hal_system_reset(void)

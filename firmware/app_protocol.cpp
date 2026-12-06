@@ -20,6 +20,9 @@
 #include "cfg_settings.h"
 #include "svc_pedals.h"
 #include "svc_speed.h"
+#include "svc_safety.h"
+#include "cfg_params.h"
+#include "svc_motor.h"
 #include "util_crc.h"
 #include "util_cobs.h"
 
@@ -44,6 +47,7 @@ static uint8_t  rx_buf[PROTO_MAX_ENCODED];
 static uint8_t  rx_len;
 static uint8_t  rx_too_long;      /* единица обмена уже длиннее кадра */
 static uint16_t rx_bad_frames;
+static app_protocol_telemetry_fn telemetry_source = NULL;
 
 /* ====================================================================
  *  Отправка пакетов
@@ -74,19 +78,23 @@ static void send_packet(uint8_t cmd, const uint8_t *payload, uint8_t payload_len
     packet[n++] = (uint8_t)(crc & 0xFF);
     packet[n++] = (uint8_t)(crc >> 8);
 
-    int16_t enc = util_cobs_encode(packet, n, frame, PROTO_MAX_ENCODED);
+    /* Ведущий разделитель закрывает обрывок, который мог остаться
+       у приёмника от потерянных байт: без него обрывок съел бы этот кадр
+       (ADR-0032). Пустая единица между двумя 0x00 приёмнику безвредна. */
+    frame[0] = PROTO_DELIMITER;
+    int16_t enc = util_cobs_encode(packet, n, &frame[1], PROTO_MAX_ENCODED);
     if (enc < 0) {
         /* Недостижимо: PROTO_MAX_ENCODED посчитан из PROTO_MAX_PACKET с
            учётом прибавки COBS. Молчать всё равно нельзя. */
         rx_bad_frames++;
         return;
     }
-    frame[enc] = PROTO_DELIMITER;
+    frame[enc + 1] = PROTO_DELIMITER;
 
     /* Кадр уходит одним блоком: решение об отбрасывании принимается там,
        где известна его длина (ADR-0016). Побайтовая отправка при нехватке
        места оставила бы в линии обрывок. */
-    (void)hal_uart_write_buf(frame, (uint8_t)(enc + 1));
+    (void)hal_uart_write_buf(frame, (uint8_t)(enc + 2));
 }
 
 static void send_ack(uint8_t original_cmd)
@@ -127,20 +135,65 @@ static void handle_set_mode(const uint8_t *payload, uint8_t len)
         send_nack(CMD_SET_MODE, ERR_BAD_MODE);
         return;
     }
-    /* TODO: интеграция с svc_drive_mode в MVP-3+ */
-    send_ack(CMD_SET_MODE);
+    /* Автомата режимов ещё нет: машина всегда едет по профилю Eco.
+       Раньше здесь был ACK, и веб показывал режим, которого нет (AUDIT
+       B-4). Честный ответ — «не реализовано» (заход 2). */
+    send_nack(CMD_SET_MODE, ERR_NOT_IMPLEMENTED);
 }
 
 static void handle_emergency_stop(void)
 {
-    /* Мягкая аварийная остановка:
-     *   gas_uart  = 0 (снять любой газ)
-     *   brake_uart= 1023 (полный тормоз)
-     * Физическая педаль газа всё ещё может быть нажата, но тормоз через
-     * комбинатор MAX переопределит её. Рампа сама плавно сбросит PWM. */
+    /* E-STOP — состояние, а не значение педали (ADR-0029, AUDIT S-1).
+       Раньше здесь ставился виртуальный тормоз 1023, и через 200 мс его
+       снимал сторож педалей: при газе в полу машина снова разгонялась.
+       Теперь защёлка держится, пока её не снимут командой при отпущенном
+       газе. ШИМ сводит к нулю цикл управления максимальным темпом тормоза.
+       Виртуальный газ обнуляется, чтобы после снятия он не вернулся сам. */
+    svc_safety_estop();
     svc_pedals_set_uart_gas(0);
-    svc_pedals_set_uart_brake(1023);
     send_ack(CMD_EMERGENCY_STOP);
+}
+
+static void handle_estop_release(void)
+{
+    if (!svc_safety_estop_release(svc_pedals_get_gas())) {
+        send_nack(CMD_ESTOP_RELEASE, ERR_GAS_PRESSED);
+        return;
+    }
+    svc_motor_bench(0, 0);          /* стенд живёт только под E-STOP */
+    send_ack(CMD_ESTOP_RELEASE);
+}
+
+static void handle_bench_outputs(const uint8_t *payload, uint8_t len)
+{
+    if (len == 0) {                 /* выключить режим стенда */
+        svc_motor_bench(0, 0);
+        send_ack(CMD_BENCH_OUTPUTS);
+        return;
+    }
+    /* Произвольные биты 595 — только под защёлкнутым E-STOP и на стоянке:
+       BRAKE на ходу жжёт ключи драйвера (паспорт ZS-X11H), а снятый STOP
+       при ненулевом ШИМ — это езда. Причины отказа разные, и оператор
+       должен видеть настоящую: E-STOP он, может быть, уже нажал. */
+    if (svc_safety_get_state() != SAFETY_ESTOP) {
+        send_nack(CMD_BENCH_OUTPUTS, ERR_NEED_ESTOP);
+        return;
+    }
+    /* Стенд — удерживаемая команда: клиент повторяет её, иначе через
+       SVC_MOTOR_BENCH_TIMEOUT_MS стенд гаснет. Повтор тех же битов только
+       продлевает их: выходы не меняются, а на замере M1 колесо крутят
+       рукой, и проверка стоянки отвергла бы продление. */
+    if (svc_motor_bench_active() && svc_motor_bench_bits() == payload[0]) {
+        svc_motor_bench(1, payload[0]);
+        send_ack(CMD_BENCH_OUTPUTS);
+        return;
+    }
+    if (!svc_safety_is_standstill()) {
+        send_nack(CMD_BENCH_OUTPUTS, ERR_NOT_STOPPED);
+        return;
+    }
+    svc_motor_bench(1, payload[0]);
+    send_ack(CMD_BENCH_OUTPUTS);
 }
 
 static void handle_release_control(void)
@@ -162,25 +215,62 @@ static void handle_set_param(const uint8_t *payload, uint8_t len)
         return;
     }
 
+    /* Поля, смена которых на ходу опасна (полярность DIR — реверс под
+       газом), пишутся только на стоянке. */
+    param_desc_t desc;
+    if (cfg_params_find_by_offset(offset, &desc) &&
+        (desc.flags & PARAM_FLAG_REQUIRES_STOP) && !svc_safety_is_standstill()) {
+        send_nack(CMD_SET_PARAM, ERR_NOT_STOPPED);
+        return;
+    }
+
     uint8_t result = cfg_settings_set_field(offset, &payload[3], size);
     if (result != 0) {
         send_nack(CMD_SET_PARAM, ERR_PARAM_RANGE);
         return;
     }
 
+    /* Любая смена настроек взводит блокировку старта (ADR-0030): новая
+       калибровка может превратить отпущенную педаль в нажатую. */
+    svc_safety_rearm();
     send_ack(CMD_SET_PARAM);
 }
 
 static void handle_save_settings(void)
 {
+    /* Запись EEPROM идёт в такте управления и длится до 0,7 с: всё это
+       время ШИМ держится, а педали и E-STOP не читаются (AUDIT S-9).
+       Поэтому только на стоянке. */
+    if (!svc_safety_is_standstill()) {
+        send_nack(CMD_SAVE_SETTINGS, ERR_NOT_STOPPED);
+        return;
+    }
     cfg_settings_save();
     send_ack(CMD_SAVE_SETTINGS);
 }
 
 static void handle_reset_defaults(void)
 {
+    /* Сброс откатывает калибровку педалей и поднимает пониженный потолок
+       профиля (AUDIT S-12): только на стоянке и с блокировкой старта. */
+    if (!svc_safety_is_standstill()) {
+        send_nack(CMD_RESET_DEFAULTS, ERR_NOT_STOPPED);
+        return;
+    }
     cfg_settings_reset_defaults();
+    svc_safety_rearm();
     send_ack(CMD_RESET_DEFAULTS);
+}
+
+static void handle_get_telemetry(void)
+{
+    if (telemetry_source == NULL) {
+        send_nack(CMD_GET_TELEMETRY, ERR_NOT_IMPLEMENTED);
+        return;
+    }
+    telemetry_packet_t t;
+    telemetry_source(&t);
+    app_protocol_send_telemetry(&t);
 }
 
 static void handle_reset_odometer(void)
@@ -205,11 +295,14 @@ static void dispatch_packet(const uint8_t *packet, uint8_t len)
         case CMD_SET_MODE:          handle_set_mode(payload, payload_len);          break;
         case CMD_EMERGENCY_STOP:    handle_emergency_stop();                         break;
         case CMD_RELEASE_CTRL:      handle_release_control();                        break;
+        case CMD_ESTOP_RELEASE:     handle_estop_release();                          break;
+        case CMD_BENCH_OUTPUTS:     handle_bench_outputs(payload, payload_len);     break;
         case CMD_SET_PARAM:         handle_set_param(payload, payload_len);         break;
         case CMD_SAVE_SETTINGS:     handle_save_settings();                          break;
         case CMD_RESET_DEFAULTS:    handle_reset_defaults();                         break;
         case CMD_RESET_ODOMETER:    handle_reset_odometer();                         break;
-        case CMD_GET_TELEMETRY:     send_ack(CMD_GET_TELEMETRY);                    break;
+        case CMD_GET_TELEMETRY:     handle_get_telemetry();                          break;
+        case CMD_SET_TELEM_RATE:    send_nack(cmd, ERR_NOT_IMPLEMENTED);            break;
         case CMD_PING:              send_packet(RSP_PONG, NULL, 0);                 break;
         default:                    send_nack(cmd, ERR_UNKNOWN_CMD);                break;
     }
@@ -303,6 +396,11 @@ void app_protocol_init(void)
 {
     parser_reset();
     rx_bad_frames = 0;
+}
+
+void app_protocol_set_telemetry_source(app_protocol_telemetry_fn fn)
+{
+    telemetry_source = fn;
 }
 
 uint16_t app_protocol_bad_frames(void)

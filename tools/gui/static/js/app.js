@@ -2,7 +2,7 @@
  * app.js — точка входа: собирает виджеты, подключает транспорт к store
  */
 import { Transport } from './transport.js';
-import { Protocol }  from './protocol.js';
+import { Protocol, describeNack }  from './protocol.js';
 import { Store }     from './store.js';
 
 import { HeaderWidget }       from './widgets/header.js';
@@ -12,6 +12,7 @@ import { ChartsWidget }       from './widgets/charts.js';
 import { PedalSliderWidget }  from './widgets/pedals.js';
 import { ModesWidget }        from './widgets/modes.js';
 import { EStopWidget }        from './widgets/estop.js';
+import { BenchWidget }        from './widgets/bench.js';
 import {
   SourceIndicatorWidget,
   ExternalInputsWidget,
@@ -42,7 +43,8 @@ transport.addEventListener('message', (e) => {
       break;
     case 'status':
       store.update({
-        connection: { connected: msg.state === 'connected', port: msg.port, error: msg.error }
+        connection: { connected: msg.state === 'connected', port: msg.port,
+                      baud: msg.baud, error: msg.error }
       });
       break;
     case 'log':
@@ -51,9 +53,14 @@ transport.addEventListener('message', (e) => {
     case 'ack':
       // тихо
       break;
-    case 'nack':
-      store.appendLog(`[NACK] cmd=0x${msg.cmd.toString(16)} err=0x${msg.err.toString(16)}`);
+    case 'nack': {
+      const text = describeNack(msg.cmd, msg.err);
+      store.appendLog(`[NACK] ${text}`);
+      // Последний отказ виден виджетам: кнопка, получившая отказ, обязана
+      // показать его, а не делать вид, что команда выполнена.
+      store.update({ ui: { lastNack: { cmd: msg.cmd, err: msg.err, text, at: Date.now() } } });
       break;
+    }
     case 'pong':
       store.appendLog('[PONG]');
       break;
@@ -66,47 +73,48 @@ transport.connect();
 
 const widgets = [];
 
-widgets.push(new HeaderWidget(
-  document.querySelector('[data-region="header"]'), store));
+/**
+ * Создать виджет так, чтобы его сбой не утащил остальные. Раньше Chart.js,
+ * не загрузившийся без интернета, бросал исключение, и всё, что шло ниже,
+ * включая E-STOP, не создавалось (AUDIT W-7).
+ */
+function mount(name, region, create) {
+  const container = document.querySelector(`[data-region="${region}"]`);
+  try {
+    const w = create(container);
+    widgets.push(w);
+    return w;
+  } catch (e) {
+    console.error(`Виджет ${name} не создан:`, e);
+    if (container) container.textContent = `${name}: недоступно (${e.message})`;
+    return null;
+  }
+}
 
-widgets.push(new SourceIndicatorWidget(
-  document.querySelector('[data-region="source"]'), store));
+// E-STOP — первым и без зависимостей.
+const estop = mount('E-STOP', 'estop',
+  (c) => new EStopWidget(c, protocol, transport, store));
 
-widgets.push(new ExternalInputsWidget(
-  document.querySelector('[data-region="inputs"]')));
+mount('Header',  'header',  (c) => new HeaderWidget(c, store));
+mount('Sources', 'source',  (c) => new SourceIndicatorWidget(c, store));
+mount('Inputs',  'inputs',  (c) => new ExternalInputsWidget(c));
+mount('Lights',  'lights',  (c) => new LightsWidget(c));
+mount('Comm',    'comm',    (c) => new CommStatsWidget(c, store));
+mount('Battery', 'battery', (c) => new BatteryWidget(c, store));
+mount('Gauge',   'gauge',   (c) => new GaugeWidget(c, store, protocol));
 
-widgets.push(new LightsWidget(
-  document.querySelector('[data-region="lights"]')));
+const pedalGas = mount('Gas', 'pedal-gas', (c) => new PedalSliderWidget({
+  container: c, protocol, store, kind: 'gas'
+}));
+const pedalBrake = mount('Brake', 'pedal-brake', (c) => new PedalSliderWidget({
+  container: c, protocol, store, kind: 'brake'
+}));
+estop?.attachPedals([pedalGas, pedalBrake].filter(Boolean));
 
-widgets.push(new CommStatsWidget(
-  document.querySelector('[data-region="comm"]'), store));
+mount('Modes',  'modes',  (c) => new ModesWidget(c, store, protocol));
+mount('Bench',  'bench',  (c) => new BenchWidget(c, store, protocol));
 
-widgets.push(new BatteryWidget(
-  document.querySelector('[data-region="battery"]'), store));
-
-widgets.push(new GaugeWidget(
-  document.querySelector('[data-region="gauge"]'), store, protocol));
-
-widgets.push(new ChartsWidget(
-  document.querySelector('[data-region="charts"]'), store));
-
-const pedalGas = new PedalSliderWidget({
-  container: document.querySelector('[data-region="pedal-gas"]'),
-  protocol, store, kind: 'gas'
-});
-widgets.push(pedalGas);
-
-const pedalBrake = new PedalSliderWidget({
-  container: document.querySelector('[data-region="pedal-brake"]'),
-  protocol, store, kind: 'brake'
-});
-widgets.push(pedalBrake);
-
-widgets.push(new ModesWidget(
-  document.querySelector('[data-region="modes"]'), store, protocol));
-
-widgets.push(new EStopWidget(
-  document.querySelector('[data-region="estop"]'), protocol,
-  [pedalGas, pedalBrake]));
+// Графики — последними: они единственные зависят от внешней библиотеки.
+mount('Charts', 'charts', (c) => new ChartsWidget(c, store));
 
 console.log('EV Control Room initialized. Widgets:', widgets.length);

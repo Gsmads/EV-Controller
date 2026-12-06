@@ -46,7 +46,10 @@ typedef enum {
     PARAM_FLAG_NONE     = 0,
     PARAM_FLAG_READONLY = 1 << 0,  /**< Запись отвергается всегда */
     PARAM_FLAG_ALLOW_FF = 1 << 1,  /**< Дополнительно допустимо 0xFF */
-    PARAM_FLAG_TYPE_MAX = 1 << 2   /**< Границы — предел типа, не физика */
+    PARAM_FLAG_TYPE_MAX = 1 << 2,  /**< Границы — предел типа, не физика */
+    /** Запись только на стоянке (ADR-0005): иначе NACK ERR_NOT_STOPPED.
+        Проверяет протокол — реестр о движении не знает. */
+    PARAM_FLAG_REQUIRES_STOP = 1 << 3
 } param_flag_t;
 
 /** Описание одного параметра. */

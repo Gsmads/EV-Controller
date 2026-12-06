@@ -112,12 +112,15 @@ firmware/
 
 В `EV_Controller.ino` это видно в `task_control()`:
 ```cpp
-app_protocol_update();   // Принимает команды, кладёт в svc_pedals.uart_*
-svc_pedals_update();     // Читает физические педали, применяет watchdog
-uint16_t target = svc_pedals_get_target_pwm(...);  // ← после комбинатора
-uint16_t brake  = svc_pedals_get_brake();
-uint16_t pwm    = svc_ramp_update(target, brake, profile);
-svc_motor_set_pwm(pwm);
+// app_control_step(), 100 Гц (firmware/app_control.cpp)
+app_protocol_update();   // Команды: педали веба, E-STOP, настройки
+svc_pedals_update();     // Физические педали, сторож виртуальных, комбинатор
+state = svc_safety_update(gas, pwm, moving);   // LOCKED / DRIVE / ESTOP
+target = (state == DRIVE) ? svc_pedals_get_target_pwm(...) : 0;
+brake  = (state == ESTOP) ? 1023 : svc_pedals_get_brake();
+pwm    = svc_ramp_update(target, brake, profile);
+// стоим и газа нет — драйверы в STOP (ADR-0028)
+svc_motor_apply((pwm || target) ? MOTOR_OUT_DRIVE : MOTOR_OUT_SAFE, pwm);
 ```
 
 ## 6. Что НЕ сделано / план MVP-2

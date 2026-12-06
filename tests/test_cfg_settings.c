@@ -10,6 +10,7 @@
 #include <string.h>
 #include <stddef.h>
 #include "../firmware/cfg_settings.h"
+#include "../firmware/cfg_params.h"
 #include "../firmware/util_crc.h"
 
 static int pass = 0, fail = 0;
@@ -268,12 +269,14 @@ void test_adc_defaults(void) {
     memset(mock_eeprom, 0xFF, sizeof(mock_eeprom));
     cfg_settings_init();
     const settings_t *s = cfg_settings_get();
-    /* Та же карта, что была зашита в cfg_board.h: A0..A3 и A6 */
-    ASSERT_EQ(0, s->adc_ch_pedal_gas,     "газ — канал 0");
-    ASSERT_EQ(1, s->adc_ch_pedal_brake,   "тормоз — канал 1");
-    ASSERT_EQ(2, s->adc_ch_current_right, "ток правого — канал 2");
+    /* Карта по листу Analog_input и блок-схеме (ADR-0031): педали на A6/A7,
+       токи моторов на A1/A2 (A0 — ток руля), положение руля на A3.
+       Прежнее умолчание сажало газ на датчик тока (AUDIT S-13). */
+    ASSERT_EQ(6, s->adc_ch_pedal_gas,     "газ — канал 6 (ACCELERATOR)");
+    ASSERT_EQ(7, s->adc_ch_pedal_brake,   "тормоз — канал 7 (BRAKE)");
+    ASSERT_EQ(1, s->adc_ch_current_right, "ток правого — канал 1");
+    ASSERT_EQ(2, s->adc_ch_current_left,  "ток левого — канал 2");
     ASSERT_EQ(3, s->adc_ch_steering_pos,  "руль — канал 3");
-    ASSERT_EQ(6, s->adc_ch_current_left,  "ток левого — канал 6");
     ASSERT_EQ(ADC_MAP_OK, cfg_settings_validate_adc(s), "умолчания проходят проверку");
 }
 
@@ -299,6 +302,46 @@ void test_adc_validation(void) {
     s->adc_ch_pedal_brake = 1;
     ASSERT_EQ(ADC_MAP_DUPLICATE, cfg_settings_validate_adc(s),
               "совпадение любых двух каналов, не только соседних полей");
+}
+
+void test_adc_i2c_channels_reserved(void) {
+    printf("--- test_adc_i2c_channels_reserved ---\n");
+    /* A4 и A5 на плате — шина I2C с подтяжкой к +5V. Сигнал, назначенный
+       на них, читает 1023: газ там — полный газ (AUDIT S-13). */
+    memset(mock_eeprom, 0xFF, sizeof(mock_eeprom));
+    cfg_settings_init();
+    settings_t *s = cfg_settings_get_mutable();
+    s->adc_ch_pedal_gas = 4;
+    ASSERT_EQ(ADC_MAP_RESERVED, cfg_settings_validate_adc(s), "канал 4 занят I2C (SDA)");
+    s->adc_ch_pedal_gas = 5;
+    ASSERT_EQ(ADC_MAP_RESERVED, cfg_settings_validate_adc(s), "канал 5 занят I2C (SCL)");
+    s->adc_ch_pedal_gas = 6;
+    ASSERT_EQ(ADC_MAP_OK, cfg_settings_validate_adc(s), "обратно на A6 — годно");
+}
+
+void test_adc_map_guarded_at_write(void) {
+    printf("--- test_adc_map_guarded_at_write ---\n");
+    /* Карту задают из веба при сборке (ADR-0009). Если пускать в ОЗУ
+       негодную карту, после SAVE и перезагрузки все настройки молча
+       откатятся к умолчаниям. Поэтому негодная карта не принимается
+       уже при записи поля. */
+    memset(mock_eeprom, 0xFF, sizeof(mock_eeprom));
+    cfg_settings_init();
+    uint8_t v;
+    v = 7;   /* занят тормозом */
+    ASSERT_EQ(PARAM_OUT_OF_RANGE,
+              cfg_settings_set_field(offsetof(settings_t, adc_ch_pedal_gas), &v, 1),
+              "газ на канал тормоза — отказ");
+    v = 4;
+    ASSERT_EQ(PARAM_OUT_OF_RANGE,
+              cfg_settings_set_field(offsetof(settings_t, adc_ch_pedal_gas), &v, 1),
+              "газ на I2C — отказ");
+    ASSERT_EQ(6, cfg_settings_get()->adc_ch_pedal_gas, "после отказов карта не изменилась");
+    v = 0;   /* свободный канал */
+    ASSERT_EQ(PARAM_OK,
+              cfg_settings_set_field(offsetof(settings_t, adc_ch_pedal_gas), &v, 1),
+              "газ на свободный канал 0 — принят");
+    ASSERT_EQ(0, cfg_settings_get()->adc_ch_pedal_gas, "и записан");
 }
 
 void test_adc_bad_map_in_eeprom_rejected(void) {
@@ -358,8 +401,8 @@ void test_migration_from_v3(void) {
               "выбранная пользователем скорость сохранена");
     ASSERT_EQ(TX_OVERFLOW_BLOCK, s->uart_tx_policy, "выбранная политика сохранена");
     ASSERT_EQ(5000, s->uart_baud_probation_ms, "испытательный период сохранён");
-    ASSERT_EQ(0, s->adc_ch_pedal_gas, "новое поле версии 4 получило умолчание");
-    ASSERT_EQ(6, s->adc_ch_current_left, "и последнее новое поле тоже");
+    ASSERT_EQ(6, s->adc_ch_pedal_gas, "новое поле версии 4 получило умолчание");
+    ASSERT_EQ(2, s->adc_ch_current_left, "и последнее новое поле тоже");
 }
 
 /* Блок версии 4: v3 плюс пять байт каналов АЦП. Проверяем, что миграция
@@ -376,8 +419,8 @@ void test_migration_from_v4(void) {
     uint8_t v4[SETTINGS_SIZE_V4];
     for (uint16_t i = 0; i < V4_SIZE; i++) v4[i] = (uint8_t)(i & 0xFF);
     v4[0] = 77;  v4[1] = 0;          /* pedal_gas_min = 77 */
-    v4[186] = 5;                     /* adc_ch_pedal_gas, выставлен пользователем */
-    v4[187] = 4;                     /* adc_ch_pedal_brake */
+    v4[186] = 7;                     /* adc_ch_pedal_gas, выставлен пользователем */
+    v4[187] = 0;                     /* adc_ch_pedal_brake */
     v4[188] = 2; v4[189] = 6; v4[190] = 3;
 
     mock_eeprom[0] = SETTINGS_MAGIC & 0xFF;
@@ -400,7 +443,7 @@ void test_migration_from_v4(void) {
 
     ASSERT_EQ(1, cfg_settings_is_loaded_from_eeprom(), "версия 4 мигрирована");
     ASSERT_EQ(77, s->pedal_gas_min, "калибровка сохранена");
-    ASSERT_EQ(5, s->adc_ch_pedal_gas, "выставленный пользователем канал сохранён");
+    ASSERT_EQ(7, s->adc_ch_pedal_gas, "выставленный пользователем канал сохранён");
     ASSERT_EQ(3, s->adc_ch_steering_pos, "и последний канал версии 4 тоже");
     ASSERT_EQ(ENCODER_PULSES_PER_REV, s->encoder_pulses_per_rev,
               "новое поле версии 5 получило умолчание");
@@ -427,6 +470,8 @@ int main(void) {
     test_migration_from_v4();
     test_adc_defaults();
     test_adc_validation();
+    test_adc_i2c_channels_reserved();
+    test_adc_map_guarded_at_write();
     test_adc_bad_map_in_eeprom_rejected();
     test_migration_from_v3();
     printf("\n=========================================\n");

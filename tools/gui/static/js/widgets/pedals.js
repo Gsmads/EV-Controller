@@ -5,15 +5,27 @@
  * в течение DECAY_MS, отправляя команды на контроллер по пути.
  * Это даёт ощущение настоящей педали и не создаёт рывков мотора.
  *
- * Команды отправляются с троттлингом TROTTLE_MS чтобы не перегружать UART
- * (контроллер всё равно обработает только последнее значение в момент чтения).
+ * Команды отправляются не чаще THROTTLE_MS, в том числе при возврате к нулю.
+ * Раньше возврат слал команду на каждом кадре анимации; на мониторе 144 Гц
+ * два ползунка переполняли кольцо приёма контроллера (AUDIT S-14).
  *
- * Watchdog svc_pedals на стороне Arduino дополнительно сбросит виртуальную
- * педаль в 0 если команды перестали приходить (потеря связи).
+ * Пока человек держит ползунок, значение повторяется раз в KEEPALIVE_MS.
+ * Сторож svc_pedals сбрасывает виртуальную педаль, если команды не приходят
+ * uart_pedal_timeout_ms (200 мс), — и раньше удерживаемый, но неподвижный
+ * ползунок терял педаль через 200 мс (AUDIT W-6). Отпустил ползунок —
+ * повтор прекращается, педаль плавно возвращается к нулю.
+ *
+ * Повтор опасен, если страница не заметила отпускания: кнопку отпустили
+ * на другой вкладке, после Alt+Tab или над контекстным меню. Тогда повтор
+ * перебивал бы сторож контроллера и вёз машину без человека у экрана
+ * (ревью PR #38). Поэтому повторяется только наблюдаемое удержание:
+ * указатель захвачен ползунком, основная кнопка нажата, вкладка видна
+ * и в фокусе. Потеря фокуса или скрытие вкладки — педаль сразу в ноль.
  */
 
-const DECAY_MS    = 300;   // длительность плавного возврата к 0
-const THROTTLE_MS = 50;    // отправлять команду не чаще
+const DECAY_MS     = 300;  // длительность плавного возврата к 0
+const THROTTLE_MS  = 50;   // отправлять команду не чаще
+const KEEPALIVE_MS = 100;  // повтор удерживаемого значения (вдвое чаще сторожа)
 
 export class PedalSliderWidget {
   /**
@@ -30,6 +42,9 @@ export class PedalSliderWidget {
     this.kind = kind;
     this.lastSendMs = 0;
     this.decayHandle = null;
+    this.held = false;          // указатель нажат на ползунке
+    this.pointerId = null;
+    this.keepaliveTimer = null;
     this._build();
     this._wireEvents();
     this._unsubscribe = store.subscribe(() => this.renderTelemetry());
@@ -75,13 +90,85 @@ export class PedalSliderWidget {
       this._sendThrottled(v);
     });
 
-    // pointerup ловит и mouse и touch
-    this.$input.addEventListener('pointerup', () => this._startDecay());
-    this.$input.addEventListener('mouseleave', (e) => {
-      // Если пользователь продолжает удерживать кнопку и ушёл с ползунка,
-      // ничего не делаем
-      if (e.buttons === 0) this._startDecay();
+    // Держит ли человек ползунок. Указатель захватывается ползунком, и
+    // отпускание приходит сюда, даже если мышь ушла с элемента. Захват
+    // может не сработать, поэтому отпускание ловится и на window.
+    this.$input.addEventListener('pointerdown', (e) => {
+      if (e.button !== 0) return;              // только основная кнопка или касание
+      this.held = true;
+      this.pointerId = e.pointerId;
+      try { this.$input.setPointerCapture(e.pointerId); } catch (_) { /* без захвата */ }
+      this._startKeepalive();
     });
+    this._onRelease = (e) => {
+      if (this.held && e.pointerId === this.pointerId) this._release();
+    };
+    this._onMove = (e) => {
+      // Кнопка уже не нажата, а отпускания мы не видели: оно случилось там,
+      // где страница его не слышит.
+      if (this.held && e.pointerId === this.pointerId && (e.buttons & 1) === 0) this._release();
+    };
+    this._onFocusLost = () => this._dropNow();
+    this._onVisibility = () => {
+      if (document.visibilityState !== 'visible') this._dropNow();
+    };
+    this.$input.addEventListener('lostpointercapture', this._onRelease);
+    window.addEventListener('pointerup', this._onRelease);
+    window.addEventListener('pointercancel', this._onRelease);
+    window.addEventListener('pointermove', this._onMove);
+    window.addEventListener('blur', this._onFocusLost);
+    document.addEventListener('visibilitychange', this._onVisibility);
+
+    // Значение, выставленное с клавиатуры, никто не держит: оно тоже
+    // возвращается к нулю, иначе интерфейс показывал бы педаль, которую
+    // сторож контроллера уже сбросил.
+    this.$input.addEventListener('keyup', () => {
+      if (!this.held) this._startDecay();
+    });
+  }
+
+  _startKeepalive() {
+    this._stopKeepalive();
+    this.keepaliveTimer = setInterval(() => {
+      // Страница без фокуса или скрытая не видит, держат ли ползунок
+      if (!document.hasFocus() || document.visibilityState !== 'visible') {
+        this._dropNow();
+        return;
+      }
+      const v = parseInt(this.$input.value);
+      if (this.held && v > 0) this._send(v);
+    }, KEEPALIVE_MS);
+  }
+
+  /** Обычное отпускание: повтор прекращается, педаль плавно идёт к нулю */
+  _release() {
+    this.held = false;
+    this.pointerId = null;
+    this._stopKeepalive();
+    this._startDecay();
+  }
+
+  /**
+   * Удержание больше не наблюдается (фокус ушёл, вкладка скрыта): педаль
+   * сразу в ноль. Плавный возврат здесь не годится — анимация в скрытой
+   * вкладке не идёт.
+   */
+  _dropNow() {
+    const wasActive = this.held || this.decayHandle || parseInt(this.$input.value) > 0;
+    this.held = false;
+    this.pointerId = null;
+    this._stopKeepalive();
+    this._cancelDecay();
+    if (!wasActive) return;
+    this._setLocal(0);
+    this._send(0);
+  }
+
+  _stopKeepalive() {
+    if (this.keepaliveTimer) {
+      clearInterval(this.keepaliveTimer);
+      this.keepaliveTimer = null;
+    }
   }
 
   /**
@@ -103,7 +190,7 @@ export class PedalSliderWidget {
       const v = Math.round(start * (1 - ease));
 
       this._setLocal(v);
-      this._sendThrottled(v, true);  // force send
+      this._sendThrottled(v);        // не чаще THROTTLE_MS
 
       if (t < 1) {
         this.decayHandle = requestAnimationFrame(step);
@@ -111,7 +198,7 @@ export class PedalSliderWidget {
         this.decayHandle = null;
         // Финальный 0
         this._setLocal(0);
-        this._send(0, true);
+        this._send(0);
       }
     };
     this.decayHandle = requestAnimationFrame(step);
@@ -132,14 +219,14 @@ export class PedalSliderWidget {
     this.$value.textContent = String(v).padStart(4, '0');
   }
 
-  _sendThrottled(v, force = false) {
+  _sendThrottled(v) {
     const now = performance.now();
-    if (!force && (now - this.lastSendMs) < THROTTLE_MS) return;
-    this.lastSendMs = now;
+    if ((now - this.lastSendMs) < THROTTLE_MS) return;
     this._send(v);
   }
 
-  _send(v, isLast = false) {
+  _send(v) {
+    this.lastSendMs = performance.now();
     if (this.kind === 'gas')   this.protocol.setGasVirtual(v);
     if (this.kind === 'brake') this.protocol.setBrakeVirtual(v);
   }
@@ -160,6 +247,12 @@ export class PedalSliderWidget {
 
   destroy() {
     this._cancelDecay();
+    this._stopKeepalive();
+    window.removeEventListener('pointerup', this._onRelease);
+    window.removeEventListener('pointercancel', this._onRelease);
+    window.removeEventListener('pointermove', this._onMove);
+    window.removeEventListener('blur', this._onFocusLost);
+    document.removeEventListener('visibilitychange', this._onVisibility);
     this._unsubscribe?.();
   }
 }

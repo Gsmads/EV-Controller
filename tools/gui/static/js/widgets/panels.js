@@ -134,8 +134,9 @@ export class CommStatsWidget {
       <div class="stat-row"><span class="key">RX rate</span><span class="val" data-rx>0 / s</span></div>
       <div class="stat-row"><span class="key">CRC errors</span><span class="val" data-crc>0</span></div>
       <div class="stat-row"><span class="key">Connection</span><span class="val" data-conn>—</span></div>
-      <div class="stat-row"><span class="key">Baud</span><span class="val">9600</span></div>
+      <div class="stat-row"><span class="key">Baud</span><span class="val" data-baud>—</span></div>
     `;
+    this.$baud = this.container.querySelector('[data-baud]');
     this.$rx = this.container.querySelector('[data-rx]');
     this.$crc = this.container.querySelector('[data-crc]');
     this.$conn = this.container.querySelector('[data-conn]');
@@ -147,6 +148,9 @@ export class CommStatsWidget {
     this.$crc.textContent = s.stats.crcErr;
     this.$conn.textContent = s.connection.connected ? 'online' : 'offline';
     this.$conn.style.color = s.connection.connected ? 'var(--accent-success)' : 'var(--accent-danger)';
+    // Скорость сообщает мост; константа в разметке когда-то показывала 9600
+    // при прошивке на 250000 (AUDIT W-5)
+    this.$baud.textContent = s.connection.baud ?? '—';
   }
 
   destroy() { this._unsubscribe?.(); }

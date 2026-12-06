@@ -32,12 +32,17 @@ BAUD     ?= 57600
 #  -fno-exceptions/-fno-rtti  на AVR не нужны и стоят килобайтов
 #  -flto          межмодульная оптимизация
 #  -Wall -Wextra  предупреждения как в десктопных тестах
+#  -MMD -MP       файлы зависимостей .d: правка заголовка пересобирает всех,
+#                 кто его включает. Без них после правки settings_t make
+#                 собирал прошивку из старых и новых объектов с разной
+#                 раскладкой структуры (компоновщик предупреждал -Wodr).
 # ---------------------------------------------------------------------------
 CXXFLAGS := -mmcu=$(MCU) -DF_CPU=$(F_CPU) -Os -std=c++11 \
             -Wall -Wextra -Wundef -Wshadow \
             -ffunction-sections -fdata-sections \
             -fno-exceptions -fno-rtti -fno-threadsafe-statics \
-            -flto -I.
+            -flto -I. \
+            -MMD -MP
 
 LDFLAGS  := -mmcu=$(MCU) -Os -flto -Wl,--gc-sections -Wl,-Map,$(BUILD)/$(TARGET).map
 
@@ -65,6 +70,8 @@ $(BUILD)/$(TARGET).elf: $(OBJ)
 
 $(BUILD)/$(TARGET).hex: $(BUILD)/$(TARGET).elf
 	avr-objcopy -O ihex -R .eeprom $< $@
+
+-include $(OBJ:.o=.d)
 
 CXX_AVR := avr-g++
 

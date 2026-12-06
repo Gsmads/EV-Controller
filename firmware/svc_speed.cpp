@@ -235,12 +235,17 @@ uint32_t svc_speed_get_odometer_m(void)
     return odometer_mm / 1000;
 }
 
-uint8_t svc_speed_is_stopped(void)
+speed_motion_t svc_speed_get_motion(void)
 {
+    uint8_t unknown = 0;
     for (uint8_t i = 0; i < SPEED_WHEEL_COUNT; i++) {
-        if (wheel[i].state == SPEED_MOVING) return 0;
+        if (wheel[i].state == SPEED_MOVING)  return SPEED_MOTION_MOVING;
+        if (wheel[i].state == SPEED_NO_DATA) unknown = 1;
     }
-    return 1;
+    /* Одно колесо измерено и стоит, другое молчит: машину это не
+       останавливает. Вывешенные колёса крутятся порознь, и молчащее
+       может катиться. */
+    return unknown ? SPEED_MOTION_UNKNOWN : SPEED_MOTION_STOPPED;
 }
 
 void svc_speed_reset_odometer(void)
