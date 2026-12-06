@@ -443,11 +443,17 @@ void    drv_hc595_set_bit(uint8_t bit, uint8_t value);
 
 ### 5.3 drv_pca9535 — расширитель портов I2C
 
+Каждая функция возвращает исход обмена (`hal_i2c_status_t`): при отказе
+входы не выдаются за нули, а выходы дописываются сверкой. Порядок
+настройки — сначала нули в регистр выходов, потом направление, —
+иначе реле щёлкают при старте. Подробности — в `drv_pca9535.h`.
+
 ```c
-void    drv_pca9535_init(void);
-void    drv_pca9535_write_port0(uint8_t data);  // Выходы (SW0_1..SW0_8)
-uint8_t drv_pca9535_read_port1(void);            // Входы (SW1_1..SW1_8)
-void    drv_pca9535_set_bit(uint8_t port, uint8_t bit, uint8_t value);
+uint8_t drv_pca9535_init(void);                  // все реле выключены
+uint8_t drv_pca9535_set_outputs(uint8_t bits);   // SW0_1..SW0_8 = IO0_0..IO0_7
+uint8_t drv_pca9535_read_inputs(uint8_t *bits);  // SW1_1..SW1_8 = IO1_0..IO1_7
+uint8_t drv_pca9535_check(void);                 // 10 Гц: сверка после сброса микросхемы
+pca9535_link_t drv_pca9535_link(void);
 ```
 
 ### 5.4 drv_hx711 — тензодатчик

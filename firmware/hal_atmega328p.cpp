@@ -30,6 +30,7 @@
 #include "hal_pwm.h"
 #include "hal_system.h"
 #include "hal_nvm.h"
+#include "hal_i2c.h"
 #include "hal_uart.h"
 #include "util_ring.h"
 #include "util_rom.h"
@@ -619,6 +620,152 @@ void hal_nvm_write_byte(uint16_t addr, uint8_t data)
 uint8_t hal_nvm_ready(void)
 {
     return eeprom_is_ready() ? 1 : 0;
+}
+
+/* ====================================================================
+ *  hal_i2c — ведущий TWI с ограниченными ожиданиями
+ *
+ *  Каждое ожидание флага TWINT — не дольше HAL_I2C_TIMEOUT_US. Ведомый,
+ *  зажавший линию, или обрыв не вешают такт: модуль выключается
+ *  и включается заново, вызов возвращает HAL_I2C_TIMEOUT. Коды
+ *  состояния TWSR — по таблицам 22-3 и 22-4 паспорта ATmega328P.
+ * ==================================================================== */
+
+#define TWI_START        0x08
+#define TWI_REP_START    0x10
+#define TWI_MT_SLA_ACK   0x18
+#define TWI_MT_SLA_NACK  0x20
+#define TWI_MT_DATA_ACK  0x28
+#define TWI_MT_DATA_NACK 0x30
+#define TWI_ARB_LOST     0x38
+#define TWI_MR_SLA_ACK   0x40
+#define TWI_MR_SLA_NACK  0x48
+#define TWI_MR_DATA_ACK  0x50
+#define TWI_MR_DATA_NACK 0x58
+
+#define TWI_FREQ_HZ      100000UL
+
+void hal_i2c_init(void)
+{
+    TWSR = 0;                                               /* делитель 1 */
+    TWBR = (uint8_t)(((BOARD_CLOCK_HZ / TWI_FREQ_HZ) - 16UL) / 2UL);   /* 72 */
+    TWCR = (1 << TWEN);
+}
+
+/** Дождаться TWINT. 0 — не дождались: шина висит. */
+static uint8_t twi_wait(void)
+{
+    uint32_t t0 = hal_system_micros();
+    while (!(TWCR & (1 << TWINT))) {
+        if ((uint32_t)(hal_system_micros() - t0) > HAL_I2C_TIMEOUT_US) return 0;
+    }
+    return 1;
+}
+
+static uint8_t twi_status(void) { return (uint8_t)(TWSR & 0xF8); }
+
+/** Перезапуск модуля после зависания: выключение отпускает линии. */
+static uint8_t twi_recover(void)
+{
+    TWCR = 0;
+    TWCR = (1 << TWEN);
+    return HAL_I2C_TIMEOUT;
+}
+
+/** STOP. Ожидание сброса TWSTO тоже ограничено. */
+static void twi_stop(void)
+{
+    TWCR = (1 << TWINT) | (1 << TWEN) | (1 << TWSTO);
+    uint32_t t0 = hal_system_micros();
+    while (TWCR & (1 << TWSTO)) {
+        if ((uint32_t)(hal_system_micros() - t0) > HAL_I2C_TIMEOUT_US) {
+            (void)twi_recover();
+            return;
+        }
+    }
+}
+
+/** START или повторный START и адрес. */
+static uint8_t twi_begin(uint8_t sla_rw, uint8_t ack_code, uint8_t nack_code)
+{
+    TWCR = (1 << TWINT) | (1 << TWSTA) | (1 << TWEN);
+    if (!twi_wait()) return twi_recover();
+    uint8_t st = twi_status();
+    if (st != TWI_START && st != TWI_REP_START) { twi_stop(); return HAL_I2C_BUS_ERROR; }
+
+    TWDR = sla_rw;
+    TWCR = (1 << TWINT) | (1 << TWEN);
+    if (!twi_wait()) return twi_recover();
+    st = twi_status();
+    if (st == ack_code) return HAL_I2C_OK;
+    if (st == nack_code) { twi_stop(); return HAL_I2C_NACK_ADDR; }
+    if (st != TWI_ARB_LOST) twi_stop();
+    return HAL_I2C_BUS_ERROR;
+}
+
+/** Передать байт данных. */
+static uint8_t twi_send(uint8_t b)
+{
+    TWDR = b;
+    TWCR = (1 << TWINT) | (1 << TWEN);
+    if (!twi_wait()) return twi_recover();
+    uint8_t st = twi_status();
+    if (st == TWI_MT_DATA_ACK) return HAL_I2C_OK;
+    if (st == TWI_MT_DATA_NACK) { twi_stop(); return HAL_I2C_NACK_DATA; }
+    if (st != TWI_ARB_LOST) twi_stop();
+    return HAL_I2C_BUS_ERROR;
+}
+
+uint8_t hal_i2c_write_buf(uint8_t addr, uint8_t reg, const uint8_t *buf, uint8_t len)
+{
+    uint8_t st = twi_begin((uint8_t)(addr << 1), TWI_MT_SLA_ACK, TWI_MT_SLA_NACK);
+    if (st != HAL_I2C_OK) return st;
+    st = twi_send(reg);
+    if (st != HAL_I2C_OK) return st;
+    for (uint8_t i = 0; i < len; i++) {
+        st = twi_send(buf[i]);
+        if (st != HAL_I2C_OK) return st;
+    }
+    twi_stop();
+    return HAL_I2C_OK;
+}
+
+uint8_t hal_i2c_read_buf(uint8_t addr, uint8_t reg, uint8_t *buf, uint8_t len)
+{
+    if (len == 0) return HAL_I2C_OK;
+    uint8_t st = twi_begin((uint8_t)(addr << 1), TWI_MT_SLA_ACK, TWI_MT_SLA_NACK);
+    if (st != HAL_I2C_OK) return st;
+    st = twi_send(reg);
+    if (st != HAL_I2C_OK) return st;
+
+    /* Повторный START и адрес на чтение */
+    st = twi_begin((uint8_t)((addr << 1) | 1u), TWI_MR_SLA_ACK, TWI_MR_SLA_NACK);
+    if (st != HAL_I2C_OK) return st;
+
+    for (uint8_t i = 0; i < len; i++) {
+        uint8_t last = (uint8_t)(i + 1 == len);
+        /* Последний байт — без подтверждения: так ведомый узнаёт конец */
+        TWCR = (uint8_t)((1 << TWINT) | (1 << TWEN) | (last ? 0 : (1 << TWEA)));
+        if (!twi_wait()) return twi_recover();
+        uint8_t code = twi_status();
+        if (code != (last ? TWI_MR_DATA_NACK : TWI_MR_DATA_ACK)) {
+            if (code != TWI_ARB_LOST) twi_stop();
+            return HAL_I2C_BUS_ERROR;
+        }
+        buf[i] = TWDR;
+    }
+    twi_stop();
+    return HAL_I2C_OK;
+}
+
+uint8_t hal_i2c_write_reg(uint8_t addr, uint8_t reg, uint8_t data)
+{
+    return hal_i2c_write_buf(addr, reg, &data, 1);
+}
+
+uint8_t hal_i2c_read_reg(uint8_t addr, uint8_t reg, uint8_t *data)
+{
+    return hal_i2c_read_buf(addr, reg, data, 1);
 }
 
 /* ====================================================================

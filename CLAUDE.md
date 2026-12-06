@@ -56,7 +56,7 @@ Application   app_main (планировщик), app_protocol, app_debug
      ↓
 Services      svc_pedals, svc_ramp, svc_motor, svc_speed
      ↓
-Drivers       drv_hc595; drv_pca9535 — заход 2
+Drivers       drv_hc595, drv_pca9535
      ↓
 HAL           hal_gpio, hal_adc, hal_pwm, hal_uart, hal_nvm,
               hal_encoder, hal_system, hal_spi, hal_i2c
@@ -100,7 +100,7 @@ Cross-cutting (доступны с любого слоя): `cfg_board.h`, `cfg_s
 ## 4. Сборка, тесты, проверки
 
 ```bash
-cd tests && make run       # 838 проверок, ~5 секунд, должно быть 0 failed
+cd tests && make run       # 871 проверка, ~5 секунд, должно быть 0 failed
 cd tests && make clean     # убрать бинарники перед коммитом
 ```
 
@@ -115,7 +115,7 @@ cd firmware && make flash PORT=/dev/ttyUSB0
 тот же: из ядра не берётся ничего, потому что `main()` свой (AUDIT DOC-1).
 
 **Следить за ОЗУ.** Флеша 32 КБ и запас большой, а ОЗУ 2 КБ и занято уже
-45,9 %. `make size` печатает обе цифры, и смотреть надо на вторую.
+46,1 %. `make size` печатает обе цифры, и смотреть надо на вторую.
 
 Веб:
 ```bash
