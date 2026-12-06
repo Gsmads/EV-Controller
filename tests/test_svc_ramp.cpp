@@ -33,10 +33,12 @@ static drive_profile_t sport_profile = {
     .direction = 0, .pedal_curve = 0xFF, ._pad = 0
 };
 
-/* Профиль Failsafe из умолчаний: разгон запрещён, замедление мягкое */
+/* Профиль Failsafe из умолчаний: разгон 0, спад и тормоз Eco-уровня
+   (ADR-0035 §4). Что умолчания именно такие, проверяет test_cfg_settings
+   (test_motionless_profiles_cannot_accelerate). */
 static drive_profile_t failsafe_profile = {
-    .max_pwm = 0, .accel_rate = 0, .decel_rate = 200,
-    .brake_rate_min = 200, .brake_rate_max = 200,
+    .max_pwm = 0, .accel_rate = 0, .decel_rate = 400,
+    .brake_rate_min = 300, .brake_rate_max = 1500,
     .pwm_freq_hz = 7812, .pwm_resolution = 10,
     .direction = 0, .pedal_curve = 0xFF, ._pad = 0
 };
@@ -306,15 +308,17 @@ void test_failsafe_cannot_accelerate(void) {
 
 void test_failsafe_decel_is_soft(void) {
     printf("--- test_failsafe_decel_is_soft ---\n");
-    /* Машина уже едет, связь потеряна: 200/с = 2 PWM/тик, с 300 это 150
-       тиков = 1,5 с мягкого замедления вместо рывка. */
+    /* Машина уже едет, связь потеряна: 400/с = 4 PWM/тик, с 300 это 75
+       тиков = 0,75 с — как отпущенный газ в Eco. Прежние умолчания (200/с,
+       150 тиков) нарушали обещание «отпущенный газ — 3 с от полной шкалы»:
+       с 1023 выходило 5,1 с (ADR-0035). */
     climb_eco_to_300();
     int t = 0;
     while (svc_ramp_get_current() > 0 && t < 10000) {
         svc_ramp_update(0, 0, &failsafe_profile, TICK_MS);
         t++;
     }
-    ASSERT_EQ(150, t, "замедление до нуля за 150 тиков = 1,5 с");
+    ASSERT_EQ(75, t, "замедление до нуля за 75 тиков = 0,75 с");
 }
 
 /* ====================================================================

@@ -173,6 +173,11 @@ void test_release_and_brake_floors(void) {
 void test_accel_ceiling(void) {
     printf("--- test_accel_ceiling ---\n");
     fresh();
+    /* Нулевой разгон — «режим не разгоняется». В отличие от нулевого спада
+       это безопасно: машина просто не едет. Им держатся профили без
+       движения, даже если их потолок кто-то поднимет (ревью PR #39). */
+    ASSERT_EQ(PARAM_OK, set_u16(OFF_PROFILE(DRIVE_MODE_NEUTRAL, accel_rate), 0),
+              "accel_rate = 0 допустим: режим не разгоняется");
     edge_u16(OFF_PROFILE(DRIVE_MODE_SPORT, accel_rate), 2047, 2046,
              "accel_rate: 0 → 1023 не быстрее 0,5 с");
     ASSERT_EQ(PARAM_OUT_OF_RANGE, set_u16(OFF_PROFILE(DRIVE_MODE_SPORT, accel_rate), 65535),

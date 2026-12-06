@@ -605,6 +605,28 @@ void test_background_save_survives_change_mid_write(void) {
     ASSERT_EQ(77, cfg_settings_get()->motor_deadzone, "и в нём новое значение");
 }
 
+/* Профили без движения держатся двумя слоями: потолок 0 и нулевой разгон.
+   Потолок пишется по UART в любой момент; нулевой разгон не даёт рампе
+   подняться и тогда. Спад и тормоз у них настоящие (ADR-0035 §4):
+   машину, переведённую сюда на ходу, рампа обязана остановить. */
+void test_motionless_profiles_cannot_accelerate(void) {
+    printf("--- test_motionless_profiles_cannot_accelerate ---\n");
+    memset(mock_eeprom, 0xFF, sizeof(mock_eeprom));
+    cfg_settings_init();
+    const drive_mode_id_t still[] = { DRIVE_MODE_LOCKED, DRIVE_MODE_NEUTRAL,
+                                      DRIVE_MODE_HANDBRAKE, DRIVE_MODE_FAILSAFE };
+    for (unsigned i = 0; i < sizeof(still) / sizeof(still[0]); i++) {
+        const drive_profile_t *p = cfg_settings_get_profile(still[i]);
+        char msg[96];
+        snprintf(msg, sizeof(msg), "режим %d: потолок 0", (int)still[i]);
+        ASSERT_EQ(0, p->max_pwm, msg);
+        snprintf(msg, sizeof(msg), "режим %d: разгон 0", (int)still[i]);
+        ASSERT_EQ(0, p->accel_rate, msg);
+        snprintf(msg, sizeof(msg), "режим %d: спад не медленнее 341/с", (int)still[i]);
+        ASSERT(p->decel_rate >= 341, msg);
+    }
+}
+
 /* Ревью PR #39: образ записан и сверен, CRC посчитан — дальше два шага
    пишут его байты. Если настройку поменяли в эти два такта, CRC
    подтверждал старое состояние: новое значение терялось, а ACK на SAVE
@@ -664,6 +686,7 @@ int main(void) {
     test_background_save_step_rules();
     test_background_save_survives_change_mid_write();
     test_change_during_crc_phase_is_saved();
+    test_motionless_profiles_cannot_accelerate();
     printf("\n=========================================\n");
     printf("  Results: %d passed, %d failed\n", pass, fail);
     printf("=========================================\n");
