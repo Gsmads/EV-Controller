@@ -115,6 +115,23 @@ assert TELEMETRY_SIZE == 57, "telemetry_packet_t v4 — 57 байт"
 # E-STOP, ни писать настройки по смещениям, которые могли поменяться.
 BLIND_REFUSED_COMMANDS = {'setGasVirtual', 'benchOutputs', 'releaseEstop', 'setParam'}
 
+# Один управляющий клиент (ADR-0041, ESP32_CONTRACT п. 4). Педали, стенд,
+# снятие E-STOP и запись настроек принимаются только от вкладки, которая
+# держит управление. E-STOP, ping и запрос телеметрии — от любой: остановить
+# машину может каждый, кто её видит. Тормоз — тоже только от управляющей:
+# чужая вкладка, отпуская свой тормоз, слала бы ноль и снимала бы тормоз
+# управляющей до её следующего повтора, а снятие тормоза — отказ в опасную
+# сторону (ADR-0006).
+CONTROL_COMMANDS = {'setGasVirtual', 'setBrakeVirtual', 'benchOutputs', 'releaseEstop',
+                    'releaseControl', 'setParam', 'saveSettings', 'resetDefaults',
+                    'resetOdometer', 'setMode', 'setTelemRate'}
+ANYONE_COMMANDS = {'emergencyStop', 'ping', 'getTelemetry'}
+# Отказ моста, а не прошивки: коды 0xF0 и выше прошивка не выдаёт
+BRIDGE_ERR_NOT_CONTROLLER = 0xF1
+# Удерживаемые команды повторяются 10 раз в секунду; отказ на каждую
+# засыпал бы журнал вкладки — не чаще раза в секунду на команду
+REFUSAL_REPEAT_S = 1.0
+
 # Маппинг JSON-команд (от веба) в CMD-байты
 COMMAND_MAP = {
     'setGasVirtual':   CMD_SET_GAS_VIRTUAL,
@@ -134,6 +151,12 @@ COMMAND_MAP = {
     'setTelemRate':    CMD_SET_TELEM_RATE,
     'ping':            CMD_PING,
 }
+# Каждая команда отнесена к одной из двух групп (ADR-0041): новая команда
+# без решения «кто её может слать» не должна молча стать доступной всем
+assert set(COMMAND_MAP) == CONTROL_COMMANDS | ANYONE_COMMANDS, \
+    "команда моста не отнесена ни к управляющим, ни к доступным всем"
+assert not (CONTROL_COMMANDS & ANYONE_COMMANDS)
+
 
 # ============================================================================
 #  CRC16-CCITT (должна совпадать с util_crc.cpp)
@@ -389,6 +412,8 @@ class EVServer:
         self.last_telemetry: Optional[dict] = None
         self.telemetry_error: Optional[str] = None   # последний отказ разбора
         self.refusal_logged = False                   # об отказе пересылки уже сказали
+        self.controller = None                        # вкладка, держащая управление (ADR-0041)
+        self.refused_at = {}                          # (вкладка, команда) -> время отказа
         self.log = logging.getLogger("ev")
 
     # ---- Serial ----
@@ -506,12 +531,13 @@ class EVServer:
         # И последнюю телеметрию (если есть)
         if self.last_telemetry:
             await ws.send(json.dumps(self.last_telemetry))
+        await ws.send(json.dumps(self.control_status(ws)))
 
         try:
             async for raw_msg in ws:
                 try:
                     msg = json.loads(raw_msg)
-                    await self.handle_client_message(msg)
+                    await self.handle_client_message(ws, msg)
                 except json.JSONDecodeError:
                     self.log.warning(f"Bad JSON from client: {raw_msg[:80]}")
                 except Exception as e:
@@ -520,14 +546,61 @@ class EVServer:
             pass
         finally:
             self.clients.discard(ws)
+            self.refused_at = {k: v for k, v in self.refused_at.items() if k[0] is not ws}
             self.log.info(f"Client disconnected, total: {len(self.clients)}")
+            if ws is self.controller:
+                # Управление освобождается; удерживаемый ею газ снимет
+                # сторож виртуальной педали через 200 мс
+                self.controller = None
+                await self.broadcast_control()
 
-    async def handle_client_message(self, msg: dict):
+    def control_status(self, ws) -> dict:
+        """Кто держит управление — с точки зрения этой вкладки."""
+        return {'type': 'control', 'you': ws is self.controller,
+                'held': self.controller is not None}
+
+    async def broadcast_control(self):
+        """Разослать каждой вкладке её состояние управления."""
+        for c in list(self.clients):
+            try:
+                await c.send(json.dumps(self.control_status(c)))
+            except Exception:
+                pass
+
+    async def refuse_not_controller(self, ws, cmd_name: str):
+        """Отказ вкладке без управления — в виде NACK с кодом моста."""
+        key = (ws, cmd_name)
+        now = time.monotonic()
+        if now - self.refused_at.get(key, -REFUSAL_REPEAT_S) < REFUSAL_REPEAT_S:
+            return
+        self.refused_at[key] = now
+        try:
+            await ws.send(json.dumps({'type': 'nack', 'cmd': COMMAND_MAP[cmd_name],
+                                      'err': BRIDGE_ERR_NOT_CONTROLLER}))
+        except Exception:
+            pass
+
+    async def handle_client_message(self, ws, msg: dict):
         """Команда от веб-клиента → бинарный пакет на Arduino."""
         cmd_name = msg.get('cmd')
+        if cmd_name == 'takeControl':
+            # Явная передача управления этой вкладке. Газ прежней вкладки
+            # отсюда отвергается, и сторож снимет его через 200 мс.
+            if self.controller is not ws:
+                self.controller = ws
+                await self.broadcast_control()
+            return
         if not cmd_name or cmd_name not in COMMAND_MAP:
             self.log.warning(f"Unknown command: {cmd_name}")
             return
+
+        if cmd_name in CONTROL_COMMANDS:
+            if self.controller is None:
+                self.controller = ws              # свободно — первая команда берёт
+                await self.broadcast_control()
+            elif self.controller is not ws:
+                await self.refuse_not_controller(ws, cmd_name)
+                return
 
         # Телеметрия не читается (прошивка другой версии протокола):
         # состояние машины не видно, а смещения настроек могут быть

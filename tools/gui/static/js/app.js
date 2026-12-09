@@ -80,6 +80,9 @@ transport.addEventListener('message', (e) => {
     case 'pong':
       store.appendLog('[PONG]');
       break;
+    case 'control':
+      store.update({ control: { you: !!msg.you, held: !!msg.held } });
+      break;
   }
 });
 
@@ -111,7 +114,7 @@ function mount(name, region, create) {
 const estop = mount('E-STOP', 'estop',
   (c) => new EStopWidget(c, protocol, transport, store));
 
-mount('Header',  'header',  (c) => new HeaderWidget(c, store));
+mount('Header',  'header',  (c) => new HeaderWidget(c, store, protocol));
 mount('Sources', 'source',  (c) => new SourceIndicatorWidget(c, store));
 mount('Inputs',  'inputs',  (c) => new ExternalInputsWidget(c, store));
 mount('Lights',  'lights',  (c) => new LightsWidget(c));

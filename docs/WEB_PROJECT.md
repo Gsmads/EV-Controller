@@ -179,6 +179,7 @@ python server.py -v                              # verbose log
 { cmd: 'resetDefaults' }
 { cmd: 'resetOdometer' }
 { cmd: 'ping' }
+{ cmd: 'takeControl' }    // мост: передать управление этой вкладке (ADR-0041), в Nano не уходит
 { cmd: 'getTelemetry' }
 { cmd: 'setTelemRate', hz: 10 }
 ```
@@ -206,6 +207,11 @@ python server.py -v                              # verbose log
 
 // Статус подключения; error — в том числе «прошивка другой версии протокола»
 { type: 'status', state: 'connected'|'disconnected', port, error }
+
+// Кто управляет машиной (ADR-0041): you — эта вкладка, held — какая-то.
+// Педали, стенд, снятие E-STOP и запись настроек мост принимает только
+// от управляющей; остальным — NACK с кодом моста 0xF1. E-STOP — от любой.
+{ type: 'control', you, held }
 
 // Debug-текст от Arduino (если попадает в Serial помимо бинарных пакетов)
 { type: 'log', message: "..." }

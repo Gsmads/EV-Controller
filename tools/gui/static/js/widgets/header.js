@@ -4,9 +4,10 @@
 import { FAULT_BITS } from '../protocol.js';
 
 export class HeaderWidget {
-  constructor(container, store) {
+  constructor(container, store, protocol) {
     this.container = container;
     this.store = store;
+    this.protocol = protocol;
     this._build();
     this._unsubscribe = store.subscribe(() => this.render());
   }
@@ -29,6 +30,10 @@ export class HeaderWidget {
         </span>
         <span><span class="label">UPTIME</span><span class="value mono" data-uptime>00:00:00</span></span>
         <span><span class="label">PWM</span><span class="value mono" data-freq>— Hz</span></span>
+        <span class="control-badge" data-control>
+          <span class="label">УПРАВЛЕНИЕ</span><span class="value" data-control-text>—</span>
+          <button class="tab" data-take-control hidden>Взять управление</button>
+        </span>
         <span class="faults-badge" data-faults>FAULTS · <span class="mono" data-faults-count>нет</span></span>
       </div>
     `;
@@ -38,6 +43,26 @@ export class HeaderWidget {
     this.$freq      = this.container.querySelector('[data-freq]');
     this.$faults    = this.container.querySelector('[data-faults]');
     this.$faultsCnt = this.container.querySelector('[data-faults-count]');
+    this.$control   = this.container.querySelector('[data-control]');
+    this.$controlTx = this.container.querySelector('[data-control-text]');
+    this.$take      = this.container.querySelector('[data-take-control]');
+    this.$take.addEventListener('click', () => this.protocol?.takeControl());
+  }
+
+  /**
+   * Кто управляет машиной (ADR-0041). Педали, стенд, снятие E-STOP и запись
+   * настроек принимаются только от одной вкладки; E-STOP — от любой.
+   */
+  _renderControl(s) {
+    const { you, held } = s.control;
+    const text = !s.connection.connected ? '—'
+               : you  ? 'эта вкладка'
+               : held ? 'другая вкладка'
+               :        'свободно';
+    this.$controlTx.textContent = text;
+    this.$control.classList.toggle('mine', s.connection.connected && you);
+    this.$control.classList.toggle('other', s.connection.connected && held && !you);
+    this.$take.hidden = !(s.connection.connected && held && !you);
   }
 
   render() {
@@ -46,6 +71,7 @@ export class HeaderWidget {
     const t = s.telemetry;
 
     this.$dot.classList.toggle('disconnected', !c.connected);
+    this._renderControl(s);
     this.$port.textContent = c.port || '—';
 
     const secs = Math.floor(t.uptimeMs / 1000);

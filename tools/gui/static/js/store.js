@@ -56,6 +56,10 @@ export class Store {
         longestStepMs: 0,
       },
 
+      // Кто держит управление машиной через мост (ADR-0041): you — эта
+      // вкладка, held — какая-то вкладка. Сообщает мост.
+      control: { you: false, held: false },
+
       // Локальное UI-состояние (не из контроллера)
       ui: {
         gaugeMode: 'speed',  // 'speed' или 'pwm' — что показывать в центре
