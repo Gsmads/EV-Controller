@@ -14,6 +14,7 @@ import { ModesWidget }        from './widgets/modes.js';
 import { EStopWidget }        from './widgets/estop.js';
 import { BenchWidget }        from './widgets/bench.js';
 import { DiagWidget }         from './widgets/diag.js';
+import { SettingsWidget }     from './widgets/settings.js';
 import {
   SourceIndicatorWidget,
   ExternalInputsWidget,
@@ -120,6 +121,7 @@ mount('Inputs',  'inputs',  (c) => new ExternalInputsWidget(c, store));
 mount('Lights',  'lights',  (c) => new LightsWidget(c));
 mount('Comm',    'comm',    (c) => new CommStatsWidget(c, store));
 mount('Diag',    'diag',    (c) => new DiagWidget(c, store));
+mount('Settings', 'settings', (c) => new SettingsWidget(c, store, protocol, transport));
 mount('Battery', 'battery', (c) => new BatteryWidget(c, store));
 mount('Gauge',   'gauge',   (c) => new GaugeWidget(c, store, protocol));
 

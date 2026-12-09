@@ -180,6 +180,7 @@ python server.py -v                              # verbose log
 { cmd: 'resetOdometer' }
 { cmd: 'ping' }
 { cmd: 'takeControl' }    // мост: передать управление этой вкладке (ADR-0041), в Nano не уходит
+{ cmd: 'getParam', index }  // поле реестра настроек по номеру (ADR-0042), ответ — 'param'
 { cmd: 'getTelemetry' }
 { cmd: 'setTelemRate', hz: 10 }
 ```
@@ -212,6 +213,11 @@ python server.py -v                              # verbose log
 // Педали, стенд, снятие E-STOP и запись настроек мост принимает только
 // от управляющей; остальным — NACK с кодом моста 0xF1. E-STOP — от любой.
 { type: 'control', you, held }
+
+// Поле реестра настроек (ответ на getParam, ADR-0042). Вкладка «Настройки»
+// строится из этих ответов: группа — по id, поле ввода — по типу и
+// границам, подпись — словарь в settings.js, без подписи — имя поля.
+{ type: 'param', index, count, id, offset, ptype, flags, min, max, value, name }
 
 // Debug-текст от Arduino (если попадает в Serial помимо бинарных пакетов)
 { type: 'log', message: "..." }

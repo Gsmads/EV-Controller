@@ -525,3 +525,28 @@ button { font: inherit; cursor: pointer; border: none; background: none; color: 
 .bench-actions button:disabled { opacity: 0.5; }
 .bench-hint { margin-top: 4px; font-size: 10px; color: var(--text-dim); }
 .bench-warn { margin-top: 4px; font-size: 10px; color: var(--accent-warning); }
+
+/* ===== Настройки (ADR-0042) ===== */
+/* Колонка .app — flex: область настроек занимает место панели и
+   прокручивается сама, нижняя полоса с E-STOP остаётся на месте */
+.settings-view { display: none; flex: 1; min-height: 0; padding: 16px 24px; overflow-y: auto; }
+body[data-view="settings"] .main-grid { display: none; }
+body[data-view="settings"] .settings-view { display: block; }
+.settings-bar { display: flex; align-items: center; gap: 12px; margin-bottom: 16px; }
+.settings-status { color: var(--text-secondary); font-size: 12px; }
+.settings-groups { display: grid; grid-template-columns: repeat(auto-fill, minmax(560px, 1fr)); gap: 16px 24px; }
+.settings-group { border: 1px solid var(--border-subtle); padding: 8px 12px; }
+.settings-row {
+  display: grid; grid-template-columns: minmax(180px, 1fr) 120px 90px 90px;
+  align-items: center; gap: 8px; padding: 4px 0; font-size: 12px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+.settings-row:last-child { border-bottom: none; }
+.settings-row .key { color: var(--text-secondary); }
+.settings-row input, .settings-row select {
+  background: transparent; color: var(--text-primary);
+  border: 1px solid var(--border-emphasis); padding: 2px 6px; font-family: 'Geist Mono', monospace;
+}
+.settings-row .tags { color: var(--text-dim); font-size: 11px; }
+.settings-row .note { grid-column: 1 / -1; color: var(--accent-warning); font-size: 11px; }
+.settings-row .note:empty { display: none; }

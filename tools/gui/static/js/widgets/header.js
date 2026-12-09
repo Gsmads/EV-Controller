@@ -19,8 +19,8 @@ export class HeaderWidget {
         EV CONTROL ROOM
       </div>
       <nav class="tabs">
-        <button class="tab active">Dashboard</button>
-        <button class="tab">Settings &amp; Console</button>
+        <button class="tab active" data-view="dashboard">Панель</button>
+        <button class="tab" data-view="settings">Настройки</button>
       </nav>
       <div class="status-cluster">
         <span class="status-port">
@@ -47,6 +47,17 @@ export class HeaderWidget {
     this.$controlTx = this.container.querySelector('[data-control-text]');
     this.$take      = this.container.querySelector('[data-take-control]');
     this.$take.addEventListener('click', () => this.protocol?.takeControl());
+    // Вкладки: панель управления и настройки. E-STOP и педали внизу
+    // видны на обеих (ADR-0042).
+    this.container.querySelectorAll('[data-view]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const view = btn.dataset.view;
+        document.body.dataset.view = view;
+        this.container.querySelectorAll('[data-view]').forEach(b =>
+          b.classList.toggle('active', b === btn));
+        window.dispatchEvent(new CustomEvent('view', { detail: view }));
+      });
+    });
   }
 
   /**

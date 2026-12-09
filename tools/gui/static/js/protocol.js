@@ -69,6 +69,11 @@ export class Protocol {
     this.transport.send({ cmd: 'saveSettings' });
   }
 
+  /** Прочитать поле реестра настроек по номеру (ADR-0042): ответ — 'param' */
+  getParam(index) {
+    return this.transport.send({ cmd: 'getParam', index });
+  }
+
   resetDefaults() {
     this.transport.send({ cmd: 'resetDefaults' });
   }
