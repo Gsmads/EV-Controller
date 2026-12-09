@@ -62,6 +62,21 @@ void svc_motor_apply(motor_out_t out, uint16_t pwm_normalized);
 uint8_t svc_motor_drive_pattern(void);
 
 /**
+ * @brief Задать направление: 1 — назад (ADR-0040)
+ *
+ * Защёлкивается, как и полярность DIR, только на безопасных выходах
+ * (MOTOR_OUT_SAFE): ZS-X11H реверсирует без задержки, и смена на ходу —
+ * реверс под нагрузкой. Назад — DIR обоих колёс наоборот относительно
+ * «вперёд» с учётом полярности motor_fwd_dir_high.
+ *
+ * @param reverse 1 — назад, 0 — вперёд
+ */
+void svc_motor_set_reverse(uint8_t reverse);
+
+/** @brief Защёлкнутое направление: 1 — назад */
+uint8_t svc_motor_reverse(void);
+
+/**
  * Срок жизни режима стенда без повтора команды.
  *
  * 595 держит выходы через сброс MCU, а на нынешней плате сброс — полный

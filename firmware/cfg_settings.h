@@ -28,7 +28,7 @@
  * ==================================================================== */
 
 #define SETTINGS_MAGIC          0x4556  /* "EV" */
-#define SETTINGS_VERSION        5       /* v5: геометрия колеса и энкодера (ADR-0023) */
+#define SETTINGS_VERSION        7       /* v7: профили позиций рычага (ADR-0040) */
 
 /* Биты settings_t.motor_fwd_dir_high */
 #define MOTOR_FWD_DIR_HIGH_LEFT   0x01
@@ -44,6 +44,18 @@
 #define SETTINGS_SIZE_V2        182     /* слоистые педали */
 #define SETTINGS_SIZE_V3        186     /* + параметры UART */
 #define SETTINGS_SIZE_V4        191     /* + каналы АЦП */
+#define SETTINGS_SIZE_V5        195     /* + геометрия колеса и энкодера */
+#define SETTINGS_SIZE_V6        197     /* + политики потери связи */
+
+/** Что делать при потере связи (ADR-0006). Номера хранятся в EEPROM
+    и не меняются. */
+typedef enum {
+    LINK_POLICY_IGNORE          = 0,  /**< ничего */
+    LINK_POLICY_RELEASE_VIRTUAL = 1,  /**< снять виртуальные педали сразу */
+    LINK_POLICY_LIMIT_ECO       = 2,  /**< ехать можно, но только в Eco */
+    LINK_POLICY_STOP            = 3,  /**< остановиться и стоять, пока связи нет */
+    LINK_POLICY_COUNT
+} link_policy_t;
 
 #define SETTINGS_EEPROM_OFFSET  0       /* Начальный адрес в EEPROM */
 
@@ -118,7 +130,7 @@ typedef struct __attribute__((packed)) {
     uint16_t brake_rate_max;    /**< Макс. скорость торможения педалью */
     uint16_t pwm_freq_hz;       /**< Целевая частота ШИМ (Гц) */
     uint8_t  pwm_resolution;    /**< Разрешение: 9 или 10 бит */
-    uint8_t  direction;         /**< 0=forward, 1=reverse */
+    uint8_t  direction;         /**< Только для чтения: направление задаёт рычаг (ADR-0040) */
     uint8_t  pedal_curve;       /**< Переопределение кривой (0xFF=глобальная) */
     uint8_t  _pad;              /**< Выравнивание до чётного размера */
 } drive_profile_t;
@@ -207,6 +219,21 @@ typedef struct __attribute__((packed)) {
     uint16_t encoder_pulses_per_rev;
     uint16_t wheel_diameter_mm;
 
+    /* --- Потеря связи (v6), ADR-0006 ---
+       Пульт — ESP32: он шлёт LINK_STATUS раз в 200 мс (мост по USB пока
+       не шлёт, ADR-0006). Политики
+       действуют, только если пульт хоть раз был на связи с включения:
+       машина без ESP32 не «теряет связь» вечно. */
+    uint8_t  link_lost_policy;      /**< link_policy_t: пульт замолчал дольше uart_timeout_ms */
+    uint8_t  remote_lost_policy;    /**< link_policy_t: телефон отключился от пульта */
+
+    /* --- Рычаг P / R / 1 / 2 (v7), ADR-0040 ---
+       Какой профиль «вперёд» работает на позициях 1 и 2: Eco, Normal или
+       Sport. Что делает профиль, настраивается из веба; «снег» — шаблон,
+       который веб записывает в один из трёх профилей. */
+    uint8_t  lever_f1_profile;      /**< drive_mode_id_t: DRIVE_MODE_ECO…DRIVE_MODE_SPORT */
+    uint8_t  lever_f2_profile;      /**< то же для позиции 2 */
+
 } settings_t;
 
 /* ====================================================================
@@ -252,13 +279,53 @@ uint32_t cfg_settings_baud_from_code(uint8_t code);
 void cfg_settings_init(void);
 
 /**
- * @brief Сохранить текущие настройки в EEPROM
+ * @brief Сохранить текущие настройки в EEPROM и дождаться конца записи
  *
- * Записывает magic + version + settings + CRC16.
- * Вызывать явно после изменения параметров (не автоматически —
- * чтобы не изнашивать EEPROM при частых обновлениях).
+ * Записывает magic + version + settings + CRC16. Блокирует до 0,7 с,
+ * поэтому из такта управления не вызывается (AUDIT S-9): там —
+ * cfg_settings_save_start() и cfg_settings_save_step().
  */
 void cfg_settings_save(void);
+
+/**
+ * @brief Начать сохранение в фоне (ADR-0034)
+ *
+ * Если сохранение уже идёт, оно начинается заново: записано будет то,
+ * что лежит в настройках к моменту окончания записи.
+ */
+void cfg_settings_save_start(void);
+
+/**
+ * @brief Шаг фоновой записи (100 Гц, такт управления)
+ *
+ * Не больше одного записанного байта за вызов и никогда не ждёт память:
+ * если прошлая запись не кончилась, шаг ничего не делает. Совпадающие
+ * байты пропускаются. CRC пишется последним и только если записанный
+ * образ совпадает с настройками — иначе проход повторяется.
+ */
+void cfg_settings_save_step(void);
+
+/** @return 1, пока фоновое сохранение не закончено */
+uint8_t cfg_settings_save_busy(void);
+
+/** Сколько неудачных записей байта допускает одно сохранение */
+#define CFG_SETTINGS_SAVE_WRITE_TRIES  3u
+
+/**
+ * @brief Кончилось ли последнее сохранение отказом памяти
+ *
+ * Каждый записанный байт проверяется чтением. Изношенная ячейка запись
+ * не держит: после CFG_SETTINGS_SAVE_WRITE_TRIES неудач сохранение
+ * прекращается, CRC не пишется. Новые значения не сохранены; до
+ * выключения действуют настройки в ОЗУ. После перезапуска — прежний
+ * блок, если до изношенной ячейки ничего не поменялось, иначе CRC не
+ * сходится и берутся умолчания (SETTINGS_SRC_BAD_CRC). Протокол
+ * отвечает на SAVE отказом ERR_SAVE_FAILED.
+ *
+ * Новое сохранение признак сбрасывает.
+ * @return 1 — отказ; 0 — удалось или ещё идёт
+ */
+uint8_t cfg_settings_save_failed(void);
 
 /**
  * @brief Сброс к заводским настройкам
@@ -275,9 +342,12 @@ void cfg_settings_reset_defaults(void);
 const settings_t* cfg_settings_get(void);
 
 /**
- * @brief Получить указатель на настройки для записи
+ * @brief Получить указатель на настройки для записи — мимо реестра
  *
- * Используется для прямого изменения полей перед вызовом cfg_settings_save().
+ * Только для тестов: так собирают блоки EEPROM, которые реестр не пустил
+ * бы (ADR-0035). Прошивка этот вызов не использует и не должна: поле
+ * пишется через cfg_settings_set_field(), где проверяются границы и связи
+ * (ADR-0005).
  * @return Указатель на settings_t в RAM (mutable)
  */
 settings_t* cfg_settings_get_mutable(void);
@@ -312,3 +382,43 @@ uint16_t cfg_settings_get_size(void);
  * @return 1 если загружены из EEPROM, 0 если defaults
  */
 uint8_t cfg_settings_is_loaded_from_eeprom(void);
+
+/**
+ * @brief Откуда взяты действующие настройки (телеметрия v4)
+ *
+ * Причин взять умолчания несколько, и у того, у кого пропала
+ * калибровка, это разные ответы: чистая память, повреждённый блок,
+ * незнакомая версия, нарушенная связь полей, команда сброса.
+ * Значение выставляют cfg_settings_init() и cfg_settings_reset_defaults().
+ */
+typedef enum {
+    SETTINGS_SRC_BLANK        = 0, /**< В EEPROM нет образца: чистая память или чужие данные */
+    SETTINGS_SRC_LOADED       = 1, /**< Блок нынешней версии принят */
+    SETTINGS_SRC_MIGRATED     = 2, /**< Блок прежней версии перенесён, новые поля — умолчания */
+    SETTINGS_SRC_BAD_CRC      = 3, /**< CRC не сошлась: блок повреждён, взяты умолчания */
+    SETTINGS_SRC_BAD_VERSION  = 4, /**< Версия незнакома (новее прошивки), взяты умолчания */
+    SETTINGS_SRC_BAD_RELATION = 5, /**< Нарушена связь полей: блок заменён умолчаниями целиком */
+    SETTINGS_SRC_RESET        = 6  /**< Команда RESET_DEFAULTS */
+} settings_source_t;
+
+/** Смещение «поля нет»: у settings_t такого смещения не бывает */
+#define CFG_SETTINGS_NO_FIELD   0xFFFFu
+
+/** @return откуда взяты действующие настройки */
+settings_source_t cfg_settings_source(void);
+
+/**
+ * @brief Сколько полей принятого блока заменено умолчаниями
+ *
+ * Поле, которое нынешний реестр не пускает (вне границ, ADR-0035),
+ * получает умолчание, остальной блок принимается. Поля новее блока
+ * (миграция) и блок, отброшенный целиком, сюда не входят.
+ * @return число полей, не больше 255
+ */
+uint8_t cfg_settings_repaired_count(void);
+
+/**
+ * @brief Первое заменённое поле
+ * @return смещение в settings_t, как в SET_PARAM; CFG_SETTINGS_NO_FIELD — замен не было
+ */
+uint16_t cfg_settings_repaired_first(void);

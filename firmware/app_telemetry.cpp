@@ -1,0 +1,128 @@
+/**
+ * @file app_telemetry.cpp
+ * @brief Сборка кадра телеметрии v4
+ */
+#include "app_telemetry.h"
+#include "app_control.h"
+#include "svc_pedals.h"
+#include "svc_ramp.h"
+#include "svc_motor.h"
+#include "svc_speed.h"
+#include "svc_safety.h"
+#include "svc_power.h"
+#include "svc_link.h"
+#include "svc_mode.h"
+#include "cfg_settings.h"
+#include "drv_pca9535.h"
+#include "hal_system.h"
+
+/* Значения перечислений уходят в кадр как есть, и мост разбирает их по
+   таблице PROTOCOL.md. Сменилась нумерация или не влезает в своё поле —
+   сборка падает здесь, а не веб показывает чужое состояние. */
+static_assert(sizeof(telemetry_packet_t) == 57, "телеметрия v4: 57 байт (PROTOCOL.md)");
+static_assert(sizeof(telemetry_packet_t) <= PROTO_MAX_PAYLOAD, "кадр не влезает в протокол");
+static_assert(SAFETY_LOCKED == 0 && SAFETY_DRIVE == 1 && SAFETY_ESTOP == 2,
+              "state: номера состояний супервизора закреплены протоколом");
+static_assert(LEVER_P == 0 && LEVER_R == 1 && LEVER_F1 == 2 && LEVER_F2 == 3 &&
+              LEVER_NONE == 4 && LEVER_MULTI == 5 && LEVER_UNKNOWN == 6,
+              "lever_link: номера положений рычага закреплены протоколом");
+static_assert(LINK_PEER_NEVER == 0 && LINK_PEER_ALIVE == 1 && LINK_PEER_LOST == 2,
+              "lever_link: номера состояний пульта закреплены протоколом");
+static_assert(SPEED_NO_DATA == 0 && SPEED_STOPPED == 1 && SPEED_MOVING == 2,
+              "sensors: номера состояний колеса закреплены протоколом");
+static_assert(PCA9535_LINK_UNKNOWN == 0 && PCA9535_LINK_OK == 1 && PCA9535_LINK_FAULT == 2,
+              "sensors: номера состояний связи с PCA9535 закреплены протоколом");
+static_assert(SETTINGS_SRC_RESET <= TLM_SETTINGS_SRC_MASK,
+              "settings_source: источник не влезает в тетраду");
+
+/** Байт состояния: супервизор, стоянка, выходы, реле, направление, запись */
+static uint8_t pack_state(void)
+{
+    uint8_t s = (uint8_t)((uint8_t)svc_safety_get_state() & TLM_STATE_SAFETY_MASK);
+    if (svc_safety_is_standstill())    s |= TLM_STATE_STANDSTILL;
+    if (app_control_outputs_on())      s |= TLM_STATE_OUTPUTS_ON;
+    if (svc_power_motors_on())         s |= TLM_STATE_MOTOR_POWER;
+    if (svc_motor_reverse())           s |= TLM_STATE_REVERSE;
+    if (app_control_direction_hold())  s |= TLM_STATE_DIR_HOLD;
+    if (cfg_settings_save_busy())      s |= TLM_STATE_SAVING;
+    return s;
+}
+
+/** Байт рычага и связи: положение, пульт, телефон */
+static uint8_t pack_lever_link(void)
+{
+    uint8_t v = (uint8_t)((uint8_t)svc_mode_lever() & TLM_LEVER_MASK);
+    v |= (uint8_t)(((uint8_t)svc_link_peer() << TLM_LINK_SHIFT) & TLM_LINK_MASK);
+    if (svc_link_remote()) v |= TLM_LINK_REMOTE;
+    return v;
+}
+
+/** Байт датчиков: что известно о колёсах и связь с PCA9535 */
+static uint8_t pack_sensors(void)
+{
+    uint8_t v = (uint8_t)((uint8_t)svc_speed_get_state(SPEED_WHEEL_LEFT) & TLM_SENSORS_WHEEL_L_MASK);
+    v |= (uint8_t)(((uint8_t)svc_speed_get_state(SPEED_WHEEL_RIGHT) << TLM_SENSORS_WHEEL_R_SHIFT)
+                   & TLM_SENSORS_WHEEL_R_MASK);
+    v |= (uint8_t)(((uint8_t)drv_pca9535_link() << TLM_SENSORS_PCA_SHIFT) & TLM_SENSORS_PCA_MASK);
+    return v;
+}
+
+/** Байт источника настроек: источник и сколько полей заменено (до 15) */
+static uint8_t pack_settings_source(void)
+{
+    uint8_t fixed = cfg_settings_repaired_count();
+    if (fixed > 15) fixed = 15;
+    return (uint8_t)(((uint8_t)cfg_settings_source() & TLM_SETTINGS_SRC_MASK) |
+                     (uint8_t)(fixed << TLM_SETTINGS_FIXED_SHIFT));
+}
+
+void app_telemetry_fill(telemetry_packet_t *t)
+{
+    t->proto_major = PROTO_VERSION_MAJOR;
+    t->drive_mode  = svc_mode_reported();   /* режим от рычага (ADR-0040) */
+
+    /* Педали — раздельно по источникам */
+    t->gas_physical    = svc_pedals_get_gas_physical();
+    t->gas_uart        = svc_pedals_get_gas_uart();
+    t->gas_effective   = svc_pedals_get_gas();
+    t->brake_physical  = svc_pedals_get_brake_physical();
+    t->brake_uart      = svc_pedals_get_brake_uart();
+    t->brake_effective = svc_pedals_get_brake();
+
+    /* ШИМ: цель — та, что решил супервизор, а не педаль */
+    t->target_pwm  = app_control_get_target();
+    t->current_pwm = svc_ramp_get_current();
+    t->pwm_freq_hz = svc_motor_get_frequency();
+
+    /* Скорость */
+    t->speed_rpm_l   = svc_speed_get_rpm(SPEED_WHEEL_LEFT);
+    t->speed_rpm_r   = svc_speed_get_rpm(SPEED_WHEEL_RIGHT);
+    t->speed_kmh_x10 = svc_speed_get_kmh_x10();
+
+    /* Токи: датчиков в прошивке ещё нет (защита по току — заход 3).
+       «Нет данных», а не ноль: ноль выглядел бы как «мотор стоит»
+       (AUDIT T-12). */
+    t->current_ma_l = TLM_CURRENT_NO_DATA;
+    t->current_ma_r = TLM_CURRENT_NO_DATA;
+
+    t->faults    = app_control_get_faults();
+    t->uptime_ms = hal_system_millis();
+
+    /* Состояние целиком */
+    t->state             = pack_state();
+    t->lever_link        = pack_lever_link();
+    t->sensors           = pack_sensors();
+    t->panel_inputs      = drv_pca9535_last_inputs();
+    t->reset_cause       = hal_system_reset_cause();
+    t->settings_source   = pack_settings_source();
+    t->settings_repaired = cfg_settings_repaired_first();
+
+    /* Счётчики с включения */
+    t->rx_bad_frames   = app_protocol_bad_frames();
+    t->tx_dropped      = app_protocol_tx_dropped();
+    t->late_steps      = app_control_late_steps();
+    t->pca9535_faults  = drv_pca9535_fault_count();
+    t->pulses_l        = svc_speed_get_pulses(SPEED_WHEEL_LEFT);
+    t->pulses_r        = svc_speed_get_pulses(SPEED_WHEEL_RIGHT);
+    t->longest_step_ms = app_control_longest_step_ms();
+}

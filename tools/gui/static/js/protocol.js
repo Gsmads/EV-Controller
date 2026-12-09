@@ -119,6 +119,7 @@ export const NACK_ERROR_NAMES = {
   0x06: 'только на стоянке (без датчиков скорости — через 10 с после остановки)',
   0x07: 'газ нажат — сначала отпустите',
   0x08: 'только под защёлкнутым E-STOP',
+  0x09: 'EEPROM не приняла запись (износ ячейки): новые значения не сохранены, действуют до выключения; после перезапуска — прежние настройки или умолчания (см. «Настройки» в диагностике)',
 };
 
 // Биты поля faults телеметрии (app_protocol.h)
@@ -126,6 +127,95 @@ export const FAULT_BITS = [
   { bit: 0x0001, name: 'E-STOP' },
   { bit: 0x0002, name: 'ОТПУСТИТЕ ГАЗ' },
   { bit: 0x0004, name: 'СТЕНД' },
+  { bit: 0x0008, name: 'ПУЛЬТ МОЛЧИТ' },
+];
+
+// ---- Телеметрия v4 (протокол 4.0.0): подписи к числам, которые мост
+// раскладывает из битовых полей кадра. Номера — из app_protocol.h и
+// перечислений сервисов; в прошивке они закреплены static_assert. ----
+
+/** Старшая версия протокола, которую понимает этот веб */
+export const PROTO_VERSION_MAJOR = 4;
+
+/** Супервизор (svc_safety.h safety_state_t) */
+export const SAFETY_STATE_NAMES = { 0: 'LOCKED — ждём отпускания газа', 1: 'DRIVE', 2: 'E-STOP' };
+
+/** Рычаг (svc_mode.h lever_pos_t) */
+export const LEVER_NAMES = {
+  0: 'P', 1: 'R', 2: '1', 3: '2',
+  4: 'между позициями', 5: 'замкнуто несколько — ошибка монтажа', 6: 'входы не прочитаны',
+};
+
+/** Пульт: ESP32 или мост (svc_link.h link_peer_t) */
+export const PEER_NAMES = { 0: 'не объявлялся', 1: 'на связи', 2: 'замолчал' };
+
+/** Колесо (svc_speed.h speed_state_t) */
+export const WHEEL_STATE_NAMES = { 0: 'нет данных', 1: 'стоит', 2: 'едет' };
+
+/** Связь с PCA9535 (drv_pca9535.h pca9535_link_t) */
+export const PCA_LINK_NAMES = { 0: 'не настраивали', 1: 'отвечает', 2: 'отказ обмена' };
+
+/** Откуда взяты настройки (cfg_settings.h settings_source_t) */
+export const SETTINGS_SOURCE_NAMES = {
+  0: 'умолчания: в EEPROM нет образца',
+  1: 'из EEPROM',
+  2: 'из EEPROM прежней версии',
+  3: 'умолчания: CRC не сошлась, блок повреждён',
+  4: 'умолчания: версия блока новее прошивки',
+  5: 'умолчания: нарушена связь полей',
+  6: 'умолчания: сброс командой',
+};
+
+/** Причина последнего сброса (hal_system.h HAL_RESET_*) */
+export const RESET_CAUSE_BITS = [
+  { bit: 0x01, name: 'подача питания' },
+  { bit: 0x02, name: 'вывод RESET (кнопка, DTR)' },
+  { bit: 0x04, name: 'провал питания (BOD)' },
+  { bit: 0x08, name: 'watchdog' },
+];
+export const RESET_RAM_KEPT = 0x10;
+const RESET_POWER_ON = 0x01, RESET_BROWN_OUT = 0x04, RESET_WATCHDOG = 0x08;
+
+/**
+ * Сброс, на который стоит обратить внимание: watchdog или провал питания
+ * без подачи питания. При включении с BOD флаг провала обычно встаёт
+ * вместе с флагом подачи — напряжение проходит порог BOD на подъёме, это
+ * часть включения, а не провал (ревью телеметрии v4).
+ */
+export function isAlarmingReset(bits) {
+  if (bits === null || bits === undefined) return false;
+  return (bits & RESET_WATCHDOG) !== 0 ||
+         ((bits & RESET_BROWN_OUT) !== 0 && (bits & RESET_POWER_ON) === 0);
+}
+
+/** Человекочитаемая причина сброса */
+export function describeResetCause(bits) {
+  // Провал питания вместе с подачей — часть включения (см. isAlarmingReset)
+  const shown = (bits & RESET_POWER_ON) ? (bits & ~RESET_BROWN_OUT) : bits;
+  const names = RESET_CAUSE_BITS.filter(r => shown & r.bit).map(r => r.name);
+  const kept = (bits & RESET_RAM_KEPT) !== 0;
+  if (names.length === 0) {
+    // Флаги очистил загрузчик (optiboot) или сброса не было — переход
+    // на нулевой адрес. Отличить помогает только уцелевшее ОЗУ.
+    return kept ? 'без аппаратной причины (ОЗУ цело): сбой программы или загрузчик стёр флаги'
+                : 'подача питания (флаги стёрты загрузчиком)';
+  }
+  return names.join(' + ') + (kept ? ', ОЗУ цело' : '');
+}
+
+/**
+ * Входы порта 1 PCA9535 (cfg_board.h PANEL_BIT_*). Выбранная позиция
+ * замыкает вход на землю: 0 — замкнут (PANEL_ACTIVE_LOW).
+ */
+export const PANEL_INPUTS = [
+  { bit: 0, label: 'SW1_1' },
+  { bit: 1, label: 'SW1_2' },
+  { bit: 2, label: 'SW1_3 · рычаг P' },
+  { bit: 3, label: 'SW1_4 · рычаг 1' },
+  { bit: 4, label: 'SW1_5 · рычаг 2' },
+  { bit: 5, label: 'SW1_6 · рычаг R' },
+  { bit: 6, label: 'SW1_7' },
+  { bit: 7, label: 'SW1_8' },
 ];
 
 // Имена команд для сообщений об отказе (app_protocol.h)
@@ -136,6 +226,7 @@ export const COMMAND_NAMES = {
   0x04: 'E-STOP',
   0x05: 'возврат педалям',
   0x06: 'снятие E-STOP',
+  0x07: 'состояние пульта',
   0x30: 'режим стенда',
   0x10: 'запись параметра',
   0x11: 'сохранение настроек',

@@ -46,7 +46,9 @@ int16_t hal_uart_read(void) {
     if (rx_pos >= rx_len) return -1;
     return (int16_t)rx[rx_pos++];
 }
+static uint8_t tx_full;              /* кольцо передачи полно: кадр отвергнут */
 uint8_t hal_uart_write_buf(const uint8_t *buf, uint8_t len) {
+    if (tx_full) return 0;
     for (uint8_t i = 0; i < len && tx_len < sizeof(tx); i++) tx[tx_len++] = buf[i];
     return 1;
 }
@@ -85,8 +87,12 @@ void hal_nvm_write(uint16_t a, const uint8_t *b, uint16_t l) {
     if (a + l <= sizeof(mock_nvm)) memcpy(mock_nvm + a, b, l);
 }
 uint8_t hal_nvm_read_byte(uint16_t a) { return (a < sizeof(mock_nvm)) ? mock_nvm[a] : 0xFF; }
-void    hal_nvm_write_byte(uint16_t a, uint8_t d) { if (a < sizeof(mock_nvm)) mock_nvm[a] = d; }
+static int stuck_nvm_addr = -1;      /* изношенная ячейка: запись не держится */
+void    hal_nvm_write_byte(uint16_t a, uint8_t d) {
+    if (a < sizeof(mock_nvm) && (int)a != stuck_nvm_addr) mock_nvm[a] = d;
+}
 
+uint8_t hal_nvm_ready(void) { return 1; }
 /* svc_motor: протоколу нужен только режим стенда — запоминаем вызовы */
 static uint8_t bench_on_mock, bench_bits_mock;
 void svc_motor_bench(uint8_t enable, uint8_t bits) { bench_on_mock = enable; bench_bits_mock = bits; }
@@ -342,6 +348,23 @@ void test_too_short_unit_rejected(void) {
     uint16_t n = build(f, CMD_PING, NULL, 0);
     feed(f, n);
     ASSERT_EQ(1, find_response(RSP_PONG) >= 0, "и парсер остался рабочим");
+}
+
+/* Счётчик битых кадров уходит в телеметрию v4. Обнулившись после 65535,
+   он показал бы «линия чистая» на самой шумной линии: замирает, как
+   счётчик потерь передачи (util_ring). */
+void test_bad_frame_counter_saturates(void) {
+    printf("--- test_bad_frame_counter_saturates ---\n");
+    reset_all();
+    uint8_t tiny[] = { 0x03, 0x11, 0x22, PROTO_DELIMITER };
+    for (uint32_t i = 0; i < 65535UL; i++) {
+        rx_len = rx_pos = 0;
+        feed(tiny, 4);
+    }
+    ASSERT_EQ(65535, app_protocol_bad_frames(), "65535 битых кадров посчитаны");
+    rx_len = rx_pos = 0;
+    feed(tiny, 4);
+    ASSERT_EQ(65535, app_protocol_bad_frames(), "65536-й: счётчик замер, а не обнулился");
 }
 
 void test_empty_unit_is_not_an_error(void) {
@@ -623,6 +646,30 @@ static void send_cmd(uint8_t cmd, const uint8_t *pl, uint8_t n) {
     feed(f, len);
 }
 
+/** Довести фоновую запись настроек до конца, как это делают такты управления */
+static void finish_save(void) {
+    while (cfg_settings_save_busy()) cfg_settings_save_step();
+    app_protocol_update();
+}
+
+/* Телеметрия v4 считает потерянные кадры протокола. Счётчик HAL считает
+   отвергнутые блоки, а строки отладки пишутся по байту: каждый байт
+   заставки, не влезший при старте, был бы «кадром», и веб показывал бы
+   потери на исправной линии (ревью телеметрии v4). Протокол считает сам. */
+void test_tx_drops_counted_per_frame(void) {
+    printf("--- test_tx_drops_counted_per_frame ---\n");
+    reset_all();
+    ASSERT_EQ(0, app_protocol_tx_dropped(), "с запуска потерь нет");
+    tx_full = 1;
+    send_cmd(CMD_PING, NULL, 0);
+    ASSERT_EQ(-1, find_response(RSP_PONG), "кольцо полно: PONG не ушёл");
+    ASSERT_EQ(1, app_protocol_tx_dropped(), "один потерянный кадр — одна потеря");
+    tx_full = 0;
+    send_cmd(CMD_PING, NULL, 0);
+    ASSERT_EQ(1, find_response(RSP_PONG) >= 0, "место есть — ушёл");
+    ASSERT_EQ(1, app_protocol_tx_dropped(), "удачная отправка счётчик не трогает");
+}
+
 void test_estop_latches_beyond_pedal_watchdog(void) {
     printf("--- test_estop_latches_beyond_pedal_watchdog ---\n");
     /* AUDIT S-1: раньше E-STOP был виртуальным тормозом 1023, и через
@@ -669,10 +716,34 @@ void test_save_and_reset_only_at_standstill(void) {
     ASSERT_EQ(ERR_NOT_STOPPED, nack_code_for(CMD_SAVE_SETTINGS), "накат — тоже не стоянка");
     svc_safety_outputs(0, 0, SPEED_MOTION_STOPPED);   /* стоим */
     send_cmd(CMD_SAVE_SETTINGS, NULL, 0);
-    ASSERT_EQ(1, find_response(RSP_ACK) >= 0, "на стоянке SAVE принят");
+    ASSERT_EQ(-1, find_response(RSP_ACK), "ACK не раньше, чем запись кончится (ADR-0034)");
+    ASSERT_EQ(1, cfg_settings_save_busy(), "запись идёт в фоне");
+    finish_save();
+    ASSERT_EQ(1, find_response(RSP_ACK) >= 0, "на стоянке SAVE принят: ACK по окончании записи");
     send_cmd(CMD_RESET_DEFAULTS, NULL, 0);
     ASSERT_EQ(1, find_response(RSP_ACK) >= 0, "на стоянке сброс принят");
     ASSERT_EQ(SAFETY_LOCKED, svc_safety_get_state(), "после сброса — блокировка старта");
+}
+
+/* Изношенная ячейка EEPROM: раньше SAVE оставался без ответа навсегда
+   (AUDIT S-9). Теперь — отказ с кодом «память не записалась», и веб
+   говорит, что после перезапуска будут умолчания. */
+void test_save_on_worn_eeprom_is_nacked(void) {
+    printf("--- test_save_on_worn_eeprom_is_nacked ---\n");
+    reset_all();
+    cfg_settings_get_mutable()->pedal_gas_min = 55;  /* меняем образ, чтобы было что писать */
+    stuck_nvm_addr = 4;                              /* первый байт данных */
+    send_cmd(CMD_SAVE_SETTINGS, NULL, 0);
+    for (int i = 0; i < 5000 && cfg_settings_save_busy(); i++) cfg_settings_save_step();
+    app_protocol_update();
+    ASSERT_EQ(ERR_SAVE_FAILED, nack_code_for(CMD_SAVE_SETTINGS), "SAVE на изношенной ячейке — NACK 0x09");
+    ASSERT_EQ(-1, find_response(RSP_ACK), "и никакого ACK");
+    stuck_nvm_addr = -1;
+
+    rx_len = rx_pos = tx_len = 0;
+    send_cmd(CMD_SAVE_SETTINGS, NULL, 0);
+    finish_save();
+    ASSERT_EQ(1, find_response(RSP_ACK) >= 0, "исправная память — снова ACK");
 }
 
 void test_set_param_rearms_interlock(void) {
@@ -734,7 +805,8 @@ void test_get_telemetry(void) {
     uint8_t pl[64]; uint8_t pl_len = 0;
     ASSERT_EQ(1, find_response_ex(RSP_TELEMETRY, pl, &pl_len), "по запросу пришла телеметрия");
     ASSERT_EQ((int)sizeof(telemetry_packet_t), pl_len, "полный пакет");
-    /* 14 полей по 2 байта, режим и флаги по байту: faults — с 30-го */
+    /* Версия и режим по байту, 14 полей по 2 байта: faults — с 30-го
+       (вся раскладка v4 — test_telemetry_layout в test_app_control.c) */
     ASSERT_EQ((int)offsetof(telemetry_packet_t, faults), 30, "faults на смещении 30");
     ASSERT_EQ(1, pl[30], "faults из источника");
 }
@@ -752,6 +824,8 @@ int main(void) {
     test_lost_delimiter_costs_exactly_one_more_frame();
     test_recovers_from_noise_in_the_middle_of_a_frame();
     test_too_short_unit_rejected();
+    test_bad_frame_counter_saturates();
+    test_tx_drops_counted_per_frame();
     test_empty_unit_is_not_an_error();
     test_oversized_unit_rejected();
     test_ff_byte_in_payload();
@@ -769,6 +843,7 @@ int main(void) {
     test_estop_latches_beyond_pedal_watchdog();
     test_estop_release_refused_with_gas();
     test_save_and_reset_only_at_standstill();
+    test_save_on_worn_eeprom_is_nacked();
     test_set_param_rearms_interlock();
     test_bench_only_under_estop();
     test_bench_refusal_names_the_reason();

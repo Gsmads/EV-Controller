@@ -21,6 +21,7 @@
 #include "../firmware/svc_speed.h"
 #include "../firmware/svc_safety.h"
 #include "../firmware/cfg_settings.h"
+#include "../firmware/cfg_params.h"
 #include "../firmware/cfg_board.h"
 #include "../firmware/hal_adc.h"
 #include "../firmware/hal_pwm.h"
@@ -28,6 +29,12 @@
 #include "../firmware/hal_encoder.h"
 #include "../firmware/util_crc.h"
 #include "../firmware/util_cobs.h"
+#include "../firmware/hal_i2c.h"
+#include "../firmware/drv_pca9535.h"
+#include "../firmware/svc_link.h"
+#include "../firmware/svc_mode.h"
+#include "../firmware/app_telemetry.h"
+#include "../firmware/hal_system.h"
 
 static int pass = 0, fail = 0;
 #define ASSERT_EQ(a, b, msg) do { if ((a)==(b)) pass++; else { printf("  FAIL: %s (exp=%d got=%d)\n", msg, (int)(a), (int)(b)); fail++; } } while(0)
@@ -45,6 +52,8 @@ uint32_t hal_system_micros(void) { return now_ms * 1000UL; }
 static uint8_t retained_value, retained_valid;
 uint8_t hal_system_retained_read(uint8_t *v) { if (!retained_valid) return 0; *v = retained_value; return 1; }
 void hal_system_retained_write(uint8_t v) { retained_value = v; retained_valid = 1; }
+static uint8_t reset_cause_mock;
+uint8_t hal_system_reset_cause(void) { return reset_cause_mock; }
 
 static uint16_t adc[ANALOG_SIGNAL_COUNT];
 uint16_t hal_adc_read_signal(analog_signal_t s) { return s < ANALOG_SIGNAL_COUNT ? adc[s] : 0; }
@@ -57,25 +66,32 @@ void     hal_encoder_init(void) {}
    через ветку «колёса крутятся» (ревью PR #38). */
 enum { ENC_NONE, ENC_STOPPED, ENC_MOVING };
 static int enc_mode;
+static uint16_t enc_pulses[ENCODER_COUNT];   /* импульсы до следующего снятия */
 void     hal_encoder_take(encoder_channel_t c, encoder_sample_t *o) {
-    (void)c; o->pulses = 0;
+    o->pulses = enc_pulses[c]; enc_pulses[c] = 0;
     o->has_period    = (enc_mode != ENC_NONE);
     o->period_us     = 12500;                         /* 15 км/ч, если едет */
     o->last_pulse_us = (enc_mode == ENC_MOVING) ? now_ms * 1000UL : 0;
 }
 uint16_t hal_encoder_glitch_count(encoder_channel_t c) { (void)c; return 0; }
 
+/* EEPROM: запись байта на AVR идёт 3,3 мс. Счётчик записей за такт
+   показывает, не застревает ли такт управления в EEPROM (AUDIT S-9). */
 static uint8_t nvm[1024];
+static int nvm_writes;
 void hal_nvm_read(uint16_t a, uint8_t *b, uint16_t l) { if (a + l <= sizeof(nvm)) memcpy(b, nvm + a, l); }
-void hal_nvm_write(uint16_t a, const uint8_t *b, uint16_t l) { if (a + l <= sizeof(nvm)) memcpy(nvm + a, b, l); }
+void hal_nvm_write(uint16_t a, const uint8_t *b, uint16_t l) { if (a + l <= sizeof(nvm)) { memcpy(nvm + a, b, l); nvm_writes += l; } }
 uint8_t hal_nvm_read_byte(uint16_t a) { return a < sizeof(nvm) ? nvm[a] : 0xFF; }
-void hal_nvm_write_byte(uint16_t a, uint8_t d) { if (a < sizeof(nvm)) nvm[a] = d; }
+void hal_nvm_write_byte(uint16_t a, uint8_t d) { if (a < sizeof(nvm)) { nvm[a] = d; nvm_writes++; } }
+uint8_t hal_nvm_ready(void) { return 1; }
 
 /* UART */
 static uint8_t  rx[512]; static uint16_t rx_len, rx_pos;
 static uint8_t  tx[2048]; static uint16_t tx_len;
 int16_t hal_uart_read(void) { return rx_pos < rx_len ? (int16_t)rx[rx_pos++] : -1; }
+static uint8_t tx_full;              /* кольцо передачи полно: кадр отвергнут */
 uint8_t hal_uart_write_buf(const uint8_t *b, uint8_t n) {
+    if (tx_full) return 0;
     for (uint8_t i = 0; i < n && tx_len < sizeof(tx); i++) tx[tx_len++] = b[i];
     return 1;
 }
@@ -97,6 +113,36 @@ uint16_t hal_pwm_get_frequency(pwm_timer_id_t t) { (void)t; return 7812; }
 uint16_t hal_pwm_get_top(pwm_timer_id_t t) { (void)t; return 1023; }
 
 /* Выводы и модель 74HC595 */
+/* I2C: модель PCA9535 — регистры и уровни на выводах реле (порт 0).
+   Вывод-вход — реле выключено (затвор притянут к земле). */
+static uint8_t pca_reg[8];
+static uint8_t lever_port = 0xFF;     /* входы порта 1: выбранная позиция — 0 */
+static void pca_power_on(void) {
+    memset(pca_reg, 0, sizeof(pca_reg));
+    pca_reg[PCA9535_REG_OUTPUT0] = 0xFF; pca_reg[PCA9535_REG_OUTPUT1] = 0xFF;
+    pca_reg[PCA9535_REG_CONFIG0] = 0xFF; pca_reg[PCA9535_REG_CONFIG1] = 0xFF;
+}
+/** Поставить рычаг: позиция замыкает свой вход на землю */
+static void set_lever(int bit) { lever_port = (uint8_t)(bit < 0 ? 0xFF : ~(1u << bit)); }
+static uint8_t relays(void) {
+    return (uint8_t)(pca_reg[PCA9535_REG_OUTPUT0] & (uint8_t)~pca_reg[PCA9535_REG_CONFIG0]);
+}
+void    hal_i2c_init(void) {}
+static uint8_t pca_dead;              /* микросхема не отвечает */
+uint8_t hal_i2c_write_buf(uint8_t a, uint8_t r, const uint8_t *b, uint8_t n) {
+    if (a != PCA9535_ADDR || pca_dead) return HAL_I2C_NACK_ADDR;
+    for (uint8_t i = 0; i < n; i++) if (r + i >= 2 && r + i < 8) pca_reg[r + i] = b[i];
+    return HAL_I2C_OK;
+}
+uint8_t hal_i2c_read_buf(uint8_t a, uint8_t r, uint8_t *b, uint8_t n) {
+    if (a != PCA9535_ADDR || pca_dead) return HAL_I2C_NACK_ADDR;
+    pca_reg[PCA9535_REG_INPUT1] = lever_port;
+    for (uint8_t i = 0; i < n; i++) b[i] = pca_reg[(r + i) & 7];
+    return HAL_I2C_OK;
+}
+uint8_t hal_i2c_write_reg(uint8_t a, uint8_t r, uint8_t d) { return hal_i2c_write_buf(a, r, &d, 1); }
+uint8_t hal_i2c_read_reg(uint8_t a, uint8_t r, uint8_t *d)  { return hal_i2c_read_buf(a, r, d, 1); }
+
 static uint8_t lvl[32], is_out[32], shreg, q595;
 static uint8_t iso(uint8_t p) { return is_out[p] ? lvl[p] : 1; }
 static void edge(uint8_t p, uint8_t b, uint8_t a) {
@@ -122,11 +168,17 @@ static void boot(void);
 static void power_on(uint16_t gas_adc, uint16_t brake_adc) {
     memset(nvm, 0xFF, sizeof(nvm));
     shreg = 0xFF; q595 = 0xFF;        /* мусор после подачи питания */
+    pca_power_on();                   /* выводы — входы, реле обесточены */
+    set_lever(PANEL_BIT_F1);          /* рычаг в позиции 1 */
     retained_valid = 0;               /* .noinit случайно — проверка не проходит */
     now_ms = 1000;
     adc[ANALOG_PEDAL_GAS] = gas_adc;
     adc[ANALOG_PEDAL_BRAKE] = brake_adc;
     enc_mode = ENC_STOPPED;           /* датчики есть, машина стоит */
+    memset(enc_pulses, 0, sizeof(enc_pulses));
+    pca_dead = 0;
+    tx_full = 0;
+    reset_cause_mock = HAL_RESET_POWER_ON;
     boot();
 }
 
@@ -143,18 +195,28 @@ static void boot(void) {
     /* тот же порядок, что в setup() */
     svc_motor_safe_init();
     cfg_settings_init();
+    drv_pca9535_init();
     svc_motor_init();
     svc_pedals_init();
     svc_speed_init();
-    svc_ramp_init(100);
+    svc_ramp_init();
     app_protocol_init();
     app_control_init();
 }
 
+/* Период такта управления. Планировщик обещает «не чаще 10 мс», а при
+   загрузке выходит больше (AUDIT T-1); тест может это изобразить. */
+static uint32_t tick_ms = 10;
+
 static void ticks(int n) {
-    /* Как планировщик: такт управления 100 Гц, скорость 10 Гц */
+    /* Как планировщик: такт управления 100 Гц, рычаг 20 Гц, скорость 10 Гц */
     for (int i = 0; i < n; i++) {
-        now_ms += 10;
+        now_ms += tick_ms;
+        if ((now_ms / 10) % 5 == 0) {
+            uint8_t b = 0xFF;
+            uint8_t ok = (drv_pca9535_read_inputs(&b) == HAL_I2C_OK) ? 1 : 0;
+            svc_mode_lever_sample(b, ok);
+        }
         app_control_step();
         if ((now_ms / 10) % 10 == 0) svc_speed_update();
     }
@@ -280,11 +342,12 @@ void test_save_refused_while_driving(void) {
     tx_len = 0;
     send(CMD_SAVE_SETTINGS, NULL, 0); ticks(1);
     ASSERT_EQ(ERR_NOT_STOPPED, last_nack(CMD_SAVE_SETTINGS),
-              "SAVE на ходу — отказ: запись заморозила бы управление до 0,7 с");
+              "SAVE на ходу — отказ: только на стоянке (ADR-0030)");
     adc[ANALOG_PEDAL_GAS] = 10; ticks(200);
     tx_len = 0;
-    send(CMD_SAVE_SETTINGS, NULL, 0); ticks(1);
-    ASSERT_TRUE(acked(CMD_SAVE_SETTINGS), "на стоянке — принят");
+    send(CMD_SAVE_SETTINGS, NULL, 0);
+    ticks(300);                        /* фоновая запись: байт за такт (ADR-0034) */
+    ASSERT_TRUE(acked(CMD_SAVE_SETTINGS), "на стоянке — принят, ACK по окончании записи");
 }
 
 void test_save_refused_on_first_tick_of_gas(void) {
@@ -519,6 +582,40 @@ void test_estop_latch_survives_mcu_reset(void) {
     ASSERT_EQ(0, app_control_get_faults() & SAFETY_FAULT_ESTOP, "после подачи питания защёлки нет");
 }
 
+void test_save_writes_in_background(void) {
+    printf("--- test_save_writes_in_background ---\n");
+    /* AUDIT S-9: SAVE писал около 200 байт EEPROM подряд, на AVR это
+       до 0,7 с, и всё это время такт управления стоял: педали, E-STOP
+       и ШИМ замирали. Теперь запись идёт в фоне — не больше байта за
+       такт, а ACK приходит, когда образ записан и CRC сошёлся. */
+    power_on(10, 10);
+    settle();
+    tx_len = 0;
+    send(CMD_SAVE_SETTINGS, NULL, 0);
+    int max_per_tick = 0, ack_tick = -1;
+    for (int i = 0; i < 400; i++) {
+        nvm_writes = 0;
+        ticks(1);
+        if (nvm_writes > max_per_tick) max_per_tick = nvm_writes;
+        if (ack_tick < 0 && acked(CMD_SAVE_SETTINGS)) ack_tick = i + 1;
+    }
+    ASSERT_TRUE(max_per_tick <= 1, "не больше одного байта EEPROM за такт");
+    ASSERT_TRUE(ack_tick > 0, "ACK пришёл, когда запись завершилась");
+    cfg_settings_init();
+    ASSERT_TRUE(cfg_settings_is_loaded_from_eeprom(), "записанный образ читается: CRC сошёлся");
+
+    /* E-STOP во время сохранения обрабатывается в тот же такт. EEPROM
+       стёрта, поэтому запись длинная — около 200 тактов. Проверяется, что
+       запись к этому такту ещё идёт: блокирующая запись (ревью PR #39)
+       закончилась бы внутри обработчика SAVE и прошла бы прежнюю проверку. */
+    memset(nvm, 0xFF, sizeof(nvm));
+    send(CMD_SAVE_SETTINGS, NULL, 0);
+    send(CMD_EMERGENCY_STOP, NULL, 0);
+    ticks(1);
+    ASSERT_TRUE(cfg_settings_save_busy(), "запись ещё идёт");
+    ASSERT_TRUE(app_control_get_faults() & SAFETY_FAULT_ESTOP, "а E-STOP уже защёлкнут — в тот же такт");
+}
+
 void test_reset_defaults_at_standstill_rearms(void) {
     printf("--- test_reset_defaults_at_standstill_rearms ---\n");
     power_on(10, 10);
@@ -532,6 +629,602 @@ void test_reset_defaults_at_standstill_rearms(void) {
     adc[ANALOG_PEDAL_GAS] = 900; ticks(2);
     send(CMD_RESET_DEFAULTS, NULL, 0); ticks(1);
     ASSERT_EQ(ERR_NOT_STOPPED, last_nack(CMD_RESET_DEFAULTS), "газ нажат, ШИМ растёт — не стоянка");
+}
+
+/* ====================================================================
+ *  Только на стоянке (ADR-0035 §6, AUDIT S-12): поля, смена которых
+ *  действует сразу и опасна, пока машина ещё катится после записи.
+ *  Любая запись взводит блокировку старта (ADR-0030), и газ перестаёт
+ *  действовать; но спад ШИМ длится до 3 с, и всё это время новое значение
+ *  уже работает: тормоз читается по-новому, DIR переворачивается,
+ *  таймер перенастраивается.
+ * ==================================================================== */
+
+static const uint16_t STOP_ONLY_IDS[] = {
+    0x0106, 0x0107, 0x0109,                          /* ШИМ, кривая профиля */
+    0x0201, 0x0202, 0x0203, 0x0204, 0x0205,          /* чтение педалей */
+    0x0206, 0x0207, 0x0208, 0x0209,
+    0x0702,                                          /* полярность DIR */
+    0x0801, 0x0802,                                  /* комбинаторы */
+    0x0A01, 0x0A02, 0x0A03, 0x0A04, 0x0A05,          /* карта АЦП */
+};
+#define STOP_ONLY_COUNT ((int)(sizeof(STOP_ONLY_IDS) / sizeof(STOP_ONLY_IDS[0])))
+
+/** Смещение поля в settings_t; поле профиля — в профиле Eco */
+static uint16_t field_offset(const param_desc_t *d, uint16_t id) {
+    if (id >= 0x0100 && id < 0x0200)
+        return (uint16_t)(offsetof(settings_t, profiles)
+                          + DRIVE_MODE_ECO * sizeof(drive_profile_t) + d->offset);
+    return d->offset;
+}
+
+/** Записать полю его же нынешнее значение по протоколу */
+static void rewrite_param(uint16_t id) {
+    param_desc_t d;
+    if (!cfg_params_find_by_id(id, &d)) { ASSERT_TRUE(0, "id есть в реестре"); return; }
+    uint16_t off = field_offset(&d, id);
+    uint8_t size = (d.type == PARAM_U8) ? 1 : 2;
+    uint8_t pl[5] = { (uint8_t)off, (uint8_t)(off >> 8), size, 0, 0 };
+    memcpy(&pl[3], (const uint8_t *)cfg_settings_get() + off, size);
+    send(CMD_SET_PARAM, pl, (uint8_t)(3 + size));
+}
+
+void test_stop_only_fields_refused_while_moving(void) {
+    printf("--- test_stop_only_fields_refused_while_moving ---\n");
+    char msg[96];
+    power_on(10, 10);
+    settle();
+    adc[ANALOG_PEDAL_GAS] = 900; enc_mode = ENC_MOVING; ticks(200);
+    ASSERT_TRUE(pwm_out > 0, "едем");
+
+    uint16_t pwm_before = pwm_out;
+    for (int i = 0; i < STOP_ONLY_COUNT; i++) {
+        tx_len = 0;
+        rewrite_param(STOP_ONLY_IDS[i]); ticks(1);
+        snprintf(msg, sizeof(msg), "0x%04X на ходу — NACK «только на стоянке»", STOP_ONLY_IDS[i]);
+        ASSERT_EQ(ERR_NOT_STOPPED, last_nack(CMD_SET_PARAM), msg);
+    }
+    /* Отказ ничего не меняет — и блокировку старта не взводит. Прежняя
+       проверка «ШИМ больше нуля» проходила и со взводом: за 21 такт ШИМ
+       успевал спасть только с 357 до 273 (ревью PR #39). */
+    ASSERT_EQ(SAFETY_DRIVE, svc_safety_get_state(), "после отказов супервизор по-прежнему «ехать»");
+    ASSERT_TRUE(app_control_get_target() > 0, "цель не обнулилась");
+    ASSERT_EQ(pwm_before, pwm_out, "ШИМ тот же, что до отказов");
+
+    /* Направление профиля задаёт рычаг (ADR-0040): поле только для
+       чтения, отказ и на ходу, и на стоянке */
+    tx_len = 0;
+    rewrite_param(0x0108); ticks(1);
+    ASSERT_EQ(ERR_PARAM_RANGE, last_nack(CMD_SET_PARAM), "направление профиля не пишется");
+
+    /* Поля, которые родитель меняет на ходу: потолок, темпы, пол */
+    tx_len = 0;
+    rewrite_param(0x0101); ticks(1);
+    ASSERT_TRUE(acked(CMD_SET_PARAM), "потолок режима пишется и на ходу");
+
+    adc[ANALOG_PEDAL_GAS] = 10; ticks(400);
+    enc_mode = ENC_STOPPED; ticks(20);
+    for (int i = 0; i < STOP_ONLY_COUNT; i++) {
+        tx_len = 0;
+        rewrite_param(STOP_ONLY_IDS[i]); ticks(1);
+        snprintf(msg, sizeof(msg), "0x%04X на стоянке — принято", STOP_ONLY_IDS[i]);
+        ASSERT_TRUE(acked(CMD_SET_PARAM), msg);
+    }
+}
+
+/* ====================================================================
+ *  Обещания отклика на нижних границах реестра (ADR-0035)
+ *
+ *  Все темпы и фильтр поставлены на самое медленное, что пускает реестр,
+ *  потолок Eco — на всю шкалу 1023. Худший случай для тормоза: мёртвая
+ *  зона 100 и квадратичная кривая. Обещания должны держаться и здесь.
+ * ==================================================================== */
+
+static void set16(uint16_t off, uint16_t v) {
+    uint8_t b[2] = { (uint8_t)v, (uint8_t)(v >> 8) };
+    ASSERT_EQ(PARAM_OK, cfg_settings_set_field(off, b, 2), "граница реестра принята");
+}
+static void set8(uint16_t off, uint8_t v) {
+    ASSERT_EQ(PARAM_OK, cfg_settings_set_field(off, &v, 1), "граница реестра принята");
+}
+#define ECO(field) ((uint16_t)(offsetof(settings_t, profiles) \
+    + DRIVE_MODE_ECO * sizeof(drive_profile_t) + offsetof(drive_profile_t, field)))
+
+static void slowest_allowed(void) {
+    power_on(10, 10);
+    set16(ECO(max_pwm), 1023);
+    set16(ECO(accel_rate), 2046);
+    set16(ECO(decel_rate), 341);
+    set16(ECO(brake_rate_min), 293);
+    set16(ECO(brake_rate_max), 1023);
+    set8(offsetof(settings_t, pedal_ema_alpha), 23);
+    set8(offsetof(settings_t, pedal_brake_deadzone), 100);
+    set8(offsetof(settings_t, pedal_brake_curve), PEDAL_CURVE_QUADRATIC);
+    settle();
+}
+
+/** Тактов до нуля ШИМ, не больше limit */
+static int ticks_to_zero(int limit) {
+    int n = 0;
+    while (pwm_out > 0 && n < limit) { ticks(1); n++; }
+    return n;
+}
+
+void test_promises_hold_at_registry_floors(void) {
+    printf("--- test_promises_hold_at_registry_floors ---\n");
+    int n;
+
+    /* Разгон не быстрее 0,5 с: 2046 в с — это 50 тактов на шкалу.
+       Газ — чуть дальше калиброванного максимума 1000: ровно в максимуме
+       целочисленный фильтр останавливается на 999, и цель 1020, а не 1023
+       (AUDIT T-11). */
+    slowest_allowed();
+    adc[ANALOG_PEDAL_GAS] = 1010;
+    ticks(49);
+    ASSERT_TRUE(pwm_out < 1023, "разгон: за 0,49 с полная шкала не набрана");
+    ticks(100);
+    ASSERT_EQ(1023, pwm_out, "разгон: полная шкала набрана");
+
+    /* Отпущенный газ: 1023 → 0 не дольше 3 с */
+    adc[ANALOG_PEDAL_GAS] = 10;
+    n = ticks_to_zero(1000);
+    printf("    отпущенный газ: %d тактов\n", n);
+    ASSERT_TRUE(n <= 300, "отпущенный газ: ШИМ ноль не позже 3,00 с");
+
+    /* Полный тормоз при газе в полу: фильтр плюс темп — не дольше 1,2 с */
+    adc[ANALOG_PEDAL_GAS] = 1010; ticks(150);
+    ASSERT_EQ(1023, pwm_out, "снова полная шкала");
+    adc[ANALOG_PEDAL_BRAKE] = 1000;    /* ровно максимум — худший случай */
+    n = ticks_to_zero(1000);
+    printf("    полный тормоз: %d тактов\n", n);
+    ASSERT_TRUE(n <= 120, "полный тормоз: ШИМ ноль не позже 1,2 с");
+
+    /* E-STOP: темп brake_rate_max мимо фильтра — не дольше 1,0 с */
+    adc[ANALOG_PEDAL_BRAKE] = 10; ticks(50);
+    ticks(150);
+    ASSERT_EQ(1023, pwm_out, "и снова полная шкала");
+    send(CMD_EMERGENCY_STOP, NULL, 0);
+    n = ticks_to_zero(1000);
+    printf("    E-STOP: %d тактов\n", n);
+    ASSERT_TRUE(n <= 100, "E-STOP: ШИМ ноль не позже 1,00 с");
+}
+
+void test_promises_hold_on_slow_loop(void) {
+    printf("--- test_promises_hold_on_slow_loop (T-1) ---\n");
+    /* Цикл перегружен: такт идёт раз в 11 мс (91 Гц). Рампа считала, что
+       тактов ровно 100 в секунду, и отпущенный газ на нижней границе
+       реестра снимал ШИМ 300 тактов = 3,3 с вместо обещанных 3,0.
+       Эталон: 341/с · 11 мс = 3,751 ед/такт, 1023 / 3,751 = 272,7 —
+       ноль на 273-м такте, через 3003 мс: обещание с точностью до такта. */
+    slowest_allowed();
+    tick_ms = 11;
+    adc[ANALOG_PEDAL_GAS] = 1010; ticks(150);
+    ASSERT_EQ(1023, pwm_out, "полная шкала");
+    adc[ANALOG_PEDAL_GAS] = 10;
+    uint32_t t0 = now_ms;
+    (void)ticks_to_zero(1000);
+    uint32_t took = now_ms - t0;
+    printf("    отпущенный газ при такте 11 мс: %u мс\n", (unsigned)took);
+    ASSERT_TRUE(took <= 3000 + 11, "ШИМ ноль не позже 3,0 с реального времени (плюс такт)");
+
+    /* E-STOP: 1023/с · 11 мс = 11,253 ед/такт → 91 такт = 1001 мс */
+    adc[ANALOG_PEDAL_GAS] = 1010; ticks(150);
+    send(CMD_EMERGENCY_STOP, NULL, 0);
+    t0 = now_ms;
+    (void)ticks_to_zero(1000);
+    took = now_ms - t0;
+    printf("    E-STOP при такте 11 мс: %u мс\n", (unsigned)took);
+    ASSERT_TRUE(took <= 1000 + 11, "E-STOP: не позже 1,0 с реального времени (плюс такт)");
+    tick_ms = 10;
+}
+
+/* ====================================================================
+ *  Телеметрия v4 (развилка 5, решение владельца 06.12.2026)
+ * ==================================================================== */
+
+/** Собрать кадр. Метка 0xA5 в каждом байте: незаполненное поле видно. */
+static telemetry_packet_t tlm(void) {
+    telemetry_packet_t t;
+    memset(&t, 0xA5, sizeof(t));
+    app_telemetry_fill(&t);
+    return t;
+}
+static int safety_of(const telemetry_packet_t *t) { return t->state & TLM_STATE_SAFETY_MASK; }
+static int peer_of(const telemetry_packet_t *t) {
+    return (t->lever_link & TLM_LINK_MASK) >> TLM_LINK_SHIFT;
+}
+
+/* Раскладка закреплена таблицей PROTOCOL.md и разбором в server.py:
+   сдвиг любого поля — несовместимость, и ловится здесь. */
+void test_telemetry_layout(void) {
+    printf("--- test_telemetry_layout ---\n");
+    ASSERT_EQ(57, (int)sizeof(telemetry_packet_t), "кадр v4 — 57 байт");
+    ASSERT_EQ(0,  (int)offsetof(telemetry_packet_t, proto_major), "версия — первый байт");
+    ASSERT_EQ(1,  (int)offsetof(telemetry_packet_t, drive_mode), "режим");
+    ASSERT_EQ(2,  (int)offsetof(telemetry_packet_t, gas_physical), "педали с 2-го");
+    ASSERT_EQ(14, (int)offsetof(telemetry_packet_t, target_pwm), "цель ШИМ");
+    ASSERT_EQ(20, (int)offsetof(telemetry_packet_t, speed_rpm_l), "обороты");
+    ASSERT_EQ(26, (int)offsetof(telemetry_packet_t, current_ma_l), "токи");
+    ASSERT_EQ(30, (int)offsetof(telemetry_packet_t, faults), "faults — на прежнем месте");
+    ASSERT_EQ(32, (int)offsetof(telemetry_packet_t, uptime_ms), "uptime — на прежнем месте");
+    ASSERT_EQ(36, (int)offsetof(telemetry_packet_t, state), "состояние");
+    ASSERT_EQ(37, (int)offsetof(telemetry_packet_t, lever_link), "рычаг и связь");
+    ASSERT_EQ(38, (int)offsetof(telemetry_packet_t, sensors), "датчики");
+    ASSERT_EQ(39, (int)offsetof(telemetry_packet_t, panel_inputs), "входы панели");
+    ASSERT_EQ(40, (int)offsetof(telemetry_packet_t, reset_cause), "причина сброса");
+    ASSERT_EQ(41, (int)offsetof(telemetry_packet_t, settings_source), "источник настроек");
+    ASSERT_EQ(42, (int)offsetof(telemetry_packet_t, settings_repaired), "заменённое поле");
+    ASSERT_EQ(44, (int)offsetof(telemetry_packet_t, rx_bad_frames), "битые кадры");
+    ASSERT_EQ(46, (int)offsetof(telemetry_packet_t, tx_dropped), "потери передачи");
+    ASSERT_EQ(48, (int)offsetof(telemetry_packet_t, late_steps), "опоздавшие такты");
+    ASSERT_EQ(50, (int)offsetof(telemetry_packet_t, pca9535_faults), "отказы PCA9535");
+    ASSERT_EQ(52, (int)offsetof(telemetry_packet_t, pulses_l), "импульсы левого");
+    ASSERT_EQ(54, (int)offsetof(telemetry_packet_t, pulses_r), "импульсы правого");
+    ASSERT_EQ(56, (int)offsetof(telemetry_packet_t, longest_step_ms), "самый длинный такт — последний");
+}
+
+/* Только что включили, газ отпущен, рычаг в 1: каждое поле — правда о
+   машине, и ни одно не осталось меткой. */
+void test_telemetry_at_power_on(void) {
+    printf("--- test_telemetry_at_power_on ---\n");
+    power_on(10, 10);
+    settle();
+    telemetry_packet_t t = tlm();
+    ASSERT_EQ(PROTO_VERSION_MAJOR, t.proto_major, "версия протокола 4");
+    ASSERT_EQ(DRIVE_MODE_ECO, t.drive_mode, "рычаг в 1 — профиль позиции 1, Eco");
+    ASSERT_EQ(SAFETY_DRIVE, safety_of(&t), "газ отпущен дольше паузы — DRIVE");
+    ASSERT_TRUE(t.state & TLM_STATE_STANDSTILL, "стоим: датчики видят колёса стоящими");
+    ASSERT_EQ(0, t.state & TLM_STATE_OUTPUTS_ON, "газа нет — драйверы в STOP");
+    ASSERT_TRUE(t.state & TLM_STATE_MOTOR_POWER, "можно ехать — реле моторов включены");
+    ASSERT_EQ(0, t.state & (TLM_STATE_REVERSE | TLM_STATE_DIR_HOLD | TLM_STATE_SAVING),
+              "вперёд, без паузы, запись не идёт");
+    ASSERT_EQ(LEVER_F1, t.lever_link & TLM_LEVER_MASK, "рычаг — 1");
+    ASSERT_EQ(LINK_PEER_NEVER, peer_of(&t), "пульт не объявлялся");
+    ASSERT_EQ(0, t.lever_link & TLM_LINK_REMOTE, "телефона нет");
+    ASSERT_EQ(SPEED_STOPPED, t.sensors & TLM_SENSORS_WHEEL_L_MASK, "левое колесо стоит");
+    ASSERT_EQ(SPEED_STOPPED, (t.sensors & TLM_SENSORS_WHEEL_R_MASK) >> TLM_SENSORS_WHEEL_R_SHIFT,
+              "правое колесо стоит");
+    ASSERT_EQ(PCA9535_LINK_OK, (t.sensors & TLM_SENSORS_PCA_MASK) >> TLM_SENSORS_PCA_SHIFT,
+              "PCA9535 отвечает");
+    ASSERT_EQ((uint8_t)~(1u << PANEL_BIT_F1), t.panel_inputs, "замкнут вход позиции 1");
+    ASSERT_EQ(HAL_RESET_POWER_ON, t.reset_cause, "причина сброса — из HAL");
+    ASSERT_EQ(SETTINGS_SRC_BLANK, t.settings_source & TLM_SETTINGS_SRC_MASK,
+              "EEPROM пуст — образца нет");
+    ASSERT_EQ(0, t.settings_source >> TLM_SETTINGS_FIXED_SHIFT, "замен нет");
+    ASSERT_EQ(0xFFFF, t.settings_repaired, "заменённого поля нет");
+    ASSERT_EQ(0, t.rx_bad_frames, "битых кадров нет");
+    ASSERT_EQ(0, t.tx_dropped, "потерь передачи нет");
+    ASSERT_EQ(0, t.late_steps, "опозданий нет");
+    ASSERT_EQ(0, t.pca9535_faults, "отказов PCA9535 нет");
+    ASSERT_EQ(0, t.pulses_l, "импульсов нет");
+    ASSERT_EQ(10, t.longest_step_ms, "самый длинный такт 10 мс");
+    ASSERT_EQ(TLM_CURRENT_NO_DATA, t.current_ma_l,
+              "датчиков тока нет — «нет данных», а не ноль (AUDIT T-12)");
+    ASSERT_EQ(TLM_CURRENT_NO_DATA, t.current_ma_r, "и справа");
+    ASSERT_TRUE(t.uptime_ms == now_ms, "uptime — время MCU");
+}
+
+/* Состояние следует за машиной: газ, E-STOP, остановка, рычаг R */
+void test_telemetry_follows_the_car(void) {
+    printf("--- test_telemetry_follows_the_car ---\n");
+    power_on(10, 10);
+    settle();
+    adc[ANALOG_PEDAL_GAS] = 900; enc_mode = ENC_MOVING; ticks(100);
+    telemetry_packet_t t = tlm();
+    ASSERT_TRUE(t.state & TLM_STATE_OUTPUTS_ON, "газ — драйверы разрешены");
+    ASSERT_EQ(0, t.state & TLM_STATE_STANDSTILL, "едем — не стоянка");
+    ASSERT_EQ(SPEED_MOVING, t.sensors & TLM_SENSORS_WHEEL_L_MASK, "колесо едет");
+    ASSERT_TRUE(t.current_pwm > 0 && t.target_pwm > 0, "ШИМ и цель не ноль");
+
+    send(CMD_EMERGENCY_STOP, NULL, 0); ticks(1);
+    t = tlm();
+    ASSERT_EQ(SAFETY_ESTOP, safety_of(&t), "E-STOP защёлкнут");
+    ASSERT_TRUE(t.state & TLM_STATE_OUTPUTS_ON, "спад ШИМ идёт на разрешённых драйверах");
+    ASSERT_TRUE(t.state & TLM_STATE_MOTOR_POWER, "катимся — реле ещё включены");
+    adc[ANALOG_PEDAL_GAS] = 10; ticks(150);
+    enc_mode = ENC_STOPPED; ticks(20);
+    t = tlm();
+    ASSERT_TRUE(t.state & TLM_STATE_STANDSTILL, "встали");
+    ASSERT_EQ(0, t.state & TLM_STATE_OUTPUTS_ON, "драйверы в STOP");
+    ASSERT_EQ(0, t.state & TLM_STATE_MOTOR_POWER, "после E-STOP на стоянке реле выключены");
+
+    send(CMD_ESTOP_RELEASE, NULL, 0); settle();
+    set_lever(PANEL_BIT_R);
+    int seen_hold = 0;
+    for (int i = 0; i < 60; i++) {
+        ticks(1);
+        if (tlm().state & TLM_STATE_DIR_HOLD) seen_hold = 1;
+    }
+    t = tlm();
+    ASSERT_EQ(LEVER_R, t.lever_link & TLM_LEVER_MASK, "рычаг — R");
+    ASSERT_EQ(DRIVE_MODE_REVERSE, t.drive_mode, "режим — Reverse");
+    ASSERT_TRUE(t.state & TLM_STATE_REVERSE, "направление «назад» защёлкнуто");
+    ASSERT_EQ(1, seen_hold, "пауза смены направления была видна");
+    ASSERT_EQ(0, t.state & TLM_STATE_DIR_HOLD, "и кончилась");
+}
+
+/* Связь, запись настроек, счётчики */
+void test_telemetry_link_save_and_counters(void) {
+    printf("--- test_telemetry_link_save_and_counters ---\n");
+    power_on(10, 10);
+    settle();
+    uint8_t remote = 0x01;
+    send(CMD_LINK_STATUS, &remote, 1); ticks(1);
+    telemetry_packet_t t = tlm();
+    ASSERT_EQ(LINK_PEER_ALIVE, peer_of(&t), "пульт на связи");
+    ASSERT_TRUE(t.lever_link & TLM_LINK_REMOTE, "телефон подключён");
+    ticks(60);                                    /* 600 мс тишины */
+    t = tlm();
+    ASSERT_EQ(LINK_PEER_LOST, peer_of(&t), "пульт замолчал дольше 500 мс");
+    ASSERT_TRUE(t.faults & CONTROL_FAULT_LINK_LOST, "и бит faults");
+
+    send(CMD_SAVE_SETTINGS, NULL, 0); ticks(1);
+    ASSERT_TRUE(tlm().state & TLM_STATE_SAVING, "SAVE: запись идёт в фоне");
+    ticks(400);
+    ASSERT_EQ(0, tlm().state & TLM_STATE_SAVING, "запись кончилась");
+
+    uint8_t junk[] = { 0x00, 0x03, 0x11, 0x22, 0x00 };   /* короче минимума */
+    for (unsigned i = 0; i < sizeof(junk); i++) rx[rx_len++] = junk[i];
+    send(CMD_PING, NULL, 0);                      /* ответ не влезет: кольцо полно */
+    tx_full = 1;
+    tick_ms = 35; ticks(1); tick_ms = 10;
+    tx_full = 0;
+    enc_pulses[ENCODER_LEFT] = 45; enc_pulses[ENCODER_RIGHT] = 44;
+    ticks(10);                                    /* svc_speed_update раз в 100 мс */
+    pca_dead = 1; ticks(10); pca_dead = 0;
+    t = tlm();
+    ASSERT_EQ(1, t.rx_bad_frames, "битый кадр посчитан");
+    ASSERT_EQ(1, t.tx_dropped, "потерянный кадр PONG посчитан протоколом");
+    ASSERT_EQ(1, t.late_steps, "такт 35 мс — опоздание");
+    ASSERT_EQ(35, t.longest_step_ms, "самый длинный — 35 мс");
+    ASSERT_EQ(45, t.pulses_l, "импульсы левого");
+    ASSERT_EQ(44, t.pulses_r, "импульсы правого");
+    ASSERT_TRUE(t.pca9535_faults > 0, "отказы PCA9535 посчитаны");
+    ASSERT_EQ(PCA9535_LINK_FAULT, (t.sensors & TLM_SENSORS_PCA_MASK) >> TLM_SENSORS_PCA_SHIFT,
+              "последний обмен не удался");
+}
+
+/* Источник настроек после перезагрузки: записанный блок — LOADED,
+   поле вне границ — заменено, и это видно */
+void test_telemetry_settings_source(void) {
+    printf("--- test_telemetry_settings_source ---\n");
+    power_on(10, 10);
+    settle();
+    send(CMD_SAVE_SETTINGS, NULL, 0); ticks(400);
+    ASSERT_TRUE(acked(CMD_SAVE_SETTINGS), "SAVE подтверждён");
+    reset_cause_mock = HAL_RESET_EXTERNAL | HAL_RESET_RAM_KEPT;
+    mcu_reset();
+    telemetry_packet_t t = tlm();
+    ASSERT_EQ(SETTINGS_SRC_LOADED, t.settings_source & TLM_SETTINGS_SRC_MASK, "блок принят");
+    ASSERT_EQ(HAL_RESET_EXTERNAL | HAL_RESET_RAM_KEPT, t.reset_cause,
+              "сброс по DTR: вывод RESET, ОЗУ уцелело");
+
+    /* Портим темп в EEPROM в обход реестра: CRC пересчитывает SAVE.
+       SAVE — только на стоянке, а после сброса она известна не сразу. */
+    settle();
+    cfg_settings_get_mutable()->profiles[DRIVE_MODE_ECO].decel_rate = 1;
+    send(CMD_SAVE_SETTINGS, NULL, 0); ticks(400);
+    ASSERT_TRUE(acked(CMD_SAVE_SETTINGS), "SAVE подтверждён");
+    mcu_reset();
+    t = tlm();
+    ASSERT_EQ(SETTINGS_SRC_LOADED, t.settings_source & TLM_SETTINGS_SRC_MASK, "блок принят");
+    ASSERT_EQ(1, t.settings_source >> TLM_SETTINGS_FIXED_SHIFT, "одно поле заменено");
+    ASSERT_EQ((int)(offsetof(settings_t, profiles) + DRIVE_MODE_ECO * sizeof(drive_profile_t)
+                    + offsetof(drive_profile_t, decel_rate)),
+              t.settings_repaired, "и это decel_rate Eco");
+}
+
+/* Такт управления опоздал. Планировщик обещает «не чаще 10 мс»; такт
+   длиннее двух периодов — пропущенный такт, и рампа в нём режет рост
+   (SVC_RAMP_DT_UP_MAX_MS, ADR-0037). Телеметрия v4 показывает, сколько
+   таких тактов было с включения и какой самый длинный: перегрузка цикла
+   должна быть видна, а не угадываться по поведению машины. */
+void test_late_steps_counted(void) {
+    printf("--- test_late_steps_counted ---\n");
+    power_on(0, 0);
+    ticks(100);
+    ASSERT_EQ(0, app_control_late_steps(), "такты по 10 мс: опозданий нет");
+    ASSERT_EQ(10, app_control_longest_step_ms(), "самый длинный такт 10 мс");
+
+    tick_ms = 20; ticks(1);
+    ASSERT_EQ(0, app_control_late_steps(), "20 мс: рампа рост ещё не режет, не опоздание");
+    tick_ms = 21; ticks(1);
+    ASSERT_EQ(1, app_control_late_steps(), "21 мс: пропущен такт");
+    ASSERT_EQ(21, app_control_longest_step_ms(), "самый длинный 21 мс");
+    tick_ms = 400; ticks(1);
+    ASSERT_EQ(2, app_control_late_steps(), "400 мс: ещё одно опоздание");
+    ASSERT_EQ(255, app_control_longest_step_ms(), "длиннее 255 мс показывается как 255");
+    tick_ms = 10; ticks(10);
+    ASSERT_EQ(2, app_control_late_steps(), "счётчик сам не обнуляется");
+    ASSERT_EQ(255, app_control_longest_step_ms(), "максимум тоже");
+
+    mcu_reset();
+    ticks(1);
+    ASSERT_EQ(0, app_control_late_steps(), "после сброса MCU счёт с нуля");
+    ASSERT_EQ(10, app_control_longest_step_ms(), "и максимум тоже");
+}
+
+/* ====================================================================
+ *  Реле питания моторов (решение владельца 06.12.2026, ADR-0039)
+ * ==================================================================== */
+
+#define MOTOR_RELAYS (PCA9535_OUT_RELAY_LEFT | PCA9535_OUT_RELAY_RIGHT)
+
+void test_motor_relays_follow_supervisor(void) {
+    printf("--- test_motor_relays_follow_supervisor ---\n");
+    /* Пока супервизор не разрешил ехать, у моторов нет питания: полный
+       газ от молчащего MCU (AUDIT H-1) на этом отрезке безвреден. */
+    power_on(900, 10);                 /* газ в полу при включении */
+    ticks(100);
+    ASSERT_EQ(0, relays(), "газ в полу при включении — реле выключены");
+
+    adc[ANALOG_PEDAL_GAS] = 10; ticks(50);   /* фильтр спадает, потом 0,2 с покоя */
+    ASSERT_EQ(SAFETY_DRIVE, svc_safety_get_state(), "блокировка снята");
+    ASSERT_EQ(MOTOR_RELAYS, relays(), "блокировка снята — реле моторов включены");
+    ASSERT_EQ(0, relays() & PCA9535_OUT_RELAY_EPS, "реле руля выключено: усилителя руля нет");
+
+    /* E-STOP на ходу: реле держатся, пока ШИМ спадает и колёса крутятся,
+       — разрыв под током жжёт контакты; на стоянке — выключаются. */
+    adc[ANALOG_PEDAL_GAS] = 900; enc_mode = ENC_MOVING; ticks(200);
+    send(CMD_EMERGENCY_STOP, NULL, 0); ticks(50);
+    ASSERT_EQ(0, pwm_out, "E-STOP: ШИМ ноль");
+    ASSERT_EQ(MOTOR_RELAYS, relays(), "колёса ещё крутятся — реле держатся");
+    enc_mode = ENC_STOPPED; ticks(20);
+    ASSERT_EQ(0, relays(), "E-STOP и стоянка — питание моторов снято");
+
+    /* Снятие E-STOP: только при отпущенном газе, затем блокировка старта */
+    adc[ANALOG_PEDAL_GAS] = 10; ticks(50);
+    tx_len = 0;
+    send(CMD_ESTOP_RELEASE, NULL, 0); ticks(1);
+    ASSERT_TRUE(acked(CMD_ESTOP_RELEASE), "E-STOP снят");
+    /* Газ отпущен уже 0,5 с — дольше сторожа, поэтому «ехать» разрешено
+       в том же такте (ADR-0030), и питание моторов возвращается сразу. */
+    ASSERT_EQ(SAFETY_DRIVE, svc_safety_get_state(), "газ отпущен давно — сразу «ехать»");
+    ASSERT_EQ(MOTOR_RELAYS, relays(), "и реле моторов снова включены");
+}
+
+/* ====================================================================
+ *  Потеря связи с пультом (ADR-0006, решение владельца 06.12.2026)
+ * ==================================================================== */
+
+/** n тактов; пульт шлёт LINK_STATUS каждые 200 мс, а при газе > 0 —
+    ещё и виртуальный газ каждые 100 мс, как удерживаемую команду */
+static void ticks_with_peer(int n, uint8_t flags, uint16_t vgas) {
+    for (int i = 0; i < n; i++) {
+        if (i % 20 == 0) { uint8_t f = flags; send(CMD_LINK_STATUS, &f, 1); }
+        if (vgas && i % 10 == 0) {
+            uint8_t g[2] = { (uint8_t)vgas, (uint8_t)(vgas >> 8) };
+            send(CMD_SET_GAS_VIRTUAL, g, 2);
+        }
+        ticks(1);
+    }
+}
+
+void test_phone_gone_releases_virtual_gas_at_once(void) {
+    printf("--- test_phone_gone_releases_virtual_gas_at_once ---\n");
+    /* Родитель ведёт машину с телефона, и телефон отключился от ESP32.
+       Виртуальный газ снимается в тот же такт, не дожидаясь сторожа
+       педали (200 мс). */
+    power_on(10, 10);
+    settle();
+    ticks_with_peer(100, LINK_STATUS_REMOTE, 900);
+    ASSERT_TRUE(svc_pedals_get_gas_uart() > 0, "виртуальный газ держится");
+    uint8_t f = 0;
+    send(CMD_LINK_STATUS, &f, 1); ticks(1);
+    ASSERT_EQ(0, svc_pedals_get_gas_uart(), "телефон ушёл — виртуальный газ снят в тот же такт");
+}
+
+void test_peer_silent_stop_policy_holds(void) {
+    printf("--- test_peer_silent_stop_policy_holds ---\n");
+    /* Политика STOP: пульт замолчал — машина останавливается и стоит,
+       пока связи нет, даже если ребёнок отпустит и снова нажмёт газ. */
+    power_on(10, 10);
+    uint8_t v = LINK_POLICY_STOP;
+    ASSERT_EQ(PARAM_OK, cfg_settings_set_field((uint16_t)offsetof(settings_t, link_lost_policy), &v, 1),
+              "политика STOP задана");
+    settle();
+    adc[ANALOG_PEDAL_GAS] = 900;
+    ticks_with_peer(200, 0, 0);
+    ASSERT_TRUE(pwm_out > 0, "пульт на связи — едем от физической педали");
+
+    ticks(60);                          /* 0,6 с тишины: больше 500 мс */
+    ASSERT_TRUE(app_control_get_faults() & CONTROL_FAULT_LINK_LOST, "в телеметрии: связь потеряна");
+    ASSERT_EQ(0, app_control_get_target(), "цель — ноль");
+    ticks(300);
+    ASSERT_EQ(0, pwm_out, "машина встала");
+    adc[ANALOG_PEDAL_GAS] = 10; ticks(50);
+    adc[ANALOG_PEDAL_GAS] = 900; ticks(100);
+    ASSERT_EQ(0, pwm_out, "отпустил и нажал газ — стоит, пока связи нет");
+
+    adc[ANALOG_PEDAL_GAS] = 10;
+    ticks_with_peer(50, 0, 0);
+    ASSERT_EQ(0, app_control_get_faults() & CONTROL_FAULT_LINK_LOST, "пульт вернулся");
+    adc[ANALOG_PEDAL_GAS] = 900;
+    ticks_with_peer(100, 0, 0);
+    ASSERT_TRUE(pwm_out > 0, "связь есть, газ был отпущен — снова едем");
+}
+
+void test_link_status_needs_payload(void) {
+    printf("--- test_link_status_needs_payload ---\n");
+    power_on(10, 10);
+    tx_len = 0;
+    send(CMD_LINK_STATUS, NULL, 0); ticks(1);
+    ASSERT_EQ(ERR_BAD_PAYLOAD, last_nack(CMD_LINK_STATUS), "LINK_STATUS без флагов — NACK");
+    tx_len = 0;
+    uint8_t f = LINK_STATUS_REMOTE;
+    send(CMD_LINK_STATUS, &f, 1); ticks(1);
+    ASSERT_TRUE(acked(CMD_LINK_STATUS), "с флагами — ACK");
+}
+
+/* ====================================================================
+ *  Рычаг P / R / 1 / 2 (ADR-0040)
+ * ==================================================================== */
+
+void test_lever_park_stops_and_cuts_power(void) {
+    printf("--- test_lever_park_stops_and_cuts_power ---\n");
+    power_on(10, 10);
+    settle();
+    adc[ANALOG_PEDAL_GAS] = 900; enc_mode = ENC_MOVING; ticks(200);
+    ASSERT_TRUE(pwm_out > 0, "едем в позиции 1");
+    ASSERT_EQ(DRIVE_MODE_ECO, svc_mode_reported(), "режим — Eco");
+    set_lever(PANEL_BIT_P); ticks(20);
+    ASSERT_EQ(0, app_control_get_target(), "P на ходу — цель ноль, хоть газ в полу");
+    ASSERT_EQ(DRIVE_MODE_NEUTRAL, svc_mode_reported(), "в телеметрии — Neutral");
+    ticks(200);
+    ASSERT_EQ(0, pwm_out, "ШИМ сведён к нулю");
+    ASSERT_EQ(MOTOR_RELAYS, relays(), "колёса крутятся — реле держатся");
+    enc_mode = ENC_STOPPED; ticks(20);
+    ASSERT_EQ(0, relays(), "P и стоянка — питание моторов снято");
+
+    /* Из P в 1 с газом в полу — не едем, пока газ не отпущен (ТЗ §6.4) */
+    set_lever(PANEL_BIT_F1); ticks(100);
+    ASSERT_EQ(0, pwm_out, "из P с газом в полу — стоим");
+    ASSERT_EQ(0, relays(), "и питания нет: блокировка старта");
+    adc[ANALOG_PEDAL_GAS] = 10; ticks(50);
+    ASSERT_EQ(MOTOR_RELAYS, relays(), "газ отпущен — питание подано");
+    adc[ANALOG_PEDAL_GAS] = 900; ticks(100);
+    ASSERT_TRUE(pwm_out > 0, "и поехали");
+}
+
+void test_lever_reverse_only_through_stop(void) {
+    printf("--- test_lever_reverse_only_through_stop ---\n");
+    const uint8_t DIR_BOTH = (uint8_t)(BIT(HC595_BIT_DIR_LEFT) | BIT(HC595_BIT_DIR_RIGHT));
+    power_on(10, 10);
+    settle();
+    adc[ANALOG_PEDAL_GAS] = 900; enc_mode = ENC_MOVING; ticks(200);
+    ASSERT_EQ(DRIVE, q595, "вперёд: DIR низкий");
+
+    /* R на ходу, газ в полу: машина тормозит до остановки, DIR не трогается */
+    set_lever(PANEL_BIT_R);
+    int dir_flipped_while_moving = 0;
+    for (int i = 0; i < 300; i++) {
+        ticks(1);
+        if ((q595 & DIR_BOTH) && pwm_out > 0) dir_flipped_while_moving = 1;
+    }
+    ASSERT_EQ(0, dir_flipped_while_moving, "DIR не меняется, пока ШИМ не ноль");
+    ASSERT_EQ(0, pwm_out, "встали");
+    enc_mode = ENC_STOPPED; ticks(30);
+    ASSERT_EQ(DRIVE_MODE_REVERSE, svc_mode_reported(), "режим — Reverse");
+    ASSERT_EQ(0, pwm_out, "газ всё ещё в полу — назад не едем: блокировка");
+
+    adc[ANALOG_PEDAL_GAS] = 10; ticks(50);
+    adc[ANALOG_PEDAL_GAS] = 900; ticks(200);
+    ASSERT_TRUE(pwm_out > 0, "отпустил и нажал — едем назад");
+    ASSERT_EQ(DRIVE | DIR_BOTH, q595, "DIR обоих колёс — назад");
+    ASSERT_TRUE(pwm_out <= 300, "потолок Reverse — 300");
+}
+
+void test_lever_not_wired_stays_parked(void) {
+    printf("--- test_lever_not_wired_stays_parked ---\n");
+    /* Рычаг не подключён: ни одна позиция не выбрана — машина в P.
+       Для стенда без рычага — BOARD_HAS_LEVER 0 (cfg_board.h). */
+    power_on(10, 10);
+    set_lever(-1);
+    settle();
+    adc[ANALOG_PEDAL_GAS] = 900; ticks(200);
+    ASSERT_EQ(0, pwm_out, "газ в полу без рычага — стоим");
+    ASSERT_EQ(LEVER_NONE, svc_mode_lever(), "рычаг: ни одной позиции");
+    ASSERT_EQ(0, relays(), "питание моторов не подано");
 }
 
 int main(void) {
@@ -554,6 +1247,23 @@ int main(void) {
     test_direction_polarity_only_at_standstill();
     test_bench_is_a_held_command();
     test_estop_latch_survives_mcu_reset();
+    test_save_writes_in_background();
+    test_promises_hold_at_registry_floors();
+    test_stop_only_fields_refused_while_moving();
+    test_promises_hold_on_slow_loop();
+    test_motor_relays_follow_supervisor();
+    test_phone_gone_releases_virtual_gas_at_once();
+    test_peer_silent_stop_policy_holds();
+    test_link_status_needs_payload();
+    test_lever_park_stops_and_cuts_power();
+    test_lever_reverse_only_through_stop();
+    test_lever_not_wired_stays_parked();
+    test_late_steps_counted();
+    test_telemetry_layout();
+    test_telemetry_at_power_on();
+    test_telemetry_follows_the_car();
+    test_telemetry_link_save_and_counters();
+    test_telemetry_settings_source();
 
     printf("\n=========================================\n");
     printf("  Results: %d passed, %d failed\n", pass, fail);

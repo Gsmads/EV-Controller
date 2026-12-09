@@ -59,6 +59,7 @@ void hal_nvm_write_byte(uint16_t addr, uint8_t d) {
     if (addr < sizeof(mock_eeprom)) mock_eeprom[addr] = d;
 }
 
+uint8_t hal_nvm_ready(void) { return 1; }
 /* ==== Помощники ==== */
 
 static encoder_channel_t chan(speed_wheel_t w) {
@@ -406,6 +407,41 @@ void test_glitch_count_is_visible(void) {
     ASSERT_EQ(0, svc_speed_get_glitch_count(SPEED_WHEEL_RIGHT), "счётчики раздельные");
 }
 
+/* HARDWARE_BRINGUP П-6: импульсов на оборот колеса. Пометить колесо,
+   провернуть рукой ровно на оборот и прочитать в вебе, на сколько вырос
+   счётчик. Счётчик свой у каждого колеса: одометр складывает оба и делит
+   пополам, по нему отдельное колесо не сосчитать. */
+void test_pulse_counters_per_wheel(void) {
+    printf("--- test_pulse_counters_per_wheel ---\n");
+    setup_clean();
+    ASSERT_EQ(0, svc_speed_get_pulses(SPEED_WHEEL_LEFT), "с включения импульсов нет");
+
+    wheel_spins(SPEED_WHEEL_LEFT, 12500, 45);   /* оборот при 45 имп/об */
+    svc_speed_update();
+    ASSERT_EQ(45, svc_speed_get_pulses(SPEED_WHEEL_LEFT), "левое: 45 за оборот");
+    ASSERT_EQ(0, svc_speed_get_pulses(SPEED_WHEEL_RIGHT), "правое не крутили");
+
+    wheel_spins(SPEED_WHEEL_LEFT, 12500, 3);
+    wheel_spins(SPEED_WHEEL_RIGHT, 12500, 7);
+    svc_speed_update();
+    ASSERT_EQ(48, svc_speed_get_pulses(SPEED_WHEEL_LEFT), "копится между вызовами");
+    ASSERT_EQ(7, svc_speed_get_pulses(SPEED_WHEEL_RIGHT), "у каждого колеса свой счёт");
+
+    /* Счётчик идёт по модулю 65536: разность двух показаний верна и
+       через переход, а насыщение остановило бы счёт навсегда */
+    for (int i = 0; i < 2; i++) {
+        wheel_spins(SPEED_WHEEL_LEFT, 12500, 40000);
+        svc_speed_update();
+    }
+    ASSERT_EQ((48 + 80000) % 65536, svc_speed_get_pulses(SPEED_WHEEL_LEFT),
+              "переход через 65535 — по модулю, а не насыщение");
+
+    svc_speed_reset_odometer();
+    ASSERT_EQ(7, svc_speed_get_pulses(SPEED_WHEEL_RIGHT),
+              "сброс одометра счётчики импульсов не трогает");
+    ASSERT_EQ(0, svc_speed_get_pulses((speed_wheel_t)5), "неверный индекс — ноль");
+}
+
 void test_bad_wheel_index(void) {
     printf("--- test_bad_wheel_index ---\n");
     setup_clean();
@@ -560,6 +596,7 @@ int main(void) {
     test_absurdly_fast_saturates_instead_of_wrapping();
     test_plausible_high_speed_is_not_saturated();
     test_glitch_count_is_visible();
+    test_pulse_counters_per_wheel();
     test_bad_wheel_index();
     test_pulses_per_rev_comes_from_settings();
     test_wheel_diameter_comes_from_settings();

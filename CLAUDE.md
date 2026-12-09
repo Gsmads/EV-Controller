@@ -36,7 +36,7 @@
   `docs/AUDIT.md` §11.
 
 **Документация местами расходится с кодом.** На момент аудита:
-- `docs/PROTOCOL.md` приведён к коду (версия 3.1.0, PR #38): при правке
+- `docs/PROTOCOL.md` приведён к коду (версия 4.0.0, PR #39): при правке
   протокола обновлять тем же изменением;
 - `docs/ARCHITECTURE.md` не содержит слоистой модели педалей (главное решение v2);
 - `docs/ARCHITECTURE.md` перечисляет задачу `wdt_reset`, которой в коде нет.
@@ -52,11 +52,13 @@ PR, либо зафиксируй в `docs/AUDIT.md`. Не оставляй мо
 Четыре слоя, зависимости направлены **только вниз**:
 
 ```
-Application   app_main (планировщик), app_protocol, app_debug
+Application   app_main (планировщик), app_control (такт 100 Гц), app_protocol,
+              app_telemetry, app_debug
      ↓
-Services      svc_pedals, svc_ramp, svc_motor, svc_speed
+Services      svc_pedals, svc_ramp, svc_motor, svc_speed, svc_safety, svc_power,
+              svc_link, svc_mode
      ↓
-Drivers       drv_hc595; drv_pca9535 — заход 2
+Drivers       drv_hc595, drv_pca9535
      ↓
 HAL           hal_gpio, hal_adc, hal_pwm, hal_uart, hal_nvm,
               hal_encoder, hal_system, hal_spi, hal_i2c
@@ -100,7 +102,7 @@ Cross-cutting (доступны с любого слоя): `cfg_board.h`, `cfg_s
 ## 4. Сборка, тесты, проверки
 
 ```bash
-cd tests && make run       # 425 тестов, ~5 секунд, должно быть 0 failed
+cd tests && make run       # 1169 проверок, ~5 секунд, должно быть 0 failed
 cd tests && make clean     # убрать бинарники перед коммитом
 ```
 
@@ -115,7 +117,8 @@ cd firmware && make flash PORT=/dev/ttyUSB0
 тот же: из ядра не берётся ничего, потому что `main()` свой (AUDIT DOC-1).
 
 **Следить за ОЗУ.** Флеша 32 КБ и запас большой, а ОЗУ 2 КБ и занято уже
-44,8 %. `make size` печатает обе цифры, и смотреть надо на вторую.
+52,0 % (из них 128 байт — кольцо передачи UART, `cfg_board.h`). `make size`
+печатает обе цифры, и смотреть надо на вторую.
 
 Веб:
 ```bash
@@ -178,8 +181,9 @@ cd tools/gui && pip install -r requirements.txt && python server.py
   Не чини попутно то, о чём не просили: заметил — запиши в `docs/AUDIT.md`
   или скажи, но не смешивай с текущей задачей.
 - **Не изобретай молчаливых заглушек.** Если значение неизвестно (нет датчика,
-  не реализовано), это отдельное состояние с именем, а не `0`. Сейчас в коде
-  `faults = 0` и `drive_mode = ECO` выдаются за данные — так делать больше нельзя.
+  не реализовано), это отдельное состояние с именем, а не `0`. Раньше в коде
+  `faults = 0` и `drive_mode = ECO` выдавались за данные (исправлено:
+  ADR-0029, ADR-0040) — так делать больше нельзя.
 - **Не отвечай ACK на невыполненное действие.** Если команда не реализована —
   `NACK` с кодом «не реализовано», и веб это показывает.
 - **Сомневаешься в физике или формуле — посчитай.** Запусти расчёт, сверь

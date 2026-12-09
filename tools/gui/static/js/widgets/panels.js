@@ -2,10 +2,11 @@
  * panels.js — статические виджеты левой колонки
  *
  * - SourceIndicator: показывает какие источники активны (physical/uart)
- * - ExternalInputs:  заглушка под PCA9535 кнопки (MVP-3+)
+ * - ExternalInputs:  входы разъёмов панели (PCA9535, порт 1) из телеметрии v4
  * - Lights:          заглушка под ESP32-управление светом (MVP-2+)
  * - CommStats:       статистика связи
  */
+import { PANEL_INPUTS } from '../protocol.js';
 
 export class SourceIndicatorWidget {
   constructor(container, store) {
@@ -50,32 +51,44 @@ export class SourceIndicatorWidget {
 }
 
 
+/**
+ * Входы разъёмов панели как их прочитал PCA9535 (телеметрия v4). Раньше
+ * здесь стояла заглушка с выдуманными «Ignition» и «Eco», которые всегда
+ * горели (CLAUDE.md §7). Замкнутый вход — 0 (PANEL_ACTIVE_LOW), светодиод
+ * горит. Для П-7: повернуть рычаг и посмотреть, какой вход замкнулся.
+ */
 export class ExternalInputsWidget {
-  constructor(container) {
+  constructor(container, store) {
     this.container = container;
+    this.store = store;
     this._build();
-    // MVP-3+: подписаться на телеметрию externalInputs
+    this._unsubscribe = store.subscribe(() => this.render());
+    this.render();
   }
 
   _build() {
-    const inputs = [
-      ['ignition',  'Ignition',  true],
-      ['neutral',   'Neutral',   false],
-      ['handbrake', 'Handbrake', false],
-      ['eco',       'Eco',       true],
-      ['sport',     'Sport',     false],
-      ['reverse',   'Reverse',   false],
-      ['turnL',     'Turn L',    false],
-      ['turnR',     'Turn R',    false],
-    ];
-    this.container.innerHTML = inputs.map(([key, label, on]) => `
-      <div class="input-row ${on ? 'active' : ''}" data-input="${key}">
-        <span class="led ${on ? 'on' : ''}"></span>${label}
+    this.container.innerHTML = PANEL_INPUTS.map(({ bit, label }) => `
+      <div class="input-row" data-input="${bit}">
+        <span class="led"></span>${label}
       </div>
-    `).join('');
+    `).join('') + '<div class="input-row" data-inputs-note></div>';
+    this.$note = this.container.querySelector('[data-inputs-note]');
   }
 
-  destroy() {}
+  render() {
+    const t = this.store.getTelemetry();
+    // Данные свежие, только пока кадр свежий и последний обмен с PCA9535 удался
+    const fresh = t.fresh && t.pcaLink === 1;
+    for (const { bit } of PANEL_INPUTS) {
+      const row = this.container.querySelector(`[data-input="${bit}"]`);
+      const closed = fresh && (t.panelInputs & (1 << bit)) === 0;
+      row.classList.toggle('active', closed);
+      row.querySelector('.led').classList.toggle('on', closed);
+    }
+    this.$note.textContent = fresh ? '' : 'нет данных: PCA9535 не отвечает или телеметрии нет';
+  }
+
+  destroy() { this._unsubscribe?.(); }
 }
 
 

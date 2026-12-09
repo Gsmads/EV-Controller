@@ -36,6 +36,9 @@
 #include "hal_nvm.h"
 #include "hal_uart.h"
 #include "hal_encoder.h"
+#include "hal_i2c.h"
+#include "drv_pca9535.h"
+#include "svc_mode.h"
 #include "cfg_settings.h"
 #include "util_math.h"
 #include "util_crc.h"
@@ -47,58 +50,25 @@
 #include "app_debug.h"
 #include "app_protocol.h"
 #include "app_control.h"
+#include "app_telemetry.h"
 #include "PRINT.h"
 #include "util_rom.h"
 
-#define CONTROL_FREQ_HZ     100
-#define CONTROL_INTERVAL_MS 10
+/* Частоты вызова у рампы больше нет: по ADR-0037 она шагает по фактически
+   прошедшему времени. Интервал — только «не чаще чем»; такт длиннее двух
+   интервалов считается опозданием (app_control_late_steps). */
+#define CONTROL_INTERVAL_MS APP_CONTROL_PERIOD_MS
 /* Частоты вызова у скорости больше нет: по ADR-0023 измерение опирается
    на метки времени импульсов, а не на интервал между вызовами. Такт
    задаёт только свежесть телеметрии. */
 #define SPEED_INTERVAL_MS   100
 #define DEBUG_INTERVAL_MS   200
-
-/* ====================================================================
- *  Телеметрия
- * ==================================================================== */
-
-/**
- * @brief Собрать пакет телеметрии
- *
- * Одна функция на два пути: периодическая отправка (10 Гц) и ответ
- * на GET_TELEMETRY (app_protocol_set_telemetry_source).
- */
-static void fill_telemetry(telemetry_packet_t *t)
-{
-    /* Педали — раздельно по источникам */
-    t->gas_physical   = svc_pedals_get_gas_physical();
-    t->gas_uart       = svc_pedals_get_gas_uart();
-    t->gas_effective  = svc_pedals_get_gas();
-    t->brake_physical = svc_pedals_get_brake_physical();
-    t->brake_uart     = svc_pedals_get_brake_uart();
-    t->brake_effective= svc_pedals_get_brake();
-
-    /* PWM: цель — та, что решил супервизор, а не педаль */
-    t->target_pwm   = app_control_get_target();
-    t->current_pwm  = svc_ramp_get_current();
-    t->pwm_freq_hz  = svc_motor_get_frequency();
-
-    /* Скорость */
-    t->speed_rpm_l   = svc_speed_get_rpm(SPEED_WHEEL_LEFT);
-    t->speed_rpm_r   = svc_speed_get_rpm(SPEED_WHEEL_RIGHT);
-    t->speed_kmh_x10 = svc_speed_get_kmh_x10();
-
-    /* Токи — заглушка до защиты по току (заход 3) */
-    t->current_ma_l = 0;
-    t->current_ma_r = 0;
-
-    /* Статус. Режим — Eco: автомата режимов ещё нет, и машина едет
-       именно по этому профилю (app_control_init). */
-    t->drive_mode        = DRIVE_MODE_ECO;
-    t->uart_active_flags = svc_pedals_get_uart_active_flags();
-    t->faults            = app_control_get_faults();
-    t->uptime_ms         = hal_system_millis();
-}
+/* Сверка PCA9535: сброс микросхемы по питанию возвращает её выводы во
+   входы; за 100 мс сверка настраивает её заново (drv_pca9535.h). */
+#define PCA9535_INTERVAL_MS 100
+/* Опрос рычага P / R / 1 / 2: позиция принимается после двух совпавших
+   отсчётов, то есть за 50–100 мс (ADR-0040) */
+#define LEVER_INTERVAL_MS   50
 
 /* ====================================================================
  *  Задача: скорость + бинарная телеметрия (10 Гц)
@@ -109,7 +79,7 @@ static void task_speed_telemetry(void)
     svc_speed_update();
 
     telemetry_packet_t t;
-    fill_telemetry(&t);
+    app_telemetry_fill(&t);
     app_protocol_send_telemetry(&t);
 }
 
@@ -126,6 +96,33 @@ static void task_debug(void)
         app_control_get_target(),
         svc_ramp_get_current(),
         svc_motor_get_frequency());
+}
+
+/* ====================================================================
+ *  Задача: сверка PCA9535 (10 Гц)
+ *
+ *  Реле задаёт svc_power (ADR-0039). Сверка держит микросхему
+ *  настроенной: после сброса по питанию (AUDIT H-9) она настраивается
+ *  заново в безопасном порядке. Отказы обменов видны в телеметрии v4.
+ * ==================================================================== */
+
+static void task_pca9535(void)
+{
+    (void)drv_pca9535_check();
+}
+
+/* ====================================================================
+ *  Задача: опрос рычага (20 Гц)
+ *
+ *  Непрочитанные входы не выдаются за «ничего не выбрано»: автомат
+ *  режимов получает признак отказа и через 0,3 с переходит в P.
+ * ==================================================================== */
+
+static void task_lever(void)
+{
+    uint8_t bits = 0xFF;
+    uint8_t ok = (drv_pca9535_read_inputs(&bits) == HAL_I2C_OK) ? 1 : 0;
+    svc_mode_lever_sample(bits, ok);
 }
 
 /* ====================================================================
@@ -187,18 +184,27 @@ void setup()
     hal_adc_bind(ANALOG_CURRENT_LEFT,   cfg->adc_ch_current_left);
     hal_adc_bind(ANALOG_STEERING_POS,   cfg->adc_ch_steering_pos);
 
+    /* Расширитель портов: сначала нули в регистр выходов, потом
+       направление — ни одно реле не щёлкает при настройке. Если
+       микросхемы нет, вызов вернёт отказ за доли миллисекунды: ожидания
+       на шине ограничены (hal_i2c.h). */
+    hal_i2c_init();
+    (void)drv_pca9535_init();
+
     svc_motor_init();
     svc_pedals_init();
     svc_speed_init();  /* инициализирует hal_encoder ISR */
-    svc_ramp_init(CONTROL_FREQ_HZ);
+    svc_ramp_init();
     app_protocol_init();
-    app_protocol_set_telemetry_source(fill_telemetry);
+    app_protocol_set_telemetry_source(app_telemetry_fill);
     app_control_init();         /* супервизор: LOCKED до отпускания газа */
 
     app_scheduler_init();
     app_scheduler_add(app_control_step,     CONTROL_INTERVAL_MS);
     app_scheduler_add(task_speed_telemetry, SPEED_INTERVAL_MS);
     app_scheduler_add(task_debug,           DEBUG_INTERVAL_MS);
+    app_scheduler_add(task_pca9535,         PCA9535_INTERVAL_MS);
+    app_scheduler_add(task_lever,           LEVER_INTERVAL_MS);
 
 #if WATCHDOG_ENABLED
     /* Watchdog включается ПОСЛЕ всей инициализации: EEPROM, АЦП и порт
@@ -211,7 +217,7 @@ void setup()
 #endif
 
     app_debug_init();
-    app_debug_msg_P(UTIL_ROM_STR("Protocol v2: layered pedals"));
+    app_debug_msg_P(UTIL_ROM_STR("Protocol 4.0.0: layered pedals"));
 }
 
 void loop()

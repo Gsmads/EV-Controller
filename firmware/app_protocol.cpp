@@ -23,6 +23,7 @@
 #include "svc_safety.h"
 #include "cfg_params.h"
 #include "svc_motor.h"
+#include "svc_link.h"
 #include "util_crc.h"
 #include "util_cobs.h"
 
@@ -47,6 +48,14 @@ static uint8_t  rx_buf[PROTO_MAX_ENCODED];
 static uint8_t  rx_len;
 static uint8_t  rx_too_long;      /* единица обмена уже длиннее кадра */
 static uint16_t rx_bad_frames;
+static uint16_t tx_dropped;     /* кадры протокола, не влезшие в кольцо передачи */
+
+/** Учесть отброшенный кадр. Счётчик замирает на 65535, а не обнуляется:
+    обнулившийся, он показал бы «линия чистая» на самой шумной линии. */
+static void count_bad_frame(void)
+{
+    if (rx_bad_frames != 0xFFFFu) rx_bad_frames++;
+}
 static app_protocol_telemetry_fn telemetry_source = NULL;
 
 /* ====================================================================
@@ -86,7 +95,7 @@ static void send_packet(uint8_t cmd, const uint8_t *payload, uint8_t payload_len
     if (enc < 0) {
         /* Недостижимо: PROTO_MAX_ENCODED посчитан из PROTO_MAX_PACKET с
            учётом прибавки COBS. Молчать всё равно нельзя. */
-        rx_bad_frames++;
+        count_bad_frame();
         return;
     }
     frame[enc + 1] = PROTO_DELIMITER;
@@ -94,7 +103,11 @@ static void send_packet(uint8_t cmd, const uint8_t *payload, uint8_t payload_len
     /* Кадр уходит одним блоком: решение об отбрасывании принимается там,
        где известна его длина (ADR-0016). Побайтовая отправка при нехватке
        места оставила бы в линии обрывок. */
-    (void)hal_uart_write_buf(frame, (uint8_t)(enc + 2));
+    if (!hal_uart_write_buf(frame, (uint8_t)(enc + 2))) {
+        /* Кадр отвергнут целиком (DROP_PACKET). Считаем здесь, а не в HAL:
+           счётчик HAL считает и байты отладочного текста. Замирает на 65535. */
+        if (tx_dropped != 0xFFFFu) tx_dropped++;
+    }
 }
 
 static void send_ack(uint8_t original_cmd)
@@ -152,6 +165,15 @@ static void handle_emergency_stop(void)
     svc_safety_estop();
     svc_pedals_set_uart_gas(0);
     send_ack(CMD_EMERGENCY_STOP);
+}
+
+static void handle_link_status(const uint8_t *payload, uint8_t len)
+{
+    /* Пульт объявляет себя и сообщает, подключён ли к нему телефон
+       (ADR-0006). Шлёт раз в 200 мс и сразу при смене флага. */
+    if (len < 1) { send_nack(CMD_LINK_STATUS, ERR_BAD_PAYLOAD); return; }
+    svc_link_status(payload[0]);
+    send_ack(CMD_LINK_STATUS);
 }
 
 static void handle_estop_release(void)
@@ -236,17 +258,22 @@ static void handle_set_param(const uint8_t *payload, uint8_t len)
     send_ack(CMD_SET_PARAM);
 }
 
+/* ACK на SAVE отправляется, когда фоновая запись завершилась: ACK
+   на невыполненное действие запрещён (CLAUDE.md §7). */
+static uint8_t save_ack_pending;
+
 static void handle_save_settings(void)
 {
-    /* Запись EEPROM идёт в такте управления и длится до 0,7 с: всё это
-       время ШИМ держится, а педали и E-STOP не читаются (AUDIT S-9).
-       Поэтому только на стоянке. */
+    /* Запись идёт в фоне, по байту за такт (ADR-0034), и такт управления
+       больше не замирает (AUDIT S-9). Ограничение «только на стоянке»
+       оставлено: снять его — отдельное решение, а запись на ходу никому
+       не нужна. */
     if (!svc_safety_is_standstill()) {
         send_nack(CMD_SAVE_SETTINGS, ERR_NOT_STOPPED);
         return;
     }
-    cfg_settings_save();
-    send_ack(CMD_SAVE_SETTINGS);
+    cfg_settings_save_start();
+    save_ack_pending = 1;
 }
 
 static void handle_reset_defaults(void)
@@ -296,6 +323,7 @@ static void dispatch_packet(const uint8_t *packet, uint8_t len)
         case CMD_EMERGENCY_STOP:    handle_emergency_stop();                         break;
         case CMD_RELEASE_CTRL:      handle_release_control();                        break;
         case CMD_ESTOP_RELEASE:     handle_estop_release();                          break;
+        case CMD_LINK_STATUS:       handle_link_status(payload, payload_len);       break;
         case CMD_BENCH_OUTPUTS:     handle_bench_outputs(payload, payload_len);     break;
         case CMD_SET_PARAM:         handle_set_param(payload, payload_len);         break;
         case CMD_SAVE_SETTINGS:     handle_save_settings();                          break;
@@ -341,7 +369,7 @@ static void parser_take_unit(void)
 
     /* Минимум осмысленного кадра — команда и две байта CRC */
     if (n < 3) {
-        rx_bad_frames++;
+        count_bad_frame();
         return;
     }
 
@@ -355,10 +383,11 @@ static void parser_take_unit(void)
                             ((uint16_t)rx_buf[body + 1] << 8);
 
     if (crc != crc_received) {
-        rx_bad_frames++;
+        count_bad_frame();
         return;
     }
 
+    svc_link_frame();               /* целый кадр — связь с пультом жива (ADR-0006) */
     dispatch_packet(rx_buf, body);
 }
 
@@ -369,7 +398,7 @@ static void parser_feed(uint8_t byte)
             /* Единица обмена не могла быть кадром: она длиннее любого
                возможного. Разделитель её закрывает — следующий кадр
                начинается с чистого места. */
-            rx_bad_frames++;
+            count_bad_frame();
         } else if (rx_len > 0) {
             parser_take_unit();
         }
@@ -396,6 +425,8 @@ void app_protocol_init(void)
 {
     parser_reset();
     rx_bad_frames = 0;
+    tx_dropped = 0;
+    save_ack_pending = 0;
 }
 
 void app_protocol_set_telemetry_source(app_protocol_telemetry_fn fn)
@@ -408,6 +439,11 @@ uint16_t app_protocol_bad_frames(void)
     return rx_bad_frames;
 }
 
+uint16_t app_protocol_tx_dropped(void)
+{
+    return tx_dropped;
+}
+
 void app_protocol_update(void)
 {
     /* До 16 байт за вызов, чтобы не блокировать */
@@ -416,6 +452,17 @@ void app_protocol_update(void)
         int16_t byte = hal_uart_read();
         if (byte < 0) break;    /* B-2: пустота непредставима в данных */
         parser_feed((uint8_t)byte);
+    }
+
+    /* Фоновое сохранение завершилось — теперь ответ честный: ACK, если
+       память приняла запись, иначе отказ (изношенная ячейка) */
+    if (save_ack_pending && !cfg_settings_save_busy()) {
+        save_ack_pending = 0;
+        if (cfg_settings_save_failed()) {
+            send_nack(CMD_SAVE_SETTINGS, ERR_SAVE_FAILED);
+        } else {
+            send_ack(CMD_SAVE_SETTINGS);
+        }
     }
 }
 

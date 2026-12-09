@@ -28,7 +28,7 @@
  *   Watchdog: если команда не приходит uart_pedal_timeout_ms (200мс) —
  *   виртуальная педаль сбрасывается в 0 автоматически.
  *
- * @version 3.0.0
+ * @version 4.0.0
  */
 #pragma once
 #include <stdint.h>
@@ -39,6 +39,10 @@
 
 #define PROTO_DELIMITER     0x00
 #define PROTO_MAX_PAYLOAD   60
+
+/** Старшая версия протокола: первый байт кадра телеметрии. Мост и ESP32
+    сверяют его и не разбирают кадр другой версии (PROTOCOL.md). */
+#define PROTO_VERSION_MAJOR 4
 
 /* Пакет до кодирования: команда, полезная нагрузка, CRC */
 #define PROTO_MAX_PACKET    (1 + PROTO_MAX_PAYLOAD + 2)   /* 63 */
@@ -56,6 +60,7 @@
 #define CMD_EMERGENCY_STOP     0x04    /* —: мягкая аварийная остановка */
 #define CMD_RELEASE_CTRL       0x05    /* —: сбросить обе UART-педали в 0 */
 #define CMD_ESTOP_RELEASE      0x06    /* —: снять защёлку E-STOP (ADR-0029) */
+#define CMD_LINK_STATUS        0x07    /* uint8 флаги: пульт на связи, бит 0 — телефон подключён (ADR-0006) */
 
 #define CMD_SET_PARAM          0x10    /* u16 offset + u8 size + data */
 #define CMD_SAVE_SETTINGS      0x11    /* —: сохранить в EEPROM */
@@ -84,54 +89,107 @@
 #define ERR_NOT_IMPLEMENTED 0x05
 /** Команда допустима только на стоянке: ШИМ ноль и колёса стоят по
     датчикам скорости; если датчики молчат — не раньше SAFETY_COAST_MS
-    (10 с) после остановки ШИМ (svc_safety_is_standstill). Сохранение
-    блокирует такт управления до 0,7 с, сброс к заводским меняет калибровку
-    педалей (AUDIT S-9, S-12). Стенд отвечает этим кодом, когда E-STOP уже
+    (10 с) после остановки ШИМ (svc_safety_is_standstill). Сброс к
+    заводским меняет калибровку педалей (AUDIT S-12); SAVE оставлен
+    на стоянке по ADR-0030, хотя запись теперь фоновая (ADR-0034). Стенд отвечает этим кодом, когда E-STOP уже
     защёлкнут, но машина ещё не встала. */
 #define ERR_NOT_STOPPED     0x06
 /** Газ нажат: снятие E-STOP сдвинуло бы машину (ADR-0029) */
 #define ERR_GAS_PRESSED     0x07
 /** Команда стенда допустима только при защёлкнутом E-STOP (ADR-0028) */
 #define ERR_NEED_ESTOP      0x08
+/** EEPROM не приняла запись: ячейка не держит значение (износ). Новые
+    значения не сохранены, до выключения действуют настройки в ОЗУ; после
+    перезапуска — прежний блок или умолчания, смотря какие байты успели
+    записаться (cfg_settings_save_failed, AUDIT S-9). */
+#define ERR_SAVE_FAILED     0x09
 
 /* ====================================================================
- *  Структура телеметрии (расширенная v2)
+ *  Структура телеметрии v4 (протокол 4.0.0)
  *
- *  Размер: 36 байт
+ *  Размер: 57 байт. Порядок и смысл полей обязаны совпадать с таблицей
+ *  docs/PROTOCOL.md и с разбором в tools/gui/server.py. Новое поле
+ *  дописывается в конец; перестановка или смена смысла — новая старшая
+ *  версия.
  * ==================================================================== */
 
 typedef struct __attribute__((packed)) {
-    /* Педали — раздельно по источникам */
-    uint16_t gas_physical;       /* Физическая педаль газа (АЦП), 0–1023 */
-    uint16_t gas_uart;           /* Виртуальный газ (UART), 0–1023 */
-    uint16_t gas_effective;      /* После комбинатора, 0–1023 */
-    uint16_t brake_physical;
-    uint16_t brake_uart;
-    uint16_t brake_effective;
+    uint8_t  proto_major;        /*  0: PROTO_VERSION_MAJOR */
+    uint8_t  drive_mode;         /*  1: drive_mode_id_t от рычага; P — Neutral (ADR-0040) */
 
-    /* PWM */
-    uint16_t target_pwm;         /* Целевой PWM (0–1023) */
-    uint16_t current_pwm;        /* Текущий PWM после рампы (0–1023) */
-    uint16_t pwm_freq_hz;        /* Частота ШИМ */
+    /* Педали — раздельно по источникам, 0–1023 */
+    uint16_t gas_physical;       /*  2: физическая педаль газа (АЦП) */
+    uint16_t gas_uart;           /*  4: виртуальный газ (UART) */
+    uint16_t gas_effective;      /*  6: после комбинатора */
+    uint16_t brake_physical;     /*  8 */
+    uint16_t brake_uart;         /* 10 */
+    uint16_t brake_effective;    /* 12 */
 
-    /* Скорость */
-    uint16_t speed_rpm_l;        /* RPM левого колеса */
-    uint16_t speed_rpm_r;        /* RPM правого колеса */
-    uint16_t speed_kmh_x10;      /* км/ч × 10 (XX.X) */
+    /* ШИМ */
+    uint16_t target_pwm;         /* 14: цель, решённая супервизором, 0–1023 */
+    uint16_t current_pwm;        /* 16: после рампы, 0–1023 */
+    uint16_t pwm_freq_hz;        /* 18: настоящая частота таймера */
 
-    /* Токи (заглушка до MVP-3) */
-    uint16_t current_ma_l;
-    uint16_t current_ma_r;
+    /* Скорость: 0 при колесе без данных — смотреть состояние в sensors */
+    uint16_t speed_rpm_l;        /* 20 */
+    uint16_t speed_rpm_r;        /* 22 */
+    uint16_t speed_kmh_x10;      /* 24 */
 
-    /* Статус */
-    uint8_t  drive_mode;         /* drive_mode_id_t */
-    uint8_t  uart_active_flags;  /* bit 0: gas_uart>0, bit 1: brake_uart>0 */
-    uint16_t faults;             /* Биты: 0x0001 E-STOP защёлкнут,
-                                    0x0002 ждём отпускания газа (блокировка
-                                    старта), 0x0004 выходы в режиме стенда.
-                                    См. svc_safety.h, app_control.h */
-    uint32_t uptime_ms;          /* Время работы */
+    /* Токи: TLM_CURRENT_NO_DATA, пока нет защиты по току (AUDIT T-12) */
+    uint16_t current_ma_l;       /* 26 */
+    uint16_t current_ma_r;       /* 28 */
+
+    uint16_t faults;             /* 30: SAFETY_FAULT_*, CONTROL_FAULT_* */
+    uint32_t uptime_ms;          /* 32 */
+
+    /* Состояние целиком (TLM_STATE_*, TLM_LEVER_*, TLM_SENSORS_*) */
+    uint8_t  state;              /* 36: супервизор, стоянка, выходы, реле, направление */
+    uint8_t  lever_link;         /* 37: рычаг, пульт, телефон */
+    uint8_t  sensors;            /* 38: колёса, связь с PCA9535 */
+    uint8_t  panel_inputs;       /* 39: входы порта 1 PCA9535 как прочитаны */
+    uint8_t  reset_cause;        /* 40: HAL_RESET_* */
+    uint8_t  settings_source;    /* 41: settings_source_t и число заменённых полей */
+    uint16_t settings_repaired;  /* 42: смещение первого заменённого поля; 0xFFFF — нет */
+
+    /* Счётчики с включения */
+    uint16_t rx_bad_frames;      /* 44: кадры, отброшенные при разборе */
+    uint16_t tx_dropped;         /* 46: кадры, не влезшие в буфер передачи */
+    uint16_t late_steps;         /* 48: такты управления длиннее 20 мс */
+    uint16_t pca9535_faults;     /* 50: неудачные обмены с PCA9535 */
+    uint16_t pulses_l;           /* 52: импульсы левого колеса, по модулю 65536 */
+    uint16_t pulses_r;           /* 54: импульсы правого колеса */
+    uint8_t  longest_step_ms;    /* 56: самый длинный такт, 255 — и длиннее */
 } telemetry_packet_t;
+
+/** Ток мотора неизвестен: датчика нет или он не читается. Ноль был бы
+    неотличим от «мотор не потребляет» (CLAUDE.md §7, AUDIT T-12). */
+#define TLM_CURRENT_NO_DATA      0xFFFFu
+
+/* Поле state */
+#define TLM_STATE_SAFETY_MASK    0x03u  /**< safety_state_t: 0 LOCKED, 1 DRIVE, 2 ESTOP */
+#define TLM_STATE_STANDSTILL     0x04u  /**< стоянка (svc_safety_is_standstill) */
+#define TLM_STATE_OUTPUTS_ON     0x08u  /**< драйверы колёс разрешены (MOTOR_OUT_DRIVE) */
+#define TLM_STATE_MOTOR_POWER    0x10u  /**< реле питания моторов включены (ADR-0039) */
+#define TLM_STATE_REVERSE        0x20u  /**< защёлкнуто направление «назад» */
+#define TLM_STATE_DIR_HOLD       0x40u  /**< цель ноль: пауза смены направления (ADR-0040) */
+#define TLM_STATE_SAVING         0x80u  /**< идёт фоновая запись настроек (ADR-0034) */
+
+/* Поле lever_link */
+#define TLM_LEVER_MASK           0x07u  /**< lever_pos_t */
+#define TLM_LINK_SHIFT           3      /**< link_peer_t: 0 не было, 1 на связи, 2 замолчал */
+#define TLM_LINK_MASK            0x18u
+#define TLM_LINK_REMOTE          0x20u  /**< к пульту подключён телефон (LINK_STATUS бит 0) */
+
+/* Поле sensors */
+#define TLM_SENSORS_WHEEL_L_MASK 0x03u  /**< speed_state_t левого колеса */
+#define TLM_SENSORS_WHEEL_R_SHIFT 2     /**< speed_state_t правого колеса */
+#define TLM_SENSORS_WHEEL_R_MASK 0x0Cu
+#define TLM_SENSORS_PCA_SHIFT    4      /**< pca9535_link_t */
+#define TLM_SENSORS_PCA_MASK     0x30u
+
+/* Поле settings_source */
+#define TLM_SETTINGS_SRC_MASK    0x0Fu  /**< settings_source_t */
+#define TLM_SETTINGS_FIXED_SHIFT 4      /**< сколько полей заменено, 15 — и больше */
 
 /* ====================================================================
  *  API
@@ -159,12 +217,19 @@ void app_protocol_set_telemetry_source(app_protocol_telemetry_fn fn);
  * Считаются все причины: не раскодировался COBS, кадр короче минимума,
  * не сошлась CRC, единица обмена длиннее максимального кадра. Счётчик
  * не обнуляется — растущее значение означает проблему на линии, и это
- * должно быть видно (CLAUDE.md §7).
- *
- * Пока доступен только изнутри прошивки: вывод его в телеметрию — это
- * правка формата пакета и идёт вместе с остальными счётчиками.
+ * должно быть видно (CLAUDE.md §7). В телеметрии v4 — rx_bad_frames.
  */
 uint16_t app_protocol_bad_frames(void);
+
+/**
+ * @brief Сколько кадров протокола не влезло в кольцо передачи
+ *
+ * Только кадры: телеметрия, ответы. Счётчик HAL (hal_uart_tx_dropped)
+ * считает отвергнутые блоки, а отладочный текст пишется по байту, и
+ * заставка при старте, не влезшая в кольцо, выглядела бы потерей кадров.
+ * Замирает на 65535. В телеметрии v4 — tx_dropped.
+ */
+uint16_t app_protocol_tx_dropped(void);
 
 /**
  * @brief Обработка входящих байтов (вызывать 100 Гц)

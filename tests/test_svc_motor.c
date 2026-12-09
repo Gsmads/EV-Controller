@@ -64,6 +64,7 @@ void hal_nvm_write(uint16_t a, const uint8_t *b, uint16_t l) { if (a + l <= size
 uint8_t hal_nvm_read_byte(uint16_t a) { return a < sizeof(nvm) ? nvm[a] : 0xFF; }
 void hal_nvm_write_byte(uint16_t a, uint8_t d) { if (a < sizeof(nvm)) nvm[a] = d; }
 
+uint8_t hal_nvm_ready(void) { return 1; }
 static uint32_t now_ms = 1000;
 uint32_t hal_system_millis(void) { return now_ms; }
 
@@ -141,6 +142,36 @@ void test_polarity_latched_only_while_safe(void) {
     svc_motor_apply(MOTOR_OUT_DRIVE, 10);
     ASSERT_EQ(STOP_BOTH | BIT(HC595_BIT_DIR_LEFT) | BIT(HC595_BIT_DIR_RIGHT), hc595,
               "новая полярность — со следующего старта");
+}
+
+void test_reverse_latched_only_while_safe(void) {
+    printf("--- test_reverse_latched_only_while_safe ---\n");
+    /* Назад — тот же уровень DIR, что «вперёд», только наоборот на обоих
+       колёсах. Как и полярность, защёлкивается только на безопасных
+       выходах: ZS-X11H реверсирует без задержки (ADR-0040, ТЗ §6.1). */
+    reset_all();
+    svc_motor_safe_init();
+    svc_motor_init();
+    svc_motor_apply(MOTOR_OUT_DRIVE, 357);
+    svc_motor_set_reverse(1);
+    svc_motor_apply(MOTOR_OUT_DRIVE, 353);
+    ASSERT_EQ(STOP_BOTH, hc595, "на ходу «назад» не защёлкивается");
+    ASSERT_EQ(0, svc_motor_reverse(), "направление прежнее");
+    svc_motor_apply(MOTOR_OUT_SAFE, 0);
+    ASSERT_EQ(1, svc_motor_reverse(), "встали — «назад» защёлкнуто");
+    svc_motor_apply(MOTOR_OUT_DRIVE, 10);
+    ASSERT_EQ(STOP_BOTH | BIT(HC595_BIT_DIR_LEFT) | BIT(HC595_BIT_DIR_RIGHT), hc595,
+              "назад: DIR обоих колёс наоборот");
+    /* С полярностью «левое — высокий» назад: левое низкий, правое высокий */
+    cfg_settings_get_mutable()->motor_fwd_dir_high = MOTOR_FWD_DIR_HIGH_LEFT;
+    svc_motor_apply(MOTOR_OUT_SAFE, 0);
+    svc_motor_apply(MOTOR_OUT_DRIVE, 10);
+    ASSERT_EQ(STOP_BOTH | BIT(HC595_BIT_DIR_RIGHT), hc595, "полярность и «назад» складываются");
+    svc_motor_set_reverse(0);
+    svc_motor_apply(MOTOR_OUT_SAFE, 0);
+    svc_motor_apply(MOTOR_OUT_DRIVE, 10);
+    ASSERT_EQ(STOP_BOTH | BIT(HC595_BIT_DIR_LEFT), hc595, "снова вперёд");
+    cfg_settings_get_mutable()->motor_fwd_dir_high = 0;
 }
 
 void test_drive_pattern_safe_under_block_diagram_mapping(void) {
@@ -311,6 +342,7 @@ int main(void) {
     test_drive_pattern_default();
     test_drive_pattern_polarity();
     test_polarity_latched_only_while_safe();
+    test_reverse_latched_only_while_safe();
     test_drive_pattern_safe_under_block_diagram_mapping();
     test_drive_pattern_by_sheet_layout_for_every_polarity();
     test_apply_drive_orders_595_before_pwm();

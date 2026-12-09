@@ -47,6 +47,30 @@ uint8_t  hal_system_retained_read(uint8_t *value);
 /** Записать байт, переживающий сброс MCU (ADR-0033) */
 void     hal_system_retained_write(uint8_t value);
 
+/* Биты hal_system_reset_cause() */
+#define HAL_RESET_POWER_ON   0x01u  /**< Подача питания */
+#define HAL_RESET_EXTERNAL   0x02u  /**< Вывод RESET: кнопка, DTR от USB-моста */
+#define HAL_RESET_BROWN_OUT  0x04u  /**< Питание провалилось ниже порога BOD */
+#define HAL_RESET_WATCHDOG   0x08u  /**< Аппаратный watchdog */
+#define HAL_RESET_RAM_KEPT   0x10u  /**< ОЗУ пережило сброс: образец .noinit цел (ADR-0033) */
+
+/**
+ * @brief Причина последнего сброса (телеметрия v4)
+ *
+ * Флаги MCU читаются и очищаются в hal_system_init(). Старый загрузчик
+ * Nano их не трогает, и без очистки они копились бы от сброса к сбросу:
+ * флаг подачи питания висел бы до следующего выключения. optiboot 4.4
+ * очищает их сам — тогда флагов нет, и остаётся HAL_RESET_RAM_KEPT: он
+ * отличает подачу питания от любого сброса при любом загрузчике.
+ *
+ * Флагов нет, а ОЗУ уцелело — сброс без аппаратной причины: переход на
+ * нулевой адрес (сбой программы) или загрузчик, очистивший флаги.
+ *
+ * Вызывать после hal_system_init(); значение не меняется до сброса.
+ * @return биты HAL_RESET_*
+ */
+uint8_t  hal_system_reset_cause(void);
+
 /** Включить аппаратный watchdog (8 сек на ATmega328P) */
 void     hal_system_wdt_enable(void);
 
