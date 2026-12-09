@@ -842,12 +842,17 @@ class EVServer:
 
         handler = functools.partial(NoFrameHandler, directory=str(static_dir))
         loop = asyncio.get_event_loop()
-
-        def serve():
-            with http.server.ThreadingHTTPServer((host, port), handler) as httpd:
-                httpd.serve_forever()
-
-        await loop.run_in_executor(None, serve)
+        httpd = http.server.ThreadingHTTPServer((host, port), handler)
+        try:
+            await loop.run_in_executor(None, httpd.serve_forever)
+        finally:
+            # Ctrl+C отменяет эту задачу, но поток с serve_forever() сам не
+            # кончается, и asyncio.run() при выходе ждал бы его вечно
+            # (Python 3.11) или 5 минут (3.12 и новее): мост «висел» после
+            # Ctrl+C. shutdown() останавливает цикл сервера за время его
+            # опроса, до 0,5 с.
+            httpd.shutdown()
+            httpd.server_close()
 
 # ============================================================================
 #  Утилиты
