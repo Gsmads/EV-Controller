@@ -483,6 +483,58 @@ void test_every_descriptor_sane(void) {
     ASSERT_EQ(0, bad_id, "идентификаторы ненулевые и не повторяются");
 }
 
+/* Чтение настроек (решение владельца 09.12.2026, развилка 7): веб строит
+   вкладку настроек сам из ответов прошивки, и новая настройка не требует
+   правки веба. Значит, имя поля отдаёт прошивка — то самое имя из
+   settings_t, чтобы они никогда не разошлись. У полей профиля впереди
+   режим: eco.decel_rate. */
+void test_every_field_has_a_name(void) {
+    printf("--- test_every_field_has_a_name ---\n");
+    fresh();
+    char names[160][CFG_PARAMS_NAME_MAX + 1];
+    uint16_t n = cfg_params_field_count();
+    ASSERT_EQ(1, n <= 160, "поля помещаются в проверку");
+    int empty = 0, dup = 0, too_long = 0, bad_char = 0;
+    for (uint16_t i = 0; i < n; i++) {
+        uint8_t len = cfg_params_field_name(i, names[i], sizeof(names[i]));
+        if (len == 0) empty++;
+        if (len > CFG_PARAMS_NAME_MAX || strlen(names[i]) != len) too_long++;
+        for (uint8_t k = 0; k < len; k++) {
+            char c = names[i][k];
+            if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '.')) bad_char++;
+        }
+        for (uint16_t j = 0; j < i; j++) if (strcmp(names[i], names[j]) == 0) dup++;
+    }
+    ASSERT_EQ(0, empty, "у каждого поля есть имя");
+    ASSERT_EQ(0, dup, "имена не повторяются");
+    ASSERT_EQ(0, too_long, "имена влезают в CFG_PARAMS_NAME_MAX");
+    ASSERT_EQ(0, bad_char, "имена — строчная латиница, цифры, _ и точка");
+
+    /* Эталоны: имя совпадает со смещением поля */
+    int found_gas_min = 0, found_eco_decel = 0, found_failsafe_max = 0;
+    for (uint16_t i = 0; i < n; i++) {
+        param_desc_t d;
+        (void)cfg_params_field(i, &d);
+        if (strcmp(names[i], "pedal_gas_min") == 0)
+            found_gas_min = (d.offset == offsetof(settings_t, pedal_gas_min));
+        if (strcmp(names[i], "eco.decel_rate") == 0)
+            found_eco_decel = (d.offset == offsetof(settings_t, profiles)
+                               + DRIVE_MODE_ECO * sizeof(drive_profile_t)
+                               + offsetof(drive_profile_t, decel_rate));
+        if (strcmp(names[i], "failsafe.brake_rate_max") == 0)
+            found_failsafe_max = (d.offset == offsetof(settings_t, profiles)
+                                  + DRIVE_MODE_FAILSAFE * sizeof(drive_profile_t)
+                                  + offsetof(drive_profile_t, brake_rate_max));
+    }
+    ASSERT_EQ(1, found_gas_min, "pedal_gas_min — на своём смещении");
+    ASSERT_EQ(1, found_eco_decel, "eco.decel_rate — темп спада профиля Eco");
+    ASSERT_EQ(1, found_failsafe_max, "failsafe.brake_rate_max — самое длинное имя");
+
+    char buf[CFG_PARAMS_NAME_MAX + 1];
+    ASSERT_EQ(0, cfg_params_field_name(n, buf, sizeof(buf)), "за последним полем — имени нет");
+    ASSERT_EQ(0, cfg_params_field_name(0, buf, 4), "короткий буфер — отказ, а не обрезанное имя");
+}
+
 int main(void) {
     printf("=========================================\n");
     printf("  cfg_params Unit Tests\n");
@@ -515,6 +567,7 @@ int main(void) {
     test_fields_cover_settings();
     test_registry_lookup();
     test_every_descriptor_sane();
+    test_every_field_has_a_name();
 
     printf("\n=========================================\n");
     printf("  Results: %d passed, %d failed\n", pass, fail);

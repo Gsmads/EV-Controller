@@ -164,6 +164,24 @@ uint16_t cfg_params_field_count(void);
  */
 uint8_t cfg_params_field(uint16_t index, param_desc_t *out);
 
+/** Самое длинное имя поля, без завершающего нуля */
+#define CFG_PARAMS_NAME_MAX  31
+
+/**
+ * @brief Имя поля по порядковому номеру
+ *
+ * Имя — идентификатор поля в settings_t; у полей профиля впереди имя
+ * режима: «pedal_gas_min», «eco.decel_rate». Веб строит вкладку настроек
+ * из имён, которые отдаёт прошивка (развилка 7, решение владельца
+ * 09.12.2026), поэтому новая настройка не требует правки веба.
+ *
+ * @param index Номер 0…cfg_params_field_count()-1
+ * @param buf   Куда положить имя с завершающим нулём
+ * @param size  Размер buf; имя не влезает — отказ, а не обрезанное имя
+ * @return Длина имени; 0 — номера нет или буфер мал
+ */
+uint8_t cfg_params_field_name(uint16_t index, char *buf, uint8_t size);
+
 /**
  * @brief Размер поля в байтах по описанию
  * @param d Описание
