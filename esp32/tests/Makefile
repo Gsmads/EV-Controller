@@ -15,7 +15,7 @@ CORE     := ../core
 FW       := ../../firmware
 INC      := -I$(CORE) -I$(FW)
 
-TESTS := test_nano_frame test_nano_link test_ctl_arbiter
+TESTS := test_nano_frame test_nano_link test_ctl_arbiter test_web_json
 
 .PHONY: all run clean
 
@@ -30,6 +30,9 @@ test_nano_link: test_nano_link.cpp $(CORE)/nano_link.cpp $(CORE)/nano_frame.cpp 
 test_ctl_arbiter: test_ctl_arbiter.cpp $(CORE)/ctl_arbiter.cpp
 	$(CXX) $(CXXFLAGS) $(INC) -o $@ $^
 
+test_web_json: test_web_json.cpp $(CORE)/web_json.cpp
+	$(CXX) $(CXXFLAGS) $(INC) -o $@ $^
+
 # Каждый тест из TESTS запускается: второго списка здесь нет, иначе новый
 # тест можно забыть, и CI будет зелёным, не запуская его.
 run: all
@@ -38,6 +41,8 @@ run: all
 	done
 	@echo ""; echo "=== check_arbiter_vs_bridge ==="
 	@python3 check_arbiter_vs_bridge.py
+	@echo ""; echo "=== check_json_vs_bridge ==="
+	@python3 check_json_vs_bridge.py
 
 clean:
 	rm -f $(TESTS)
