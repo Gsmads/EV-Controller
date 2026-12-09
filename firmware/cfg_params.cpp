@@ -175,6 +175,17 @@ static const param_rom_t UTIL_ROM scalar_params[] = {
     { { 0x0402, S(current_limit_hard_ma), PARAM_U16, UNUSED, 0, CURRENT_MAX_MA }, "current_limit_hard_ma" },
     { { 0x0403, S(current_limit_time_ms), PARAM_U16, PARAM_FLAG_TYPE_MAX | UNUSED, 0, 65535 }, "current_limit_time_ms" },
 
+    /* --- Канал тока (ADR-0045): свойства платы, подбираются на машине.
+       Только замер — на ходу писать можно. Чувствительность ноль — деление
+       на ноль; сверху — предел типа: у датчиков на малые токи она бывает
+       и 400 мВ/А. Напряжения — в пределах опоры АЦП. Связь: край снизу <
+       ноль < край сверху, иначе замеренный ноль лежит за краем канала --- */
+    { { 0x0404, S(current_mv_per_a_x10),   PARAM_U16, PARAM_FLAG_TYPE_MAX, 1, 65535 }, "current_mv_per_a_x10" },
+    { { 0x0405, S(current_zero_mv),        PARAM_U16, PARAM_FLAG_NONE, 0, ADC_REF_MAX_MV }, "current_zero_mv" },
+    { { 0x0406, S(current_zero_window_mv), PARAM_U16, PARAM_FLAG_NONE, 0, ADC_REF_MAX_MV }, "current_zero_window_mv" },
+    { { 0x0407, S(current_min_mv),         PARAM_U16, PARAM_FLAG_NONE, 0, ADC_REF_MAX_MV }, "current_min_mv" },
+    { { 0x0408, S(current_max_mv),         PARAM_U16, PARAM_FLAG_NONE, 0, ADC_REF_MAX_MV }, "current_max_mv" },
+
     /* --- Таймауты связи. uart_timeout_ms — сколько молчит пульт, прежде
        чем связь считается потерянной (ADR-0006). Пульт шлёт LINK_STATUS
        раз в 200 мс: короче двух периодов — ложные потери; сверху —
@@ -219,6 +230,11 @@ static const param_rom_t UTIL_ROM scalar_params[] = {
     { { 0x0A03, S(adc_ch_current_right), PARAM_U8, STOP_ONLY, 0, ADC_CHANNEL_COUNT - 1 }, "adc_ch_current_right" },
     { { 0x0A04, S(adc_ch_current_left),  PARAM_U8, STOP_ONLY, 0, ADC_CHANNEL_COUNT - 1 }, "adc_ch_current_left" },
     { { 0x0A05, S(adc_ch_steering_pos),  PARAM_U8, STOP_ONLY, 0, ADC_CHANNEL_COUNT - 1 }, "adc_ch_steering_pos" },
+    /* Опора АЦП — напряжение AVCC, а AVCC соединена с VCC. ATmega328P на
+       16 МГц работает при VCC 4,5…5,5 В (даташит, «Speed Grades»): за этими
+       пределами опора — не та плата. Действует сразу и только на замер тока
+       (ADR-0045): писать можно и на ходу. */
+    { { 0x0A06, S(adc_ref_mv), PARAM_U16, PARAM_FLAG_NONE, ADC_REF_MIN_MV, ADC_REF_MAX_MV }, "adc_ref_mv" },
 
     /* --- Геометрия колеса и энкодера (ADR-0023) ---
        Нижняя граница 1: ноль импульсов на оборот — деление на ноль, нулевой
@@ -371,6 +387,12 @@ uint8_t cfg_params_check_relations(const settings_t *s)
            пол к нему не относится. */
         if (p->max_pwm > 0 && s->motor_deadzone > p->max_pwm) return PARAM_RELATION;
     }
+
+    /* Канал тока (ADR-0045): ноль датчика внутри линейного участка. Иначе
+       замеренный на стоянке ноль сам лежит за краем канала, и каждый кадр
+       был бы оценкой «не меньше» вокруг нуля. */
+    if (!(s->current_min_mv < s->current_zero_mv && s->current_zero_mv < s->current_max_mv))
+        return PARAM_RELATION;
 
     /* Карта каналов: два сигнала на одном входе (ADR-0009). */
     if (cfg_settings_validate_adc(s) != ADC_MAP_OK) return PARAM_RELATION;

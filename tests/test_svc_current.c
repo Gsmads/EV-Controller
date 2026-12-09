@@ -16,13 +16,18 @@
  *   103 → 503 мВ, край датчика (500 мВ, −20 А) → «не меньше −19971 мА»
  * Окно нуля 2500 ± 300 мВ: 450,6…573,4 отсчёта, то есть 451…573.
  *
+ * Это умолчания. Опора, чувствительность, ноль, окно и края канала —
+ * настройки (ADR-0045): их точки — в test_settings_drive_conversion.
+ *
  * Компиляция: см. tests/Makefile
  */
 #include <stdio.h>
 #include <string.h>
+#include <stddef.h>
 #include "../firmware/svc_current.h"
 #include "../firmware/hal_adc.h"
 #include "../firmware/cfg_board.h"
+#include "../firmware/cfg_settings.h"
 
 static int pass = 0, fail = 0;
 #define ASSERT_EQ(a, b, msg) do { if ((a)==(b)) pass++; else { printf("  FAIL: %s (exp=%d got=%d)\n", msg, (int)(a), (int)(b)); fail++; } } while(0)
@@ -36,6 +41,22 @@ uint16_t hal_adc_read_signal(analog_signal_t s) {
     reads[s]++;
     return adc[s];
 }
+
+/* ==== Мок EEPROM: настройки канала живут в cfg_settings ==== */
+
+static uint8_t nvm[1024];
+void hal_nvm_read(uint16_t a, uint8_t *b, uint16_t l) { if (a + l <= sizeof(nvm)) memcpy(b, nvm + a, l); }
+void hal_nvm_write(uint16_t a, const uint8_t *b, uint16_t l) { if (a + l <= sizeof(nvm)) memcpy(nvm + a, b, l); }
+uint8_t hal_nvm_read_byte(uint16_t a) { return a < sizeof(nvm) ? nvm[a] : 0xFF; }
+void hal_nvm_write_byte(uint16_t a, uint8_t d) { if (a < sizeof(nvm)) nvm[a] = d; }
+uint8_t hal_nvm_ready(void) { return 1; }
+
+/** Записать настройку канала так же, как её запишет веб */
+static int set16(uint16_t offset, uint16_t v) {
+    uint8_t b[2] = { (uint8_t)v, (uint8_t)(v >> 8) };
+    return cfg_settings_set_field(offset, b, 2);
+}
+#define SET(field, v) ASSERT_EQ(0, set16((uint16_t)offsetof(settings_t, field), (v)), "настройка " #field " записана")
 
 static void set_both(uint16_t v) {
     adc[ANALOG_CURRENT_LEFT] = v;
@@ -63,6 +84,8 @@ static current_reading_t one(current_motor_t m, uint16_t v) {
 static void reset(void) {
     memset(adc, 0, sizeof(adc));
     memset(reads, 0, sizeof(reads));
+    memset(nvm, 0xFF, sizeof(nvm));
+    cfg_settings_init();                   /* чистая EEPROM — умолчания */
     svc_current_init();
 }
 
@@ -278,6 +301,73 @@ void test_two_conversions_per_tick(void) {
               "чужие сигналы не читаются");
 }
 
+/* Параметры канала — настройки (ADR-0045): меняются из веба без
+   перепрошивки и действуют сразу. Эталоны посчитаны вручную. */
+void test_settings_drive_conversion(void) {
+    printf("--- test_settings_drive_conversion ---\n");
+    current_reading_t r;
+
+    /* Питание от USB: опора 4,6 В. 532 при нуле 512: 20 · 4600 / 1024 =
+       89,84 мВ → 898,4 мА */
+    reset(); SET(adc_ref_mv, 4600); zero_at(512);
+    r = one(CURRENT_MOTOR_LEFT, 532);
+    ASSERT_EQ(898, r.ma, "опора 4,6 В: 532 → 898 мА");
+
+    /* ACS712-30A, 66 мВ/А: 97,66 мВ / 66 = 1,4796 А */
+    reset(); SET(current_mv_per_a_x10, 660); zero_at(512);
+    r = one(CURRENT_MOTOR_LEFT, 532);
+    ASSERT_EQ(1480, r.ma, "66 мВ/А: 532 → 1480 мА");
+
+    /* ОУ заменён на rail-to-rail: край 4,5 В — 921,6 отсчёта, то есть
+       921 и выше уже за краем, а 614 — обычное значение */
+    reset(); SET(current_max_mv, 4500); zero_at(512);
+    r = one(CURRENT_MOTOR_LEFT, 614);
+    ASSERT_EQ(CURRENT_MEASURED, r.state, "край 4,5 В: 614 — значение");
+    ASSERT_EQ(4980, r.ma, "614 → 4980 мА");
+    r = one(CURRENT_MOTOR_LEFT, 920);
+    ASSERT_EQ(CURRENT_MEASURED, r.state, "920 — ещё значение");
+    ASSERT_EQ(19922, r.ma, "920 → 19922 мА");
+    r = one(CURRENT_MOTOR_LEFT, 921);
+    ASSERT_EQ(CURRENT_AT_LEAST, r.state, "921 — за краем 4,5 В");
+
+    /* Рельсы АЦП — край при любых настройках: края канала разведены на
+       всю шкалу, а 0 и 1023 всё равно не значения */
+    reset(); SET(current_min_mv, 0); SET(current_max_mv, 5500); zero_at(512);
+    ASSERT_EQ(CURRENT_AT_LEAST, one(CURRENT_MOTOR_LEFT, 1023).state, "1023 — рельс АЦП");
+    ASSERT_EQ(CURRENT_MEASURED, one(CURRENT_MOTOR_LEFT, 1022).state, "1022 — значение");
+    ASSERT_EQ(CURRENT_AT_LEAST, one(CURRENT_MOTOR_LEFT, 0).state, "0 — рельс АЦП");
+    ASSERT_EQ(CURRENT_MEASURED, one(CURRENT_MOTOR_LEFT, 1).state, "1 — значение");
+
+    /* Окно нуля 50 мВ: 2450…2550 мВ — 501,8…522,2 отсчёта, то есть 502…522 */
+    reset(); SET(current_zero_window_mv, 50); zero_at(523);
+    ASSERT_EQ(CURRENT_NO_DATA, svc_current_take(CURRENT_MOTOR_LEFT).state, "окно 50 мВ: 523 — нет данных");
+    reset(); SET(current_zero_window_mv, 50); zero_at(522);
+    ASSERT_EQ(CURRENT_MEASURED, svc_current_take(CURRENT_MOTOR_LEFT).state, "окно 50 мВ: 522 — ноль есть");
+
+    /* Датчик от 3,3 В: ноль 1650 мВ — 337,9 отсчёта, окно 277…399 */
+    reset(); SET(current_zero_mv, 1650); zero_at(338);
+    ASSERT_EQ(CURRENT_MEASURED, svc_current_take(CURRENT_MOTOR_LEFT).state, "ноль 1,65 В: 338 — ноль есть");
+    reset(); SET(current_zero_mv, 1650); zero_at(512);
+    ASSERT_EQ(CURRENT_NO_DATA, svc_current_take(CURRENT_MOTOR_LEFT).state, "ноль 1,65 В: 512 — вне окна");
+
+    /* Датчик 10 мВ/А: 1000 при нуле 512 — 2382,8 мВ, 238 А. В int16 не
+       влезает: «не меньше 32767», а не обрезанное правдоподобное число */
+    reset(); SET(current_mv_per_a_x10, 100); zero_at(512);
+    r = one(CURRENT_MOTOR_LEFT, 1000);
+    ASSERT_EQ(CURRENT_AT_LEAST, r.state, "238 А — оценка");
+    ASSERT_EQ(32767, r.ma, "не меньше 32767 мА");
+    r = one(CURRENT_MOTOR_LEFT, 0);
+    ASSERT_EQ(-32767, r.ma, "в минус — −32767, метка «нет данных» не задета");
+
+    /* Настройка, записанная на ходу, действует со следующего замера */
+    reset(); zero_at(512);
+    r = one(CURRENT_MOTOR_LEFT, 532);
+    ASSERT_EQ(977, r.ma, "до записи — 977 мА");
+    SET(adc_ref_mv, 4600);
+    r = one(CURRENT_MOTOR_LEFT, 532);
+    ASSERT_EQ(898, r.ma, "после записи опоры — 898 мА, без перезапуска");
+}
+
 int main(void) {
     printf("=== test_svc_current ===\n");
     test_no_data_before_zero();
@@ -291,6 +381,7 @@ int main(void) {
     test_take_without_samples();
     test_motors_independent();
     test_two_conversions_per_tick();
+    test_settings_drive_conversion();
     printf("\n=== Results: %d passed, %d failed ===\n", pass, fail);
     return fail ? 1 : 0;
 }

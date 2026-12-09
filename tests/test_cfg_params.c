@@ -553,6 +553,35 @@ void test_every_field_has_a_name(void) {
 }
 
 /* ====================================================================
+ *  Канал тока и опора АЦП (ADR-0045): границы и связи
+ *
+ *  Опора — питание ATmega328P на 16 МГц: 4,5…5,5 В по даташиту, AVCC
+ *  соединена с VCC. Чувствительность ноль — деление на ноль. Ноль датчика
+ *  лежит внутри линейного участка канала: min < ноль < max.
+ * ==================================================================== */
+
+void test_current_channel_bounds(void) {
+    printf("--- test_current_channel_bounds ---\n");
+    fresh();
+    edge_u16(offsetof(settings_t, adc_ref_mv), 4499, 4500, "опора АЦП снизу");
+    edge_u16(offsetof(settings_t, adc_ref_mv), 5501, 5500, "опора АЦП сверху");
+    edge_u16(offsetof(settings_t, current_mv_per_a_x10), 0, 1, "чувствительность");
+    edge_u16(offsetof(settings_t, current_max_mv), 5501, 4500, "край сверху (rail-to-rail — 4,5 В)");
+    ASSERT_EQ(PARAM_OK, set_u16(offsetof(settings_t, current_max_mv), 3000), "край сверху — обратно 3,0 В");
+    ASSERT_EQ(PARAM_RELATION, set_u16(offsetof(settings_t, current_min_mv), 2600),
+              "край снизу выше нуля — связь нарушена");
+    ASSERT_EQ(PARAM_RELATION, set_u16(offsetof(settings_t, current_max_mv), 2400),
+              "край сверху ниже нуля — связь нарушена");
+    ASSERT_EQ(PARAM_RELATION, set_u16(offsetof(settings_t, current_zero_mv), 3000),
+              "ноль на краю — связь нарушена");
+    ASSERT_EQ(PARAM_OK, set_u16(offsetof(settings_t, current_zero_mv), 2600), "ноль внутри — можно");
+    ASSERT_EQ(PARAM_OK, set_u16(offsetof(settings_t, current_zero_window_mv), 50), "окно нуля — можно");
+    param_desc_t d;
+    ASSERT_EQ(1, cfg_params_find_by_offset(offsetof(settings_t, adc_ref_mv), &d), "опора в реестре");
+    ASSERT_EQ(0, d.flags & PARAM_FLAG_REQUIRES_STOP, "меняется и на ходу: это только замер");
+}
+
+/* ====================================================================
  *  W-10, ADR-0044: поля, которые прошивка не читает
  *
  *  Список сверен поиском чтений по firmware/ 09.12.2026. Его же держит
@@ -647,6 +676,7 @@ int main(void) {
     test_registry_lookup();
     test_every_descriptor_sane();
     test_every_field_has_a_name();
+    test_current_channel_bounds();
     test_unused_fields_flagged();
     test_unused_field_write_refused();
 

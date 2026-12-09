@@ -28,7 +28,7 @@
  * ==================================================================== */
 
 #define SETTINGS_MAGIC          0x4556  /* "EV" */
-#define SETTINGS_VERSION        7       /* v7: профили позиций рычага (ADR-0040) */
+#define SETTINGS_VERSION        8       /* v8: канал тока и опора АЦП (ADR-0045) */
 
 /* Биты settings_t.motor_fwd_dir_high */
 #define MOTOR_FWD_DIR_HIGH_LEFT   0x01
@@ -46,6 +46,7 @@
 #define SETTINGS_SIZE_V4        191     /* + каналы АЦП */
 #define SETTINGS_SIZE_V5        195     /* + геометрия колеса и энкодера */
 #define SETTINGS_SIZE_V6        197     /* + политики потери связи */
+#define SETTINGS_SIZE_V7        199     /* + профили позиций рычага */
 
 /** Что делать при потере связи (ADR-0006). Номера хранятся в EEPROM
     и не меняются. */
@@ -233,6 +234,17 @@ typedef struct __attribute__((packed)) {
        который веб записывает в один из трёх профилей. */
     uint8_t  lever_f1_profile;      /**< drive_mode_id_t: DRIVE_MODE_ECO…DRIVE_MODE_SPORT */
     uint8_t  lever_f2_profile;      /**< то же для позиции 2 */
+
+    /* --- Канал тока и опора АЦП (v8), ADR-0045 ---
+       Свойства платы, а не прошивки: владелец подбирает их на машине без
+       перепрошивки (решение 09.12.2026). Умолчания — одноимённые константы
+       cfg_board.h. Читает svc_current (ADR-0043). */
+    uint16_t adc_ref_mv;            /**< Опора АЦП — напряжение AVCC, мВ */
+    uint16_t current_mv_per_a_x10;  /**< Чувствительность датчика тока, 0,1 мВ/А */
+    uint16_t current_zero_mv;       /**< Ноль датчика по паспорту, мВ: середина окна нуля */
+    uint16_t current_zero_window_mv;/**< Замеренный ноль дальше этого от паспортного — датчика нет */
+    uint16_t current_min_mv;        /**< Нижний край линейного участка канала, мВ */
+    uint16_t current_max_mv;        /**< Верхний край: насыщение ОУ, мВ */
 
 } settings_t;
 

@@ -239,6 +239,15 @@ static void fill_defaults(settings_t *s)
        Sport включает родитель, назначив его на позицию из веба --- */
     s->lever_f1_profile = DRIVE_MODE_ECO;
     s->lever_f2_profile = DRIVE_MODE_NORMAL;
+
+    /* --- Канал тока и опора АЦП (v8), ADR-0045: умолчания из cfg_board.h,
+       подбор — на машине (HARDWARE_BRINGUP П-9) --- */
+    s->adc_ref_mv             = (uint16_t)ADC_REF_MV;
+    s->current_mv_per_a_x10   = (uint16_t)(CURRENT_SENSOR_MV_PER_A * 10);
+    s->current_zero_mv        = CURRENT_SENSOR_ZERO_MV;
+    s->current_zero_window_mv = CURRENT_ZERO_WINDOW_MV;
+    s->current_min_mv         = CURRENT_CHANNEL_MIN_MV;
+    s->current_max_mv         = CURRENT_CHANNEL_MAX_MV;
 }
 
 uint8_t cfg_settings_validate_adc(const settings_t *s)
@@ -330,6 +339,7 @@ static uint16_t size_of_version(uint8_t version)
         case 4: return SETTINGS_SIZE_V4;
         case 5: return SETTINGS_SIZE_V5;
         case 6: return SETTINGS_SIZE_V6;
+        case 7: return SETTINGS_SIZE_V7;
         case SETTINGS_VERSION: return sizeof(settings_t);
         default: return 0;
     }

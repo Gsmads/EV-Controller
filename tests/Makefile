@@ -68,7 +68,7 @@ test_svc_link: test_svc_link.c $(FW)/svc_link.cpp $(FW)/cfg_settings.cpp $(FW)/c
 test_svc_mode: test_svc_mode.c $(FW)/svc_mode.cpp $(FW)/cfg_settings.cpp $(FW)/cfg_params.cpp $(FW)/util_crc.cpp $(FW)/util_rom.cpp
 	$(CXX) $(CXXFLAGS) -I$(FW) -o $@ $^
 
-test_svc_current: test_svc_current.c $(FW)/svc_current.cpp
+test_svc_current: test_svc_current.c $(FW)/svc_current.cpp $(FW)/cfg_settings.cpp $(FW)/cfg_params.cpp $(FW)/util_crc.cpp $(FW)/util_rom.cpp
 	$(CXX) $(CXXFLAGS) -I$(FW) -o $@ $^
 
 test_app_protocol: test_app_protocol.c $(FW)/app_protocol.cpp $(FW)/svc_safety.cpp $(FW)/cfg_settings.cpp $(FW)/cfg_params.cpp $(FW)/svc_pedals.cpp $(FW)/svc_speed.cpp $(FW)/util_crc.cpp $(FW)/util_cobs.cpp $(FW)/util_math.cpp $(FW)/util_rom.cpp $(FW)/svc_link.cpp
