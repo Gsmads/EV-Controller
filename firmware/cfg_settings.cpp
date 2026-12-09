@@ -248,6 +248,9 @@ static void fill_defaults(settings_t *s)
     s->current_zero_window_mv = CURRENT_ZERO_WINDOW_MV;
     s->current_min_mv         = CURRENT_CHANNEL_MIN_MV;
     s->current_max_mv         = CURRENT_CHANNEL_MAX_MV;
+
+    /* --- Фильтр дребезга энкодера (v9), ADR-0045 --- */
+    s->encoder_min_period_us  = ENCODER_MIN_PERIOD_US;
 }
 
 uint8_t cfg_settings_validate_adc(const settings_t *s)
@@ -340,6 +343,7 @@ static uint16_t size_of_version(uint8_t version)
         case 5: return SETTINGS_SIZE_V5;
         case 6: return SETTINGS_SIZE_V6;
         case 7: return SETTINGS_SIZE_V7;
+        case 8: return SETTINGS_SIZE_V8;
         case SETTINGS_VERSION: return sizeof(settings_t);
         default: return 0;
     }

@@ -62,6 +62,7 @@ const LABELS = {
   adc_ch_pedal_gas: 'Газ', adc_ch_pedal_brake: 'Тормоз', adc_ch_current_right: 'Ток правого',
   adc_ch_current_left: 'Ток левого', adc_ch_steering_pos: 'Положение руля',
   encoder_pulses_per_rev: 'Импульсов на оборот колеса', wheel_diameter_mm: 'Диаметр колеса, мм',
+  encoder_min_period_us: 'Фильтр помех датчика скорости, мкс (0 — выключен)',
   link_lost_policy: 'Пульт (ESP32) замолчал', remote_lost_policy: 'Телефон отключился от пульта',
   lever_f1_profile: 'Позиция «1»: профиль', lever_f2_profile: 'Позиция «2»: профиль',
 };

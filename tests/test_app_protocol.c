@@ -77,6 +77,7 @@ void     hal_encoder_take(encoder_channel_t c, encoder_sample_t *out) {
     out->period_us = 0; out->last_pulse_us = 0; out->pulses = 0; out->has_period = 0;
 }
 uint16_t hal_encoder_glitch_count(encoder_channel_t c) { (void)c; return 0; }
+void     hal_encoder_set_min_period(uint16_t us) { (void)us; }
 uint32_t hal_system_micros(void) { return mock_millis_value * 1000UL; }
 
 static uint8_t mock_nvm[1024];

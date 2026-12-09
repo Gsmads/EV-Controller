@@ -941,6 +941,10 @@ typedef struct {
 
 static encoder_state_t encoder_state[ENCODER_COUNT];
 
+/* Порог фильтра дребезга (ADR-0045). Пишет основной цикл, читает
+   обработчик фронта: запись — при запрещённых прерываниях. */
+static volatile uint16_t encoder_min_period_us = ENCODER_MIN_PERIOD_US;
+
 /**
  * @brief Общее тело обработчика фронта
  *
@@ -962,7 +966,7 @@ static inline void encoder_pulse(uint8_t ch, uint32_t now)
 
     uint32_t dt = now - e->last_pulse_us;   /* беззнаковая разность переживает переполнение */
 
-    if (dt < ENCODER_MIN_PERIOD_US) {
+    if (dt < encoder_min_period_us) {
         /* Физически невозможный интервал: наводка или дребезг. Фронт не
            считается импульсом вообще - иначе он испортил бы и период,
            и одометр. */
@@ -982,6 +986,17 @@ ISR(INT0_vect) {
 
 ISR(INT1_vect) {
     encoder_pulse(ENCODER_LEFT, hal_system_micros());
+}
+
+void hal_encoder_set_min_period(uint16_t us)
+{
+    /* Пишет только основной цикл, поэтому сравнение без запрета
+       прерываний безопасно; сама запись двух байт — при запрещённых */
+    if (us == encoder_min_period_us) return;
+    uint8_t sreg = SREG;
+    cli();
+    encoder_min_period_us = us;
+    SREG = sreg;
 }
 
 void hal_encoder_init(void)

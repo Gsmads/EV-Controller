@@ -28,7 +28,7 @@
  * ==================================================================== */
 
 #define SETTINGS_MAGIC          0x4556  /* "EV" */
-#define SETTINGS_VERSION        8       /* v8: канал тока и опора АЦП (ADR-0045) */
+#define SETTINGS_VERSION        9       /* v9: фильтр дребезга энкодера (ADR-0045) */
 
 /* Биты settings_t.motor_fwd_dir_high */
 #define MOTOR_FWD_DIR_HIGH_LEFT   0x01
@@ -47,6 +47,7 @@
 #define SETTINGS_SIZE_V5        195     /* + геометрия колеса и энкодера */
 #define SETTINGS_SIZE_V6        197     /* + политики потери связи */
 #define SETTINGS_SIZE_V7        199     /* + профили позиций рычага */
+#define SETTINGS_SIZE_V8        211     /* + канал тока и опора АЦП */
 
 /** Что делать при потере связи (ADR-0006). Номера хранятся в EEPROM
     и не меняются. */
@@ -245,6 +246,12 @@ typedef struct __attribute__((packed)) {
     uint16_t current_zero_window_mv;/**< Замеренный ноль дальше этого от паспортного — датчика нет */
     uint16_t current_min_mv;        /**< Нижний край линейного участка канала, мВ */
     uint16_t current_max_mv;        /**< Верхний край: насыщение ОУ, мВ */
+
+    /* --- Фильтр дребезга энкодера (v9), ADR-0045 ---
+       Фронт раньше этого срока после предыдущего — наводка, а не импульс
+       (ADR-0023). Подбирается по помехам на машине; умолчание —
+       ENCODER_MIN_PERIOD_US из cfg_board.h. */
+    uint16_t encoder_min_period_us;
 
 } settings_t;
 

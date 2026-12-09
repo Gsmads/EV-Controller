@@ -579,6 +579,15 @@ void test_current_channel_bounds(void) {
     param_desc_t d;
     ASSERT_EQ(1, cfg_params_find_by_offset(offsetof(settings_t, adc_ref_mv), &d), "опора в реестре");
     ASSERT_EQ(0, d.flags & PARAM_FLAG_REQUIRES_STOP, "меняется и на ходу: это только замер");
+
+    /* Фильтр энкодера (v9): 0 — фильтр выключен; сверху — предел типа,
+       65,5 мс, и он заведомо меньше порога остановки 500 мс: фильтр не
+       превратит едущее колесо в стоящее */
+    ASSERT_EQ(PARAM_OK, set_u16(offsetof(settings_t, encoder_min_period_us), 0), "фильтр 0 — выключен");
+    ASSERT_EQ(PARAM_OK, set_u16(offsetof(settings_t, encoder_min_period_us), 65535), "предел типа");
+    ASSERT_EQ(1, cfg_params_find_by_offset(offsetof(settings_t, encoder_min_period_us), &d),
+              "фильтр в реестре");
+    ASSERT_EQ(PARAM_FLAG_TYPE_MAX, d.flags & PARAM_FLAG_TYPE_MAX, "верх — предел типа, сужается после замеров");
 }
 
 /* ====================================================================

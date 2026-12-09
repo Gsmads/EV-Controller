@@ -75,6 +75,7 @@ void     hal_encoder_take(encoder_channel_t c, encoder_sample_t *o) {
     o->last_pulse_us = (enc_mode == ENC_MOVING) ? now_ms * 1000UL : 0;
 }
 uint16_t hal_encoder_glitch_count(encoder_channel_t c) { (void)c; return 0; }
+void     hal_encoder_set_min_period(uint16_t us) { (void)us; }
 
 /* EEPROM: запись байта на AVR идёт 3,3 мс. Счётчик записей за такт
    показывает, не застревает ли такт управления в EEPROM (AUDIT S-9). */

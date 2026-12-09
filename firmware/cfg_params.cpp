@@ -244,6 +244,12 @@ static const param_rom_t UTIL_ROM scalar_params[] = {
        на машине. */
     { { 0x0B01, S(encoder_pulses_per_rev), PARAM_U16, PARAM_FLAG_TYPE_MAX, 1, ENCODER_PPR_MAX }, "encoder_pulses_per_rev" },
     { { 0x0B02, S(wheel_diameter_mm),      PARAM_U16, PARAM_FLAG_TYPE_MAX, 1, WHEEL_DIAMETER_MM_MAX }, "wheel_diameter_mm" },
+    /* Фильтр дребезга (ADR-0045): 0 — выключен. Сверху — предел типа,
+       65,5 мс: он меньше половины порога остановки, поэтому фильтр может
+       занизить скорость, но не превратит едущее колесо в стоящее —
+       принятый интервал не длиннее порога плюс период. Сузится после
+       замеров помех на машине. На ходу можно: машиной он не управляет. */
+    { { 0x0B03, S(encoder_min_period_us),  PARAM_U16, PARAM_FLAG_TYPE_MAX, 0, 65535 }, "encoder_min_period_us" },
 
     /* --- Потеря связи (v6), ADR-0006 --- */
     { { 0x0C01, S(link_lost_policy),   PARAM_U8, PARAM_FLAG_NONE, 0, LINK_POLICY_COUNT - 1 }, "link_lost_policy" },

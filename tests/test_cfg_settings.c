@@ -168,7 +168,8 @@ void test_settings_size(void) {
        два байта политик связи. Разъедется — миграция прочтёт не то. */
     ASSERT_EQ(SETTINGS_SIZE_V5 + 2, SETTINGS_SIZE_V6, "v6 = v5 + два байта политик связи");
     ASSERT_EQ(SETTINGS_SIZE_V6 + 2, SETTINGS_SIZE_V7, "v7 = v6 + два байта профилей рычага");
-    ASSERT_EQ(SETTINGS_SIZE_V7 + 12, sz, "v8 = v7 + шесть полей канала тока по два байта");
+    ASSERT_EQ(SETTINGS_SIZE_V7 + 12, SETTINGS_SIZE_V8, "v8 = v7 + шесть полей канала тока по два байта");
+    ASSERT_EQ(SETTINGS_SIZE_V8 + 2, sz, "v9 = v8 + порог фильтра энкодера");
     printf("  INFO: settings_t size = %u bytes\n", sz);
     /* Must fit in EEPROM with header + CRC */
     ASSERT(sz + 4 + 2 <= 1024, "settings + header + crc fits in 1KB EEPROM");
@@ -595,6 +596,7 @@ void test_current_channel_defaults(void) {
     ASSERT_EQ(300, s->current_zero_window_mv, "окно нуля ±0,3 В");
     ASSERT_EQ(500, s->current_min_mv, "край датчика снизу — 0,5 В (−20 А)");
     ASSERT_EQ(3000, s->current_max_mv, "край LM224 сверху — 3,0 В");
+    ASSERT_EQ(200, s->encoder_min_period_us, "фильтр энкодера — 200 мкс (v9)");
 }
 
 /* Блок версии 7 (до канала тока): префикс нынешнего. Настройки владельца
@@ -631,6 +633,7 @@ void test_migration_from_v7(void) {
     ASSERT_EQ(DRIVE_MODE_SPORT, s->lever_f1_profile, "профиль позиции «1» сохранён");
     ASSERT_EQ(5000, s->adc_ref_mv, "опора АЦП — умолчание");
     ASSERT_EQ(3000, s->current_max_mv, "край канала тока — умолчание");
+    ASSERT_EQ(200, s->encoder_min_period_us, "фильтр энкодера — умолчание");
     ASSERT_EQ(0, cfg_settings_repaired_count(), "замен умолчаниями нет");
 }
 
