@@ -1,0 +1,112 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>WiFi машины</title>
+<style>
+  body { font-family: system-ui, sans-serif; margin: 0; padding: 16px; background: #f4f5f7; color: #1d2330; }
+  main { max-width: 480px; margin: 0 auto; }
+  h1 { font-size: 1.3em; margin: 0 0 12px; }
+  section { background: #fff; border-radius: 10px; padding: 14px 16px; margin-bottom: 14px; box-shadow: 0 1px 3px rgba(0,0,0,.08); }
+  h2 { font-size: 1.05em; margin: 0 0 10px; }
+  label { display: block; margin: 8px 0 4px; font-size: .9em; color: #4a5263; }
+  input { width: 100%; box-sizing: border-box; padding: 9px; font-size: 1em; border: 1px solid #c8ccd4; border-radius: 6px; }
+  button { margin-top: 12px; padding: 10px 14px; font-size: 1em; border: 0; border-radius: 6px; background: #2f6fde; color: #fff; }
+  button.danger { background: #c0392b; }
+  dl { display: grid; grid-template-columns: max-content 1fr; gap: 4px 12px; margin: 0; }
+  dt { color: #4a5263; }
+  dd { margin: 0; word-break: break-all; }
+  #msg { min-height: 1.2em; font-weight: 600; }
+  a { color: #2f6fde; }
+</style>
+</head>
+<body>
+<main>
+  <h1>WiFi машины</h1>
+  <p id="msg"></p>
+
+  <section>
+    <h2>Сейчас</h2>
+    <dl id="status"><dt>Режим</dt><dd>…</dd></dl>
+  </section>
+
+  <section>
+    <h2>Домашняя сеть</h2>
+    <p>После сохранения машина перезапустит WiFi и подключится к этой сети.
+       Если сеть не найдётся, машина снова раздаст свою точку доступа.</p>
+    <form id="save">
+      <label for="ssid">Имя сети</label>
+      <input id="ssid" name="ssid" maxlength="32" required>
+      <label for="pass">Пароль</label>
+      <input id="pass" name="pass" type="password" maxlength="64">
+      <button type="submit">Сохранить и подключиться</button>
+    </form>
+    <button id="forget" class="danger">Забыть все сети</button>
+  </section>
+
+  <section>
+    <h2>Пароль точки доступа машины</h2>
+    <form id="ap">
+      <label for="appass">Новый пароль, от 8 до 63 знаков</label>
+      <input id="appass" name="pass" type="password" minlength="8" maxlength="63" required>
+      <button type="submit">Сменить</button>
+    </form>
+  </section>
+
+  <p><a href="/">Пульт</a></p>
+</main>
+<script>
+  const msg = document.getElementById('msg');
+  const MODES = { sta: 'домашняя сеть', ap: 'своя точка доступа', none: 'WiFi выключен' };
+
+  function row(name, value) {
+    const dt = document.createElement('dt');
+    dt.textContent = name;
+    const dd = document.createElement('dd');
+    dd.textContent = value;
+    return [dt, dd];
+  }
+
+  async function load() {
+    try {
+      const r = await fetch('/api/wifi');
+      const s = await r.json();
+      const dl = document.getElementById('status');
+      dl.replaceChildren(
+        ...row('Режим', MODES[s.mode] || s.mode),
+        ...(s.mode === 'sta' ? row('Сеть', s.ssid) : []),
+        ...row('Адрес машины', s.ip || '—'),
+        ...row('Точка доступа', s.ap_ssid),
+        ...row('Сохранённые сети', s.saved.length ? s.saved.join(', ') : 'нет'));
+    } catch (e) {
+      msg.textContent = 'Состояние не получено: ' + e.message;
+    }
+  }
+
+  async function post(fields) {
+    msg.textContent = 'Отправляю…';
+    try {
+      const r = await fetch('/api/wifi', { method: 'POST', body: new URLSearchParams(fields) });
+      const a = await r.json();
+      msg.textContent = a.msg;
+    } catch (e) {
+      msg.textContent = 'Не отправлено: ' + e.message;
+    }
+  }
+
+  document.getElementById('save').addEventListener('submit', (e) => {
+    e.preventDefault();
+    post({ action: 'save', ssid: e.target.ssid.value, pass: e.target.pass.value });
+  });
+  document.getElementById('forget').addEventListener('click', () => {
+    if (confirm('Забыть все сохранённые сети? Машина будет раздавать свою точку доступа.')) post({ action: 'forget' });
+  });
+  document.getElementById('ap').addEventListener('submit', (e) => {
+    e.preventDefault();
+    post({ action: 'ap', pass: e.target.pass.value });
+  });
+  load();
+</script>
+</body>
+</html>

@@ -1,0 +1,19 @@
+# Настройки по умолчанию для прошивки Блока 1 (KC868-A6, ESP32-WROOM, 4 МБ)
+CONFIG_IDF_TARGET="esp32"
+CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y
+
+# Два слота прошивки для обновления по воздуху (ТЗ §3.2), без factory
+CONFIG_PARTITION_TABLE_CUSTOM=y
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.csv"
+
+# Такт планировщика 1 мс: ожидания в задачах моста и UART — единицы миллисекунд
+CONFIG_FREERTOS_HZ=1000
+
+# WebSocket в esp_http_server — вкладки веба говорят с мостом через него
+CONFIG_HTTPD_WS_SUPPORT=y
+# Браузеры шлют длинные заголовки: при 512 байтах — ошибка 431
+CONFIG_HTTPD_MAX_REQ_HDR_LEN=1024
+
+# Два сервера (веб на 80, WebSocket на 8765): 4 + 6 соединений и по два
+# служебных сокета у каждого
+CONFIG_LWIP_MAX_SOCKETS=16

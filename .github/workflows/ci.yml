@@ -99,3 +99,30 @@ jobs:
       - name: Расход флеша и ОЗУ
         working-directory: firmware
         run: make size
+
+  # Прошивка ESP32 (ADR-0047): ESP-IDF в официальном образе Espressif.
+  # Версия закреплена тегом образа — та же, что в esp32/README.md. Железа
+  # здесь нет: шаг доказывает, что оболочка вокруг ядра собирается и
+  # компонуется, а веб вшивается в прошивку.
+  esp32-firmware:
+    name: Прошивка ESP32 (ESP-IDF)
+    runs-on: ubuntu-latest
+    container: espressif/idf:v5.5.3
+    steps:
+      - name: Получить код
+        uses: actions/checkout@v5
+
+      - name: Сборка
+        working-directory: esp32
+        shell: bash
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          . "$IDF_PATH/export.sh" > /dev/null
+          idf.py build
+
+      - name: Расход флеша и ОЗУ
+        working-directory: esp32
+        shell: bash
+        run: |
+          . "$IDF_PATH/export.sh" > /dev/null
+          idf.py size

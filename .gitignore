@@ -46,3 +46,9 @@ Thumbs.db
 
 # Сборка прошивки (firmware/Makefile)
 firmware/build/
+
+# ESP-IDF (esp32/): sdkconfig собирается из sdkconfig.defaults
+esp32/sdkconfig
+esp32/sdkconfig.old
+esp32/managed_components/
+esp32/dependencies.lock
