@@ -463,14 +463,28 @@ class EVServer:
                 await self.broadcast_status('disconnected', str(e))
                 await asyncio.sleep(2)
 
+    def read_available(self) -> bytes:
+        """Первый байт — с ожиданием до таймаута порта, остальное — сколько есть."""
+        ser = self.ser
+        if not ser:
+            return b""
+        first = ser.read(1)
+        if not first:
+            return b""
+        waiting = ser.in_waiting
+        return first + (ser.read(waiting) if waiting else b"")
+
     async def serial_read_loop(self):
         """Фоновая задача: читает Serial, парсит пакеты, рассылает клиентам."""
         await self.open_serial()
         while True:
             try:
-                # Неблокирующее чтение через asyncio
+                # Чтение в отдельном потоке: сколько пришло, не дожидаясь
+                # полных 64 байт. Прежнее read(64) ждало таймаут порта
+                # (50 мс), если кадр был короче, — каждый ответ Nano,
+                # включая ACK на E-STOP, приходил на 50 мс позже.
                 raw = await asyncio.get_event_loop().run_in_executor(
-                    None, lambda: self.ser.read(64) if self.ser else b"")
+                    None, self.read_available)
                 if not raw:
                     await asyncio.sleep(0.01)
                     continue
