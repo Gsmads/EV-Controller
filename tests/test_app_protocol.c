@@ -788,6 +788,61 @@ void test_bench_refusal_names_the_reason(void) {
     ASSERT_EQ(0, bench_on_mock, "режим стенда не включился");
 }
 
+/* Чтение настроек (развилка 7, решение владельца 09.12.2026): по номеру
+   поля — описание из реестра, текущее значение и имя. Веб строит вкладку
+   настроек из этих ответов и не знает раскладку settings_t сам. */
+static uint16_t rd16(const uint8_t *p) { return (uint16_t)(p[0] | (p[1] << 8)); }
+static int32_t  rd32(const uint8_t *p) {
+    return (int32_t)((uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24));
+}
+
+void test_get_param_by_index(void) {
+    printf("--- test_get_param_by_index ---\n");
+    reset_all();
+    uint8_t idx[2] = { 0, 0 };
+    send_cmd(CMD_GET_PARAM, idx, 2);
+    uint8_t pl[64]; uint8_t n = 0;
+    ASSERT_EQ(1, find_response_ex(RSP_PARAM, pl, &n), "ответ RSP_PARAM");
+    param_desc_t d;
+    (void)cfg_params_field(0, &d);
+    char name[CFG_PARAMS_NAME_MAX + 1];
+    uint8_t name_len = cfg_params_field_name(0, name, sizeof(name));
+    ASSERT_EQ(23 + name_len, n, "длина ответа: 23 байта и имя");
+    ASSERT_EQ(0, rd16(pl + 0), "номер поля");
+    ASSERT_EQ((int)cfg_params_field_count(), rd16(pl + 2), "всего полей");
+    ASSERT_EQ(d.id, rd16(pl + 4), "id из реестра");
+    ASSERT_EQ(d.offset, rd16(pl + 6), "смещение в settings_t");
+    ASSERT_EQ(d.type, pl[8], "тип");
+    ASSERT_EQ(d.flags, pl[9], "флаги");
+    ASSERT_EQ(d.min, rd32(pl + 10), "нижняя граница");
+    ASSERT_EQ(d.max, rd32(pl + 14), "верхняя граница");
+    ASSERT_EQ(cfg_settings_get()->pedal_gas_min, rd32(pl + 18), "текущее значение");
+    ASSERT_EQ(name_len, pl[22], "длина имени");
+    ASSERT_EQ(0, memcmp(pl + 23, name, name_len), "имя — как в реестре");
+
+    /* Записали — читается новое значение */
+    uint8_t setp[5] = { (uint8_t)d.offset, (uint8_t)(d.offset >> 8), 2, 42, 0 };
+    send_cmd(CMD_SET_PARAM, setp, 5);
+    send_cmd(CMD_GET_PARAM, idx, 2);
+    (void)find_response_ex(RSP_PARAM, pl, &n);
+    ASSERT_EQ(42, rd32(pl + 18), "после записи читается новое значение");
+
+    /* Поле профиля со знаком: имя с режимом и значение */
+    uint16_t last = (uint16_t)(cfg_params_field_count() - 1);
+    uint8_t lidx[2] = { (uint8_t)last, (uint8_t)(last >> 8) };
+    send_cmd(CMD_GET_PARAM, lidx, 2);
+    ASSERT_EQ(1, find_response_ex(RSP_PARAM, pl, &n), "последнее поле читается");
+    name_len = cfg_params_field_name(last, name, sizeof(name));
+    ASSERT_EQ(0, memcmp(pl + 23, name, name_len), "и его имя с режимом");
+
+    uint16_t past = cfg_params_field_count();
+    uint8_t pidx[2] = { (uint8_t)past, (uint8_t)(past >> 8) };
+    send_cmd(CMD_GET_PARAM, pidx, 2);
+    ASSERT_EQ(ERR_PARAM_RANGE, nack_code_for(CMD_GET_PARAM), "за последним полем — NACK 0x04");
+    send_cmd(CMD_GET_PARAM, idx, 1);
+    ASSERT_EQ(ERR_BAD_PAYLOAD, nack_code_for(CMD_GET_PARAM), "без номера — NACK 0x02");
+}
+
 static void fake_telemetry(telemetry_packet_t *t) {
     memset(t, 0, sizeof(*t));
     t->faults = 0x0001;
@@ -848,6 +903,7 @@ int main(void) {
     test_bench_only_under_estop();
     test_bench_refusal_names_the_reason();
     test_get_telemetry();
+    test_get_param_by_index();
 
     printf("\n=========================================\n");
     printf("  Results: %d passed, %d failed\n", pass, fail);

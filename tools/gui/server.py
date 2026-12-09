@@ -82,6 +82,7 @@ CMD_SET_PARAM          = 0x10
 CMD_SAVE_SETTINGS      = 0x11
 CMD_RESET_DEFAULTS     = 0x12
 CMD_RESET_ODOMETER     = 0x13
+CMD_GET_PARAM          = 0x14
 CMD_GET_TELEMETRY      = 0x20
 CMD_SET_TELEM_RATE     = 0x21
 CMD_PING               = 0xFE
@@ -91,6 +92,13 @@ RSP_ACK       = 0x80
 RSP_NACK      = 0x81
 RSP_TELEMETRY = 0x82
 RSP_PONG      = 0x83
+RSP_PARAM     = 0x84
+
+# Ответ RSP_PARAM (протокол 4.1.0, ADR-0042): номер, всего полей, id,
+# смещение, тип, флаги, min, max, значение, длина имени — 23 байта, затем имя
+PARAM_FMT = "<HHHHBBiiiB"
+PARAM_HEAD = struct.calcsize(PARAM_FMT)
+assert PARAM_HEAD == 23
 
 # Телеметрия v4 (протокол 4.0.0). Раскладка — telemetry_packet_t
 # в app_protocol.h и таблица docs/PROTOCOL.md; little-endian, без выравнивания:
@@ -125,7 +133,7 @@ BLIND_REFUSED_COMMANDS = {'setGasVirtual', 'benchOutputs', 'releaseEstop', 'setP
 CONTROL_COMMANDS = {'setGasVirtual', 'setBrakeVirtual', 'benchOutputs', 'releaseEstop',
                     'releaseControl', 'setParam', 'saveSettings', 'resetDefaults',
                     'resetOdometer', 'setMode', 'setTelemRate'}
-ANYONE_COMMANDS = {'emergencyStop', 'ping', 'getTelemetry'}
+ANYONE_COMMANDS = {'emergencyStop', 'ping', 'getTelemetry', 'getParam'}
 # Отказ моста, а не прошивки: коды 0xF0 и выше прошивка не выдаёт
 BRIDGE_ERR_NOT_CONTROLLER = 0xF1
 # Удерживаемые команды повторяются 10 раз в секунду; отказ на каждую
@@ -145,6 +153,7 @@ COMMAND_MAP = {
     'saveSettings':    CMD_SAVE_SETTINGS,
     'resetDefaults':   CMD_RESET_DEFAULTS,
     'resetOdometer':   CMD_RESET_ODOMETER,
+    'getParam':        CMD_GET_PARAM,
     'getTelemetry':    CMD_GET_TELEMETRY,
     # Прошивка пока отвечает NACK 0x05 «не реализовано»; без строки здесь
     # мост молча выбрасывал команду, и веб не получал вообще ничего
@@ -246,6 +255,22 @@ def build_packet(cmd: int, payload: bytes = b"") -> bytes:
     crc = crc16_ccitt(packet)
     packet += struct.pack("<H", crc)
     return bytes([PROTO_DELIMITER]) + cobs_encode(packet) + bytes([PROTO_DELIMITER])
+
+
+def parse_param(payload: bytes) -> Optional[dict]:
+    """Поле реестра настроек из RSP_PARAM (ADR-0042).
+
+    Веб строит вкладку настроек из этих ответов: имя, тип, флаги и границы
+    отдаёт прошивка, поэтому новая настройка не требует правки веба.
+    """
+    if len(payload) < PARAM_HEAD:
+        return None
+    (index, count, pid, offset, ptype, flags,
+     vmin, vmax, value, name_len) = struct.unpack(PARAM_FMT, payload[:PARAM_HEAD])
+    name = payload[PARAM_HEAD:PARAM_HEAD + name_len].decode('ascii', errors='replace')
+    return {'type': 'param', 'index': index, 'count': count, 'id': pid,
+            'offset': offset, 'ptype': ptype, 'flags': flags,
+            'min': vmin, 'max': vmax, 'value': value, 'name': name}
 
 
 class TelemetryVersionError(ValueError):
@@ -508,6 +533,10 @@ class EVServer:
             await self.broadcast({'type': 'ack', 'cmd': payload[0]})
         elif cmd == RSP_NACK and len(payload) >= 2:
             await self.broadcast({'type': 'nack', 'cmd': payload[0], 'err': payload[1]})
+        elif cmd == RSP_PARAM:
+            param = parse_param(payload)
+            if param:
+                await self.broadcast(param)
         elif cmd == RSP_PONG:
             await self.broadcast({'type': 'pong'})
 
@@ -647,6 +676,9 @@ class EVServer:
             else:
                 data = struct.pack("<I", value & 0xFFFFFFFF)[:size]
             return struct.pack("<HB", offset, size) + data
+
+        if cmd_name == 'getParam':
+            return struct.pack("<H", int(msg.get('index', 0)) & 0xFFFF)
 
         if cmd_name == 'setTelemRate':
             return bytes([int(msg.get('hz', 10)) & 0xFF])

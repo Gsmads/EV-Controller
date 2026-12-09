@@ -28,7 +28,7 @@
  *   Watchdog: если команда не приходит uart_pedal_timeout_ms (200мс) —
  *   виртуальная педаль сбрасывается в 0 автоматически.
  *
- * @version 4.0.0
+ * @version 4.1.0
  */
 #pragma once
 #include <stdint.h>
@@ -66,6 +66,7 @@
 #define CMD_SAVE_SETTINGS      0x11    /* —: сохранить в EEPROM */
 #define CMD_RESET_DEFAULTS     0x12    /* —: сброс к заводским */
 #define CMD_RESET_ODOMETER     0x13    /* —: сброс одометра */
+#define CMD_GET_PARAM          0x14    /* u16 номер поля реестра → RSP_PARAM */
 
 #define CMD_GET_TELEMETRY      0x20    /* —: запрос одного пакета */
 #define CMD_SET_TELEM_RATE     0x21    /* uint8: авто-телеметрия (0=off, 1–50 Гц) */
@@ -77,6 +78,17 @@
 #define RSP_NACK            0x81
 #define RSP_TELEMETRY       0x82
 #define RSP_PONG            0x83
+/**
+ * Поле реестра настроек (ответ на CMD_GET_PARAM, протокол 4.1.0):
+ *   u16 номер, u16 всего полей, u16 id, u16 смещение в settings_t,
+ *   u8 тип (param_type_t), u8 флаги (param_flag_t),
+ *   i32 min, i32 max, i32 текущее значение,
+ *   u8 длина имени, имя (ASCII, без нуля): «pedal_gas_min», «eco.decel_rate».
+ * 23 байта и имя. Веб строит вкладку настроек из этих ответов
+ * (решение владельца 09.12.2026, ADR-0042).
+ */
+#define RSP_PARAM           0x84
+#define RSP_PARAM_HEAD      23
 
 /* --- Коды ошибок --- */
 #define ERR_UNKNOWN_CMD     0x01

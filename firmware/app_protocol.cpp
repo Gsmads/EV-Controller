@@ -225,6 +225,50 @@ static void handle_release_control(void)
     send_ack(CMD_RELEASE_CTRL);
 }
 
+static void put16(uint8_t *p, uint16_t v) { p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8); }
+static void put32(uint8_t *p, int32_t v)
+{
+    uint32_t u = (uint32_t)v;
+    p[0] = (uint8_t)u; p[1] = (uint8_t)(u >> 8); p[2] = (uint8_t)(u >> 16); p[3] = (uint8_t)(u >> 24);
+}
+
+static_assert(RSP_PARAM_HEAD + CFG_PARAMS_NAME_MAX <= PROTO_MAX_PAYLOAD,
+              "ответ RSP_PARAM с самым длинным именем влезает в кадр");
+
+/**
+ * Поле реестра по номеру: описание, текущее значение и имя (ADR-0042).
+ * Только чтение — на ходу тоже можно.
+ */
+static void handle_get_param(const uint8_t *payload, uint8_t len)
+{
+    if (len < 2) { send_nack(CMD_GET_PARAM, ERR_BAD_PAYLOAD); return; }
+    uint16_t index = (uint16_t)payload[0] | ((uint16_t)payload[1] << 8);
+
+    param_desc_t d;
+    if (!cfg_params_field(index, &d)) {
+        send_nack(CMD_GET_PARAM, ERR_PARAM_RANGE);     /* за последним полем */
+        return;
+    }
+    int32_t value = 0;
+    const uint8_t *base = (const uint8_t *)cfg_settings_get();
+    (void)cfg_params_decode(&d, base + d.offset, cfg_params_size(&d), &value);
+
+    uint8_t out[RSP_PARAM_HEAD + CFG_PARAMS_NAME_MAX + 1];
+    put16(&out[0], index);
+    put16(&out[2], cfg_params_field_count());
+    put16(&out[4], d.id);
+    put16(&out[6], d.offset);
+    out[8] = d.type;
+    out[9] = d.flags;
+    put32(&out[10], d.min);
+    put32(&out[14], d.max);
+    put32(&out[18], value);
+    uint8_t name_len = cfg_params_field_name(index, (char *)&out[RSP_PARAM_HEAD],
+                                             (uint8_t)(CFG_PARAMS_NAME_MAX + 1));
+    out[22] = name_len;
+    send_packet(RSP_PARAM, out, (uint8_t)(RSP_PARAM_HEAD + name_len));
+}
+
 static void handle_set_param(const uint8_t *payload, uint8_t len)
 {
     if (len < 4) { send_nack(CMD_SET_PARAM, ERR_BAD_PAYLOAD); return; }
@@ -326,6 +370,7 @@ static void dispatch_packet(const uint8_t *packet, uint8_t len)
         case CMD_LINK_STATUS:       handle_link_status(payload, payload_len);       break;
         case CMD_BENCH_OUTPUTS:     handle_bench_outputs(payload, payload_len);     break;
         case CMD_SET_PARAM:         handle_set_param(payload, payload_len);         break;
+        case CMD_GET_PARAM:         handle_get_param(payload, payload_len);         break;
         case CMD_SAVE_SETTINGS:     handle_save_settings();                          break;
         case CMD_RESET_DEFAULTS:    handle_reset_defaults();                         break;
         case CMD_RESET_ODOMETER:    handle_reset_odometer();                         break;
