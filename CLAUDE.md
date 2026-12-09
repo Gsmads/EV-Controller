@@ -130,6 +130,11 @@ cd tools/gui && pip install -r requirements.txt && python server.py
 # http://localhost:8000
 ```
 
+Ядро прошивки ESP32 (ADR-0046):
+```bash
+cd esp32/tests && make run     # тесты ядра и сверка правил с мостом
+```
+
 ### Требования к тестам
 
 - **Любое изменение в `util_*`, `cfg_*`, `svc_*` сопровождается тестом.**
