@@ -15,7 +15,7 @@ CORE     := ../core
 FW       := ../../firmware
 INC      := -I$(CORE) -I$(FW)
 
-TESTS := test_nano_frame test_nano_link test_ctl_arbiter test_web_json
+TESTS := test_nano_frame test_nano_link test_ctl_arbiter test_web_json test_web_bridge
 
 .PHONY: all run clean
 
@@ -31,6 +31,10 @@ test_ctl_arbiter: test_ctl_arbiter.cpp $(CORE)/ctl_arbiter.cpp
 	$(CXX) $(CXXFLAGS) $(INC) -o $@ $^
 
 test_web_json: test_web_json.cpp $(CORE)/web_json.cpp
+	$(CXX) $(CXXFLAGS) $(INC) -o $@ $^
+
+test_web_bridge: test_web_bridge.cpp $(CORE)/web_bridge.cpp $(CORE)/web_json.cpp $(CORE)/nano_link.cpp \
+                 $(CORE)/ctl_arbiter.cpp $(CORE)/nano_frame.cpp $(FW)/util_cobs.cpp $(FW)/util_crc.cpp
 	$(CXX) $(CXXFLAGS) $(INC) -o $@ $^
 
 # Каждый тест из TESTS запускается: второго списка здесь нет, иначе новый
