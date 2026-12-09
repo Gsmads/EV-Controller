@@ -47,7 +47,7 @@ export class PedalSliderWidget {
     this.keepaliveTimer = null;
     this._build();
     this._wireEvents();
-    this._unsubscribe = store.subscribe(() => this.renderTelemetry());
+    this._unsubscribe = store.subscribe(() => { this.renderTelemetry(); this.renderControl(); });
   }
 
   _build() {
@@ -229,6 +229,30 @@ export class PedalSliderWidget {
     this.lastSendMs = performance.now();
     if (this.kind === 'gas')   this.protocol.setGasVirtual(v);
     if (this.kind === 'brake') this.protocol.setBrakeVirtual(v);
+  }
+
+  /**
+   * Педали — команды управления (ADR-0041): пока управляет другая вкладка,
+   * мост их не пропустит, и ползунок не должен делать вид, что работает.
+   * Остановить машину из любой вкладки можно кнопкой E-STOP.
+   */
+  renderControl() {
+    const { you, held } = this.store.get().control;
+    const locked = held && !you;
+    if (this.$input.disabled !== locked) {
+      this.$input.disabled = locked;
+      this.container.classList.toggle('locked', locked);
+      if (locked) {
+        // Управление ушло к другой вкладке: повтор прекращается, ползунок
+        // в ноль без отправки — мост её всё равно отверг бы, а педаль этой
+        // вкладки снимет сторож Nano через 200 мс
+        this.held = false;
+        this.pointerId = null;
+        this._stopKeepalive();
+        this._cancelDecay();
+        this._setLocal(0);
+      }
+    }
   }
 
   /** Обновить индикаторы physical/uart/effective из телеметрии */

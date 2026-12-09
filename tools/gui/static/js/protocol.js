@@ -25,6 +25,15 @@ export class Protocol {
     this.transport.send({ cmd: 'releaseControl' });
   }
 
+  /**
+   * Взять управление у другой вкладки (ADR-0041). Мост выполняет это сам,
+   * на Nano ничего не уходит. Свободное управление берёт и первая же
+   * команда управления.
+   */
+  takeControl() {
+    return this.transport.send({ cmd: 'takeControl' });
+  }
+
   /** @returns {boolean} false — мост недоступен, команда не ушла */
   emergencyStop() {
     return this.transport.send({ cmd: 'emergencyStop' });
@@ -58,6 +67,11 @@ export class Protocol {
 
   saveSettings() {
     this.transport.send({ cmd: 'saveSettings' });
+  }
+
+  /** Прочитать поле реестра настроек по номеру (ADR-0042): ответ — 'param' */
+  getParam(index) {
+    return this.transport.send({ cmd: 'getParam', index });
   }
 
   resetDefaults() {
@@ -119,6 +133,8 @@ export const NACK_ERROR_NAMES = {
   0x06: 'только на стоянке (без датчиков скорости — через 10 с после остановки)',
   0x07: 'газ нажат — сначала отпустите',
   0x08: 'только под защёлкнутым E-STOP',
+  // 0xF0 и выше — отказы моста, а не прошивки
+  0xF1: 'управляет другая вкладка — нажмите «Взять управление» вверху',
   0x09: 'EEPROM не приняла запись (износ ячейки): новые значения не сохранены, действуют до выключения; после перезапуска — прежние настройки или умолчания (см. «Настройки» в диагностике)',
 };
 
@@ -130,12 +146,12 @@ export const FAULT_BITS = [
   { bit: 0x0008, name: 'ПУЛЬТ МОЛЧИТ' },
 ];
 
-// ---- Телеметрия v4 (протокол 4.0.0): подписи к числам, которые мост
+// ---- Телеметрия v5 (протокол 5.0.0): подписи к числам, которые мост
 // раскладывает из битовых полей кадра. Номера — из app_protocol.h и
 // перечислений сервисов; в прошивке они закреплены static_assert. ----
 
 /** Старшая версия протокола, которую понимает этот веб */
-export const PROTO_VERSION_MAJOR = 4;
+export const PROTO_VERSION_MAJOR = 5;
 
 /** Супервизор (svc_safety.h safety_state_t) */
 export const SAFETY_STATE_NAMES = { 0: 'LOCKED — ждём отпускания газа', 1: 'DRIVE', 2: 'E-STOP' };

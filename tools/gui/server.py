@@ -28,10 +28,12 @@ EV Controller — WebSocket Server
     python server.py --port /dev/ttyUSB0      # явный порт
     python server.py --port COM3              # Windows; скорость 250000 (ADR-0015)
     python server.py --ws-port 8765           # другой порт WebSocket
+    python server.py --log-dir logs           # телеметрия в CSV, файл на запуск
 """
 
 import argparse
 import asyncio
+import csv
 import json
 import logging
 import socket
@@ -82,6 +84,7 @@ CMD_SET_PARAM          = 0x10
 CMD_SAVE_SETTINGS      = 0x11
 CMD_RESET_DEFAULTS     = 0x12
 CMD_RESET_ODOMETER     = 0x13
+CMD_GET_PARAM          = 0x14
 CMD_GET_TELEMETRY      = 0x20
 CMD_SET_TELEM_RATE     = 0x21
 CMD_PING               = 0xFE
@@ -91,29 +94,56 @@ RSP_ACK       = 0x80
 RSP_NACK      = 0x81
 RSP_TELEMETRY = 0x82
 RSP_PONG      = 0x83
+RSP_PARAM     = 0x84
 
-# Телеметрия v4 (протокол 4.0.0). Раскладка — telemetry_packet_t
+# Ответ RSP_PARAM (протокол 4.1.0, ADR-0042): номер, всего полей, id,
+# смещение, тип, флаги, min, max, значение, длина имени — 23 байта, затем имя
+PARAM_FMT = "<HHHHBBiiiB"
+PARAM_HEAD = struct.calcsize(PARAM_FMT)
+assert PARAM_HEAD == 23
+
+# Телеметрия v5 (протокол 5.0.0). Раскладка — telemetry_packet_t
 # в app_protocol.h и таблица docs/PROTOCOL.md; little-endian, без выравнивания:
 #   proto_major, drive_mode                       — 2 × uint8
 #   gas_phys, gas_uart, gas_eff,
 #   brake_phys, brake_uart, brake_eff,
 #   target_pwm, current_pwm, pwm_freq,
-#   rpm_l, rpm_r, kmh_x10, current_ma_l, current_ma_r — 14 × uint16
+#   rpm_l, rpm_r, kmh_x10                         — 12 × uint16
+#   current_ma_l, current_ma_r                    — 2 × int16 (ADR-0043)
 #   faults (uint16), uptime_ms (uint32)
 #   state, lever_link, sensors, panel_inputs,
 #   reset_cause, settings_source                  — 6 × uint8
 #   settings_repaired, rx_bad_frames, tx_dropped,
 #   late_steps, pca9535_faults, pulses_l, pulses_r — 7 × uint16
 #   longest_step_ms                               — uint8
-PROTO_VERSION_MAJOR = 4
-TELEMETRY_FMT = "<BB14HHI6B7HB"
+PROTO_VERSION_MAJOR = 5
+TELEMETRY_FMT = "<BB12H2hHI6B7HB"
 TELEMETRY_SIZE = struct.calcsize(TELEMETRY_FMT)
-assert TELEMETRY_SIZE == 57, "telemetry_packet_t v4 — 57 байт"
+assert TELEMETRY_SIZE == 57, "telemetry_packet_t v5 — 57 байт"
+# Ток неизвестен (TLM_CURRENT_NO_DATA): ноль датчика не замерен или вне окна
+CURRENT_NO_DATA = -32768
 
 # Команды, которые мост не пересылает, пока не может прочитать телеметрию
 # (прошивка другой версии протокола): вслепую нельзя ни ехать, ни снимать
 # E-STOP, ни писать настройки по смещениям, которые могли поменяться.
 BLIND_REFUSED_COMMANDS = {'setGasVirtual', 'benchOutputs', 'releaseEstop', 'setParam'}
+
+# Один управляющий клиент (ADR-0041, ESP32_CONTRACT п. 4). Педали, стенд,
+# снятие E-STOP и запись настроек принимаются только от вкладки, которая
+# держит управление. E-STOP, ping и запрос телеметрии — от любой: остановить
+# машину может каждый, кто её видит. Тормоз — тоже только от управляющей:
+# чужая вкладка, отпуская свой тормоз, слала бы ноль и снимала бы тормоз
+# управляющей до её следующего повтора, а снятие тормоза — отказ в опасную
+# сторону (ADR-0006).
+CONTROL_COMMANDS = {'setGasVirtual', 'setBrakeVirtual', 'benchOutputs', 'releaseEstop',
+                    'releaseControl', 'setParam', 'saveSettings', 'resetDefaults',
+                    'resetOdometer', 'setMode', 'setTelemRate'}
+ANYONE_COMMANDS = {'emergencyStop', 'ping', 'getTelemetry', 'getParam'}
+# Отказ моста, а не прошивки: коды 0xF0 и выше прошивка не выдаёт
+BRIDGE_ERR_NOT_CONTROLLER = 0xF1
+# Удерживаемые команды повторяются 10 раз в секунду; отказ на каждую
+# засыпал бы журнал вкладки — не чаще раза в секунду на команду
+REFUSAL_REPEAT_S = 1.0
 
 # Маппинг JSON-команд (от веба) в CMD-байты
 COMMAND_MAP = {
@@ -128,12 +158,19 @@ COMMAND_MAP = {
     'saveSettings':    CMD_SAVE_SETTINGS,
     'resetDefaults':   CMD_RESET_DEFAULTS,
     'resetOdometer':   CMD_RESET_ODOMETER,
+    'getParam':        CMD_GET_PARAM,
     'getTelemetry':    CMD_GET_TELEMETRY,
     # Прошивка пока отвечает NACK 0x05 «не реализовано»; без строки здесь
     # мост молча выбрасывал команду, и веб не получал вообще ничего
     'setTelemRate':    CMD_SET_TELEM_RATE,
     'ping':            CMD_PING,
 }
+# Каждая команда отнесена к одной из двух групп (ADR-0041): новая команда
+# без решения «кто её может слать» не должна молча стать доступной всем
+assert set(COMMAND_MAP) == CONTROL_COMMANDS | ANYONE_COMMANDS, \
+    "команда моста не отнесена ни к управляющим, ни к доступным всем"
+assert not (CONTROL_COMMANDS & ANYONE_COMMANDS)
+
 
 # ============================================================================
 #  CRC16-CCITT (должна совпадать с util_crc.cpp)
@@ -225,12 +262,28 @@ def build_packet(cmd: int, payload: bytes = b"") -> bytes:
     return bytes([PROTO_DELIMITER]) + cobs_encode(packet) + bytes([PROTO_DELIMITER])
 
 
+def parse_param(payload: bytes) -> Optional[dict]:
+    """Поле реестра настроек из RSP_PARAM (ADR-0042).
+
+    Веб строит вкладку настроек из этих ответов: имя, тип, флаги и границы
+    отдаёт прошивка, поэтому новая настройка не требует правки веба.
+    """
+    if len(payload) < PARAM_HEAD:
+        return None
+    (index, count, pid, offset, ptype, flags,
+     vmin, vmax, value, name_len) = struct.unpack(PARAM_FMT, payload[:PARAM_HEAD])
+    name = payload[PARAM_HEAD:PARAM_HEAD + name_len].decode('ascii', errors='replace')
+    return {'type': 'param', 'index': index, 'count': count, 'id': pid,
+            'offset': offset, 'ptype': ptype, 'flags': flags,
+            'min': vmin, 'max': vmax, 'value': value, 'name': name}
+
+
 class TelemetryVersionError(ValueError):
     """Кадр телеметрии другой версии протокола: разбирать его нельзя."""
 
 
 def parse_telemetry(payload: bytes) -> dict:
-    """Распарсить telemetry_packet_t v4 (57 байт) в JSON-словарь.
+    """Распарсить telemetry_packet_t v5 (57 байт) в JSON-словарь.
 
     Битовые поля раскладываются здесь: браузер о двоичном формате не знает.
     Перечисления (состояние супервизора, рычаг, колёса) остаются числами —
@@ -245,6 +298,8 @@ def parse_telemetry(payload: bytes) -> dict:
             hint = "похоже на протокол 3.x: обновите прошивку"
         elif payload and payload[0] > PROTO_VERSION_MAJOR:
             hint = f"прошивка говорит протоколом {payload[0]}.x: обновите мост"
+        elif payload and payload[0] < PROTO_VERSION_MAJOR:
+            hint = f"прошивка говорит протоколом {payload[0]}.x: обновите прошивку"
         else:
             hint = "кадр не той длины или версии"
         raise TelemetryVersionError(
@@ -276,9 +331,13 @@ def parse_telemetry(payload: bytes) -> dict:
         "speedRpmL":       rpm_l,
         "speedRpmR":       rpm_r,
         "speedKmhX10":     kmh_x10,
-        # 0xFFFF — «нет данных» (TLM_CURRENT_NO_DATA): датчиков тока ещё нет
-        "currentMaL":      None if cur_l == 0xFFFF else cur_l,
-        "currentMaR":      None if cur_r == 0xFFFF else cur_r,
+        # Ток, мА со знаком, среднее за период кадра (ADR-0043). None — нет
+        # данных: ноль датчика не замерен или вне окна. AtLeast — был замер
+        # за краем канала, настоящий ток по модулю не меньше показанного.
+        "currentMaL":      None if cur_l == CURRENT_NO_DATA else cur_l,
+        "currentMaR":      None if cur_r == CURRENT_NO_DATA else cur_r,
+        "currentAtLeastL": cur_l != CURRENT_NO_DATA and bool(sensors & 0x40),
+        "currentAtLeastR": cur_r != CURRENT_NO_DATA and bool(sensors & 0x80),
         "faults":          faults,
         "uptimeMs":        uptime_ms,
         # state (TLM_STATE_*)
@@ -376,19 +435,67 @@ class PacketParser:
 
 
 # ============================================================================
+#  Запись телеметрии в CSV
+# ============================================================================
+
+class TelemetryLog:
+    """Строка CSV на каждый кадр телеметрии — для статистики обкатки.
+
+    Владелец собирается обкатать машину и собрать статистику токов на
+    разных дорогах и в разных режимах, а уже по ней решать про защиту и
+    характер движения (ADR-0043). Файл — на каждый запуск моста, имя по
+    времени: прежняя запись не затирается, а столбцы одного файла не
+    меняются посреди записи.
+
+    Столбцы — поля разобранного кадра в порядке parse_telemetry() и
+    время компьютера первым. «Нет данных» (None) — пустая ячейка, а не
+    ноль; признаки — 0 и 1. Строка уходит на диск сразу: выдернутый USB
+    или упавший мост теряет не больше одного кадра.
+    """
+
+    def __init__(self, directory: Path):
+        directory.mkdir(parents=True, exist_ok=True)
+        name = time.strftime("telemetry-%Y%m%d-%H%M%S.csv")
+        self.path = directory / name
+        self.file = open(self.path, "x", newline="", encoding="utf-8", buffering=1)
+        self.writer = csv.writer(self.file)
+        self.columns = None
+        self.rows = 0
+
+    def write(self, telem: dict):
+        if self.columns is None:
+            self.columns = [k for k in telem if k != "type"]
+            self.writer.writerow(["hostTime"] + self.columns)
+        now = time.time()
+        stamp = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(now))
+        row = [f"{stamp}.{int(now * 1000) % 1000:03d}"]
+        for k in self.columns:
+            v = telem.get(k)
+            row.append("" if v is None else int(v) if isinstance(v, bool) else v)
+        self.writer.writerow(row)
+        self.rows += 1
+
+    def close(self):
+        self.file.close()
+
+
+# ============================================================================
 #  Главный сервер
 # ============================================================================
 
 class EVServer:
-    def __init__(self, port: str, baud: int):
+    def __init__(self, port: str, baud: int, telemetry_log: Optional[TelemetryLog] = None):
         self.port_name = port
         self.baud = baud
+        self.telemetry_log = telemetry_log            # CSV для статистики, если задан
         self.ser: Optional[serial.Serial] = None
         self.parser = PacketParser()
         self.clients: Set[WebSocketServerProtocol] = set()
         self.last_telemetry: Optional[dict] = None
         self.telemetry_error: Optional[str] = None   # последний отказ разбора
         self.refusal_logged = False                   # об отказе пересылки уже сказали
+        self.controller = None                        # вкладка, держащая управление (ADR-0041)
+        self.refused_at = {}                          # (вкладка, команда) -> время отказа
         self.log = logging.getLogger("ev")
 
     # ---- Serial ----
@@ -413,14 +520,28 @@ class EVServer:
                 await self.broadcast_status('disconnected', str(e))
                 await asyncio.sleep(2)
 
+    def read_available(self) -> bytes:
+        """Первый байт — с ожиданием до таймаута порта, остальное — сколько есть."""
+        ser = self.ser
+        if not ser:
+            return b""
+        first = ser.read(1)
+        if not first:
+            return b""
+        waiting = ser.in_waiting
+        return first + (ser.read(waiting) if waiting else b"")
+
     async def serial_read_loop(self):
         """Фоновая задача: читает Serial, парсит пакеты, рассылает клиентам."""
         await self.open_serial()
         while True:
             try:
-                # Неблокирующее чтение через asyncio
+                # Чтение в отдельном потоке: сколько пришло, не дожидаясь
+                # полных 64 байт. Прежнее read(64) ждало таймаут порта
+                # (50 мс), если кадр был короче, — каждый ответ Nano,
+                # включая ACK на E-STOP, приходил на 50 мс позже.
                 raw = await asyncio.get_event_loop().run_in_executor(
-                    None, lambda: self.ser.read(64) if self.ser else b"")
+                    None, self.read_available)
                 if not raw:
                     await asyncio.sleep(0.01)
                     continue
@@ -478,11 +599,16 @@ class EVServer:
                 self.refusal_logged = False
                 await self.broadcast_status('connected')
             self.last_telemetry = telem
+            self.log_telemetry(telem)
             await self.broadcast(telem)
         elif cmd == RSP_ACK and len(payload) >= 1:
             await self.broadcast({'type': 'ack', 'cmd': payload[0]})
         elif cmd == RSP_NACK and len(payload) >= 2:
             await self.broadcast({'type': 'nack', 'cmd': payload[0], 'err': payload[1]})
+        elif cmd == RSP_PARAM:
+            param = parse_param(payload)
+            if param:
+                await self.broadcast(param)
         elif cmd == RSP_PONG:
             await self.broadcast({'type': 'pong'})
 
@@ -506,12 +632,13 @@ class EVServer:
         # И последнюю телеметрию (если есть)
         if self.last_telemetry:
             await ws.send(json.dumps(self.last_telemetry))
+        await ws.send(json.dumps(self.control_status(ws)))
 
         try:
             async for raw_msg in ws:
                 try:
                     msg = json.loads(raw_msg)
-                    await self.handle_client_message(msg)
+                    await self.handle_client_message(ws, msg)
                 except json.JSONDecodeError:
                     self.log.warning(f"Bad JSON from client: {raw_msg[:80]}")
                 except Exception as e:
@@ -520,14 +647,72 @@ class EVServer:
             pass
         finally:
             self.clients.discard(ws)
+            self.refused_at = {k: v for k, v in self.refused_at.items() if k[0] is not ws}
             self.log.info(f"Client disconnected, total: {len(self.clients)}")
+            if ws is self.controller:
+                # Управление освобождается; удерживаемый ею газ снимет
+                # сторож виртуальной педали через 200 мс
+                self.controller = None
+                await self.broadcast_control()
 
-    async def handle_client_message(self, msg: dict):
+    def control_status(self, ws) -> dict:
+        """Кто держит управление — с точки зрения этой вкладки."""
+        return {'type': 'control', 'you': ws is self.controller,
+                'held': self.controller is not None}
+
+    def log_telemetry(self, telem: dict):
+        """Кадр в CSV. Отказ диска не роняет мост: запись выключается с сообщением."""
+        if self.telemetry_log is None:
+            return
+        try:
+            self.telemetry_log.write(telem)
+        except OSError as e:
+            self.log.error(f"Запись телеметрии в {self.telemetry_log.path} "
+                           f"остановлена после {self.telemetry_log.rows} кадров: {e}")
+            self.telemetry_log = None
+
+    async def broadcast_control(self):
+        """Разослать каждой вкладке её состояние управления."""
+        for c in list(self.clients):
+            try:
+                await c.send(json.dumps(self.control_status(c)))
+            except Exception:
+                pass
+
+    async def refuse_not_controller(self, ws, cmd_name: str):
+        """Отказ вкладке без управления — в виде NACK с кодом моста."""
+        key = (ws, cmd_name)
+        now = time.monotonic()
+        if now - self.refused_at.get(key, -REFUSAL_REPEAT_S) < REFUSAL_REPEAT_S:
+            return
+        self.refused_at[key] = now
+        try:
+            await ws.send(json.dumps({'type': 'nack', 'cmd': COMMAND_MAP[cmd_name],
+                                      'err': BRIDGE_ERR_NOT_CONTROLLER}))
+        except Exception:
+            pass
+
+    async def handle_client_message(self, ws, msg: dict):
         """Команда от веб-клиента → бинарный пакет на Arduino."""
         cmd_name = msg.get('cmd')
+        if cmd_name == 'takeControl':
+            # Явная передача управления этой вкладке. Газ прежней вкладки
+            # отсюда отвергается, и сторож снимет его через 200 мс.
+            if self.controller is not ws:
+                self.controller = ws
+                await self.broadcast_control()
+            return
         if not cmd_name or cmd_name not in COMMAND_MAP:
             self.log.warning(f"Unknown command: {cmd_name}")
             return
+
+        if cmd_name in CONTROL_COMMANDS:
+            if self.controller is None:
+                self.controller = ws              # свободно — первая команда берёт
+                await self.broadcast_control()
+            elif self.controller is not ws:
+                await self.refuse_not_controller(ws, cmd_name)
+                return
 
         # Телеметрия не читается (прошивка другой версии протокола):
         # состояние машины не видно, а смещения настроек могут быть
@@ -574,6 +759,9 @@ class EVServer:
             else:
                 data = struct.pack("<I", value & 0xFFFFFFFF)[:size]
             return struct.pack("<HB", offset, size) + data
+
+        if cmd_name == 'getParam':
+            return struct.pack("<H", int(msg.get('index', 0)) & 0xFFFF)
 
         if cmd_name == 'setTelemRate':
             return bytes([int(msg.get('hz', 10)) & 0xFF])
@@ -654,12 +842,17 @@ class EVServer:
 
         handler = functools.partial(NoFrameHandler, directory=str(static_dir))
         loop = asyncio.get_event_loop()
-
-        def serve():
-            with http.server.ThreadingHTTPServer((host, port), handler) as httpd:
-                httpd.serve_forever()
-
-        await loop.run_in_executor(None, serve)
+        httpd = http.server.ThreadingHTTPServer((host, port), handler)
+        try:
+            await loop.run_in_executor(None, httpd.serve_forever)
+        finally:
+            # Ctrl+C отменяет эту задачу, но поток с serve_forever() сам не
+            # кончается, и asyncio.run() при выходе ждал бы его вечно
+            # (Python 3.11) или 5 минут (3.12 и новее): мост «висел» после
+            # Ctrl+C. shutdown() останавливает цикл сервера за время его
+            # опроса, до 0,5 с.
+            httpd.shutdown()
+            httpd.server_close()
 
 # ============================================================================
 #  Утилиты
@@ -763,6 +956,9 @@ def main():
                         metavar="URL",
                         help="Дополнительный допустимый Origin, например "
                              "http://192.168.4.2:8000 (можно повторять)")
+    parser.add_argument("--log-dir", type=Path, default=None, metavar="DIR",
+                        help="Писать каждый кадр телеметрии в CSV: в DIR новый "
+                             "файл на каждый запуск (статистика обкатки, ADR-0043)")
     parser.add_argument("--verbose", "-v", action="store_true",
                         help="Подробный лог")
     args = parser.parse_args()
@@ -778,12 +974,20 @@ def main():
         print("ERROR: Arduino не найден. Укажите --port явно.")
         sys.exit(1)
 
-    server = EVServer(port, args.baud)
+    telemetry_log = TelemetryLog(args.log_dir) if args.log_dir else None
+    if telemetry_log:
+        logging.getLogger("ev").info(f"Телеметрия пишется в {telemetry_log.path}")
+
+    server = EVServer(port, args.baud, telemetry_log)
     try:
         asyncio.run(server.run(args.ws_host, args.ws_port, args.http_port,
                                args.allow_origin))
     except KeyboardInterrupt:
         print("\nServer stopped.")
+    finally:
+        if server.telemetry_log:
+            server.telemetry_log.close()
+            print(f"Телеметрия: {server.telemetry_log.rows} кадров в {server.telemetry_log.path}")
 
 
 if __name__ == "__main__":

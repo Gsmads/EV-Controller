@@ -126,10 +126,16 @@ void svc_speed_init(void)
     odometer_mm         = 0;
     odometer_frac_x1000 = 0;
     hal_encoder_init();
+    /* Порог фильтра — настройка (ADR-0045): до первого замера */
+    hal_encoder_set_min_period(cfg_settings_get()->encoder_min_period_us);
 }
 
 void svc_speed_update(void)
 {
+    /* Порог фильтра из настроек: записанный из веба действует со
+       следующего обновления, без перезапуска (ADR-0045) */
+    hal_encoder_set_min_period(cfg_settings_get()->encoder_min_period_us);
+
     uint32_t now     = hal_system_micros();
     uint32_t pulses  = 0;
     uint32_t sum_x100 = 0;

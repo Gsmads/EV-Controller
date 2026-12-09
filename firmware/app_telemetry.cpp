@@ -1,6 +1,6 @@
 /**
  * @file app_telemetry.cpp
- * @brief Сборка кадра телеметрии v4
+ * @brief Сборка кадра телеметрии v5
  */
 #include "app_telemetry.h"
 #include "app_control.h"
@@ -12,6 +12,7 @@
 #include "svc_power.h"
 #include "svc_link.h"
 #include "svc_mode.h"
+#include "svc_current.h"
 #include "cfg_settings.h"
 #include "drv_pca9535.h"
 #include "hal_system.h"
@@ -19,7 +20,7 @@
 /* Значения перечислений уходят в кадр как есть, и мост разбирает их по
    таблице PROTOCOL.md. Сменилась нумерация или не влезает в своё поле —
    сборка падает здесь, а не веб показывает чужое состояние. */
-static_assert(sizeof(telemetry_packet_t) == 57, "телеметрия v4: 57 байт (PROTOCOL.md)");
+static_assert(sizeof(telemetry_packet_t) == 57, "телеметрия v5: 57 байт (PROTOCOL.md)");
 static_assert(sizeof(telemetry_packet_t) <= PROTO_MAX_PAYLOAD, "кадр не влезает в протокол");
 static_assert(SAFETY_LOCKED == 0 && SAFETY_DRIVE == 1 && SAFETY_ESTOP == 2,
               "state: номера состояний супервизора закреплены протоколом");
@@ -57,14 +58,22 @@ static uint8_t pack_lever_link(void)
     return v;
 }
 
-/** Байт датчиков: что известно о колёсах и связь с PCA9535 */
-static uint8_t pack_sensors(void)
+/** Байт датчиков: что известно о колёсах, связь с PCA9535, край канала тока */
+static uint8_t pack_sensors(const current_reading_t *l, const current_reading_t *r)
 {
     uint8_t v = (uint8_t)((uint8_t)svc_speed_get_state(SPEED_WHEEL_LEFT) & TLM_SENSORS_WHEEL_L_MASK);
     v |= (uint8_t)(((uint8_t)svc_speed_get_state(SPEED_WHEEL_RIGHT) << TLM_SENSORS_WHEEL_R_SHIFT)
                    & TLM_SENSORS_WHEEL_R_MASK);
     v |= (uint8_t)(((uint8_t)drv_pca9535_link() << TLM_SENSORS_PCA_SHIFT) & TLM_SENSORS_PCA_MASK);
+    if (l->state == CURRENT_AT_LEAST) v |= TLM_SENSORS_CURRENT_L_AT_LEAST;
+    if (r->state == CURRENT_AT_LEAST) v |= TLM_SENSORS_CURRENT_R_AT_LEAST;
     return v;
+}
+
+/** Ток в кадр: «нет данных» — метка, а не ноль */
+static int16_t pack_current(const current_reading_t *c)
+{
+    return (c->state == CURRENT_NO_DATA) ? TLM_CURRENT_NO_DATA : c->ma;
 }
 
 /** Байт источника настроек: источник и сколько полей заменено (до 15) */
@@ -99,11 +108,12 @@ void app_telemetry_fill(telemetry_packet_t *t)
     t->speed_rpm_r   = svc_speed_get_rpm(SPEED_WHEEL_RIGHT);
     t->speed_kmh_x10 = svc_speed_get_kmh_x10();
 
-    /* Токи: датчиков в прошивке ещё нет (защита по току — заход 3).
-       «Нет данных», а не ноль: ноль выглядел бы как «мотор стоит»
-       (AUDIT T-12). */
-    t->current_ma_l = TLM_CURRENT_NO_DATA;
-    t->current_ma_r = TLM_CURRENT_NO_DATA;
+    /* Токи (ADR-0043): среднее за период кадра. Снимаются один раз:
+       снятие начинает новый период. */
+    current_reading_t cl = svc_current_take(CURRENT_MOTOR_LEFT);
+    current_reading_t cr = svc_current_take(CURRENT_MOTOR_RIGHT);
+    t->current_ma_l = pack_current(&cl);
+    t->current_ma_r = pack_current(&cr);
 
     t->faults    = app_control_get_faults();
     t->uptime_ms = hal_system_millis();
@@ -111,7 +121,7 @@ void app_telemetry_fill(telemetry_packet_t *t)
     /* Состояние целиком */
     t->state             = pack_state();
     t->lever_link        = pack_lever_link();
-    t->sensors           = pack_sensors();
+    t->sensors           = pack_sensors(&cl, &cr);
     t->panel_inputs      = drv_pca9535_last_inputs();
     t->reset_cause       = hal_system_reset_cause();
     t->settings_source   = pack_settings_source();

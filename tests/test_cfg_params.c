@@ -117,10 +117,12 @@ void test_enum_bounds(void) {
 void test_current_limit_bounded_by_sensor(void) {
     printf("--- test_current_limit_bounded_by_sensor ---\n");
     fresh();
-    ASSERT_EQ(PARAM_OK, set_u16(offsetof(settings_t, current_limit_hard_ma), 20000),
-              "20 А — предел датчика ACS712-20A");
-    ASSERT_EQ(PARAM_OUT_OF_RANGE, set_u16(offsetof(settings_t, current_limit_hard_ma), 20001),
-              "выше предела датчика порог бессмыслен: он никогда не сработает");
+    /* Защиты по току нет (ADR-0043), и запись порога отвергается
+       (ADR-0044). Граница в описании осталась: её получит защита. */
+    param_desc_t d;
+    ASSERT_EQ(1, cfg_params_find_by_offset(offsetof(settings_t, current_limit_hard_ma), &d),
+              "порог тока описан в реестре");
+    ASSERT_EQ(20000, d.max, "граница — 20 А, предел датчика ACS712-20A");
 }
 
 /* ====================================================================
@@ -343,7 +345,17 @@ void test_defaults_pass_registry(void) {
         uint8_t size = (d.type == PARAM_U8) ? 1 : 2;
         uint8_t cur[2];
         memcpy(cur, (const uint8_t *)cfg_settings_get() + off, size);
-        uint8_t st = cfg_settings_set_field(off, cur, size);
+        /* Поле, которое прошивка не читает, не пишется (ADR-0044), но его
+           умолчание всё равно обязано лежать в границах: иначе блок из
+           EEPROM при загрузке считался бы испорченным */
+        uint8_t st;
+        if (d.flags & PARAM_FLAG_UNUSED) {
+            int32_t v = 0;
+            (void)cfg_params_decode(&d, cur, size, &v);
+            st = cfg_params_check(&d, v);
+        } else {
+            st = cfg_settings_set_field(off, cur, size);
+        }
         checked++;
         if (st != PARAM_OK) {
             refused++;
@@ -393,11 +405,16 @@ void test_size_mismatch(void) {
 void test_allow_ff_sentinel(void) {
     printf("--- test_allow_ff_sentinel ---\n");
     fresh();
-    uint16_t off = OFF_PROFILE(DRIVE_MODE_SPORT, pedal_curve);
-    ASSERT_EQ(PARAM_OK, set_u8(off, 0xFF),
+    /* Единственное поле с меткой 0xFF — кривая педали профиля. Её не читает
+       никто (T-7), и запись отвергается (ADR-0044), поэтому метка
+       проверяется по описанию: им же проверяется блок из EEPROM */
+    param_desc_t d;
+    ASSERT_EQ(1, cfg_params_find_by_offset(OFF_PROFILE(DRIVE_MODE_SPORT, pedal_curve), &d),
+              "кривая педали профиля описана");
+    ASSERT_EQ(PARAM_OK, cfg_params_check(&d, 0xFF),
               "0xFF в профиле означает «брать общую кривую» и допустим");
-    ASSERT_EQ(PARAM_OK, set_u8(off, 2), "обычное значение тоже");
-    ASSERT_EQ(PARAM_OUT_OF_RANGE, set_u8(off, 3), "а 3 — нет");
+    ASSERT_EQ(PARAM_OK, cfg_params_check(&d, 2), "обычное значение тоже");
+    ASSERT_EQ(PARAM_OUT_OF_RANGE, cfg_params_check(&d, 3), "а 3 — нет");
 }
 
 void test_valid_write_lands(void) {
@@ -483,6 +500,158 @@ void test_every_descriptor_sane(void) {
     ASSERT_EQ(0, bad_id, "идентификаторы ненулевые и не повторяются");
 }
 
+/* Чтение настроек (решение владельца 09.12.2026, развилка 7): веб строит
+   вкладку настроек сам из ответов прошивки, и новая настройка не требует
+   правки веба. Значит, имя поля отдаёт прошивка — то самое имя из
+   settings_t, чтобы они никогда не разошлись. У полей профиля впереди
+   режим: eco.decel_rate. */
+void test_every_field_has_a_name(void) {
+    printf("--- test_every_field_has_a_name ---\n");
+    fresh();
+    char names[160][CFG_PARAMS_NAME_MAX + 1];
+    uint16_t n = cfg_params_field_count();
+    ASSERT_EQ(1, n <= 160, "поля помещаются в проверку");
+    int empty = 0, dup = 0, too_long = 0, bad_char = 0;
+    for (uint16_t i = 0; i < n; i++) {
+        uint8_t len = cfg_params_field_name(i, names[i], sizeof(names[i]));
+        if (len == 0) empty++;
+        if (len > CFG_PARAMS_NAME_MAX || strlen(names[i]) != len) too_long++;
+        for (uint8_t k = 0; k < len; k++) {
+            char c = names[i][k];
+            if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '.')) bad_char++;
+        }
+        for (uint16_t j = 0; j < i; j++) if (strcmp(names[i], names[j]) == 0) dup++;
+    }
+    ASSERT_EQ(0, empty, "у каждого поля есть имя");
+    ASSERT_EQ(0, dup, "имена не повторяются");
+    ASSERT_EQ(0, too_long, "имена влезают в CFG_PARAMS_NAME_MAX");
+    ASSERT_EQ(0, bad_char, "имена — строчная латиница, цифры, _ и точка");
+
+    /* Эталоны: имя совпадает со смещением поля */
+    int found_gas_min = 0, found_eco_decel = 0, found_failsafe_max = 0;
+    for (uint16_t i = 0; i < n; i++) {
+        param_desc_t d;
+        (void)cfg_params_field(i, &d);
+        if (strcmp(names[i], "pedal_gas_min") == 0)
+            found_gas_min = (d.offset == offsetof(settings_t, pedal_gas_min));
+        if (strcmp(names[i], "eco.decel_rate") == 0)
+            found_eco_decel = (d.offset == offsetof(settings_t, profiles)
+                               + DRIVE_MODE_ECO * sizeof(drive_profile_t)
+                               + offsetof(drive_profile_t, decel_rate));
+        if (strcmp(names[i], "failsafe.brake_rate_max") == 0)
+            found_failsafe_max = (d.offset == offsetof(settings_t, profiles)
+                                  + DRIVE_MODE_FAILSAFE * sizeof(drive_profile_t)
+                                  + offsetof(drive_profile_t, brake_rate_max));
+    }
+    ASSERT_EQ(1, found_gas_min, "pedal_gas_min — на своём смещении");
+    ASSERT_EQ(1, found_eco_decel, "eco.decel_rate — темп спада профиля Eco");
+    ASSERT_EQ(1, found_failsafe_max, "failsafe.brake_rate_max — самое длинное имя");
+
+    char buf[CFG_PARAMS_NAME_MAX + 1];
+    ASSERT_EQ(0, cfg_params_field_name(n, buf, sizeof(buf)), "за последним полем — имени нет");
+    ASSERT_EQ(0, cfg_params_field_name(0, buf, 4), "короткий буфер — отказ, а не обрезанное имя");
+}
+
+/* ====================================================================
+ *  Канал тока и опора АЦП (ADR-0045): границы и связи
+ *
+ *  Опора — питание ATmega328P на 16 МГц: 4,5…5,5 В по даташиту, AVCC
+ *  соединена с VCC. Чувствительность ноль — деление на ноль. Ноль датчика
+ *  лежит внутри линейного участка канала: min < ноль < max.
+ * ==================================================================== */
+
+void test_current_channel_bounds(void) {
+    printf("--- test_current_channel_bounds ---\n");
+    fresh();
+    edge_u16(offsetof(settings_t, adc_ref_mv), 4499, 4500, "опора АЦП снизу");
+    edge_u16(offsetof(settings_t, adc_ref_mv), 5501, 5500, "опора АЦП сверху");
+    edge_u16(offsetof(settings_t, current_mv_per_a_x10), 0, 1, "чувствительность");
+    edge_u16(offsetof(settings_t, current_max_mv), 5501, 4500, "край сверху (rail-to-rail — 4,5 В)");
+    ASSERT_EQ(PARAM_OK, set_u16(offsetof(settings_t, current_max_mv), 3000), "край сверху — обратно 3,0 В");
+    ASSERT_EQ(PARAM_RELATION, set_u16(offsetof(settings_t, current_min_mv), 2600),
+              "край снизу выше нуля — связь нарушена");
+    ASSERT_EQ(PARAM_RELATION, set_u16(offsetof(settings_t, current_max_mv), 2400),
+              "край сверху ниже нуля — связь нарушена");
+    ASSERT_EQ(PARAM_RELATION, set_u16(offsetof(settings_t, current_zero_mv), 3000),
+              "ноль на краю — связь нарушена");
+    ASSERT_EQ(PARAM_OK, set_u16(offsetof(settings_t, current_zero_mv), 2600), "ноль внутри — можно");
+    ASSERT_EQ(PARAM_OK, set_u16(offsetof(settings_t, current_zero_window_mv), 50), "окно нуля — можно");
+    param_desc_t d;
+    ASSERT_EQ(1, cfg_params_find_by_offset(offsetof(settings_t, adc_ref_mv), &d), "опора в реестре");
+    ASSERT_EQ(0, d.flags & PARAM_FLAG_REQUIRES_STOP, "меняется и на ходу: это только замер");
+
+    /* Фильтр энкодера (v9): 0 — фильтр выключен; сверху — предел типа,
+       65,5 мс, и он заведомо меньше порога остановки 500 мс: фильтр не
+       превратит едущее колесо в стоящее */
+    ASSERT_EQ(PARAM_OK, set_u16(offsetof(settings_t, encoder_min_period_us), 0), "фильтр 0 — выключен");
+    ASSERT_EQ(PARAM_OK, set_u16(offsetof(settings_t, encoder_min_period_us), 65535), "предел типа");
+    ASSERT_EQ(1, cfg_params_find_by_offset(offsetof(settings_t, encoder_min_period_us), &d),
+              "фильтр в реестре");
+    ASSERT_EQ(PARAM_FLAG_TYPE_MAX, d.flags & PARAM_FLAG_TYPE_MAX, "верх — предел типа, сужается после замеров");
+}
+
+/* ====================================================================
+ *  W-10, ADR-0044: поля, которые прошивка не читает
+ *
+ *  Список сверен поиском чтений по firmware/ 09.12.2026. Его же держит
+ *  CI-сторож tools/ci/check_unused_params.py: появилась функция — поле
+ *  уходит отсюда вместе с флагом.
+ * ==================================================================== */
+
+static const char *const UNUSED_FIELDS[] = {
+    "eps_kp", "eps_ki", "eps_kd", "eps_center",
+    "current_limit_soft_ma", "current_limit_hard_ma", "current_limit_time_ms",
+    "diff_enabled", "diff_gain", "uart_baud_probation_ms",
+};
+
+static int listed_unused(const char *name) {
+    const char *dot = strchr(name, '.');
+    if (dot && strcmp(dot + 1, "pedal_curve") == 0) return 1;   /* T-7: во всех профилях */
+    for (size_t i = 0; i < sizeof(UNUSED_FIELDS) / sizeof(UNUSED_FIELDS[0]); i++)
+        if (strcmp(name, UNUSED_FIELDS[i]) == 0) return 1;
+    return 0;
+}
+
+void test_unused_fields_flagged(void) {
+    printf("--- test_unused_fields_flagged ---\n");
+    fresh();
+    uint16_t n = cfg_params_field_count();
+    int flagged = 0, mismatch = 0, readonly_too = 0;
+    for (uint16_t i = 0; i < n; i++) {
+        param_desc_t d;
+        char name[CFG_PARAMS_NAME_MAX + 1];
+        (void)cfg_params_field(i, &d);
+        (void)cfg_params_field_name(i, name, sizeof(name));
+        int has = (d.flags & PARAM_FLAG_UNUSED) ? 1 : 0;
+        flagged += has;
+        if (has && (d.flags & PARAM_FLAG_READONLY)) readonly_too++;
+        if (has != listed_unused(name)) {
+            mismatch++;
+            printf("    %s: флаг %d, в списке %d\n", name, has, listed_unused(name));
+        }
+    }
+    ASSERT_EQ(19, flagged, "19 полей: 10 одиночных и кривая педали в 9 профилях");
+    ASSERT_EQ(0, mismatch, "флаг стоит ровно у непрочитанных полей");
+    ASSERT_EQ(0, readonly_too, "«только чтение» и «не используется» не смешиваются");
+}
+
+void test_unused_field_write_refused(void) {
+    printf("--- test_unused_field_write_refused ---\n");
+    fresh();
+    int16_t kp = cfg_settings_get()->eps_kp;
+    ASSERT_EQ(PARAM_UNUSED, set_u16(offsetof(settings_t, eps_kp), 300),
+              "eps_kp: руля нет — запись отвергнута");
+    ASSERT_EQ(kp, cfg_settings_get()->eps_kp, "и значение не изменилось");
+    ASSERT_EQ(PARAM_UNUSED, set_u16(offsetof(settings_t, current_limit_hard_ma), 10000),
+              "порог тока: защиты нет — отвергнута");
+    uint8_t curve = cfg_settings_get_profile(DRIVE_MODE_ECO)->pedal_curve;
+    ASSERT_EQ(PARAM_UNUSED, set_u8(OFF_PROFILE(DRIVE_MODE_ECO, pedal_curve), (uint8_t)(curve == 2 ? 0 : 2)),
+              "кривая педали профиля не действует (T-7) — отвергнута");
+    ASSERT_EQ(curve, cfg_settings_get_profile(DRIVE_MODE_ECO)->pedal_curve, "и не изменилась");
+    ASSERT_EQ(PARAM_OK, set_u16(offsetof(settings_t, pedal_gas_min), 20),
+              "прочитанное прошивкой поле пишется как раньше");
+}
+
 int main(void) {
     printf("=========================================\n");
     printf("  cfg_params Unit Tests\n");
@@ -515,6 +684,10 @@ int main(void) {
     test_fields_cover_settings();
     test_registry_lookup();
     test_every_descriptor_sane();
+    test_every_field_has_a_name();
+    test_current_channel_bounds();
+    test_unused_fields_flagged();
+    test_unused_field_write_refused();
 
     printf("\n=========================================\n");
     printf("  Results: %d passed, %d failed\n", pass, fail);

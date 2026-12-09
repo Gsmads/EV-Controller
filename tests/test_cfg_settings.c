@@ -167,7 +167,9 @@ void test_settings_size(void) {
     /* Таблица размеров прошлых версий держит миграцию: v6 — это v5 плюс
        два байта политик связи. Разъедется — миграция прочтёт не то. */
     ASSERT_EQ(SETTINGS_SIZE_V5 + 2, SETTINGS_SIZE_V6, "v6 = v5 + два байта политик связи");
-    ASSERT_EQ(SETTINGS_SIZE_V6 + 2, sz, "v7 = v6 + два байта профилей рычага");
+    ASSERT_EQ(SETTINGS_SIZE_V6 + 2, SETTINGS_SIZE_V7, "v7 = v6 + два байта профилей рычага");
+    ASSERT_EQ(SETTINGS_SIZE_V7 + 12, SETTINGS_SIZE_V8, "v8 = v7 + шесть полей канала тока по два байта");
+    ASSERT_EQ(SETTINGS_SIZE_V8 + 2, sz, "v9 = v8 + порог фильтра энкодера");
     printf("  INFO: settings_t size = %u bytes\n", sz);
     /* Must fit in EEPROM with header + CRC */
     ASSERT(sz + 4 + 2 <= 1024, "settings + header + crc fits in 1KB EEPROM");
@@ -582,6 +584,59 @@ void test_migration_from_v5(void) {
               "телефон отключился — по умолчанию снять виртуальные педали");
 }
 
+/* Канал тока и опора АЦП (v8, ADR-0045): умолчания — константы cfg_board.h */
+void test_current_channel_defaults(void) {
+    printf("--- test_current_channel_defaults ---\n");
+    memset(mock_eeprom, 0xFF, sizeof(mock_eeprom));
+    cfg_settings_init();
+    const settings_t *s = cfg_settings_get();
+    ASSERT_EQ(5000, s->adc_ref_mv, "опора АЦП — 5,00 В");
+    ASSERT_EQ(1000, s->current_mv_per_a_x10, "ACS712-20A: 100 мВ/А");
+    ASSERT_EQ(2500, s->current_zero_mv, "ноль датчика — 2,5 В");
+    ASSERT_EQ(300, s->current_zero_window_mv, "окно нуля ±0,3 В");
+    ASSERT_EQ(500, s->current_min_mv, "край датчика снизу — 0,5 В (−20 А)");
+    ASSERT_EQ(3000, s->current_max_mv, "край LM224 сверху — 3,0 В");
+    ASSERT_EQ(200, s->encoder_min_period_us, "фильтр энкодера — 200 мкс (v9)");
+}
+
+/* Блок версии 7 (до канала тока): префикс нынешнего. Настройки владельца
+   сохраняются, канал тока получает умолчания. */
+void test_migration_from_v7(void) {
+    printf("--- test_migration_from_v7 ---\n");
+    memset(mock_eeprom, 0xFF, sizeof(mock_eeprom));
+    cfg_settings_init();
+    uint8_t v7[SETTINGS_SIZE_V7];
+    memcpy(v7, cfg_settings_get(), SETTINGS_SIZE_V7);
+    v7[0] = 77; v7[1] = 0;                                     /* pedal_gas_min = 77 */
+    v7[offsetof(settings_t, lever_f1_profile)] = DRIVE_MODE_SPORT;
+
+    const uint16_t DATA_OFF = 4;
+    memset(mock_eeprom, 0xFF, sizeof(mock_eeprom));
+    mock_eeprom[0] = SETTINGS_MAGIC & 0xFF;
+    mock_eeprom[1] = (SETTINGS_MAGIC >> 8) & 0xFF;
+    mock_eeprom[2] = 7;
+    mock_eeprom[3] = 0;
+    memcpy(mock_eeprom + DATA_OFF, v7, SETTINGS_SIZE_V7);
+    uint16_t crc = 0xFFFF;
+    crc = util_crc16_update(crc, (uint8_t)(SETTINGS_MAGIC & 0xFF));
+    crc = util_crc16_update(crc, (uint8_t)(SETTINGS_MAGIC >> 8));
+    crc = util_crc16_update(crc, 7);
+    crc = util_crc16_update(crc, 0);
+    for (uint16_t i = 0; i < SETTINGS_SIZE_V7; i++) crc = util_crc16_update(crc, v7[i]);
+    mock_eeprom[DATA_OFF + SETTINGS_SIZE_V7]     = (uint8_t)(crc & 0xFF);
+    mock_eeprom[DATA_OFF + SETTINGS_SIZE_V7 + 1] = (uint8_t)(crc >> 8);
+
+    cfg_settings_init();
+    const settings_t *s = cfg_settings_get();
+    ASSERT_EQ(SETTINGS_SRC_MIGRATED, cfg_settings_source(), "версия 7 перенесена");
+    ASSERT_EQ(77, s->pedal_gas_min, "калибровка педали сохранена");
+    ASSERT_EQ(DRIVE_MODE_SPORT, s->lever_f1_profile, "профиль позиции «1» сохранён");
+    ASSERT_EQ(5000, s->adc_ref_mv, "опора АЦП — умолчание");
+    ASSERT_EQ(3000, s->current_max_mv, "край канала тока — умолчание");
+    ASSERT_EQ(200, s->encoder_min_period_us, "фильтр энкодера — умолчание");
+    ASSERT_EQ(0, cfg_settings_repaired_count(), "замен умолчаниями нет");
+}
+
 /* Блок версии 3: v2 плюс четыре байта параметров UART. Проверяем, что
    обобщённая миграция тянет и его, а не только версию 2. */
 void test_migration_from_v3(void) {
@@ -889,6 +944,8 @@ int main(void) {
     test_drive_profiles();
     test_set_field();
     test_settings_size();
+    test_current_channel_defaults();
+    test_migration_from_v7();
     test_uart_defaults();
     test_baud_table();
     test_migration_from_v2();

@@ -35,6 +35,7 @@
 #include "../firmware/svc_mode.h"
 #include "../firmware/app_telemetry.h"
 #include "../firmware/hal_system.h"
+#include "../firmware/svc_current.h"
 
 static int pass = 0, fail = 0;
 #define ASSERT_EQ(a, b, msg) do { if ((a)==(b)) pass++; else { printf("  FAIL: %s (exp=%d got=%d)\n", msg, (int)(a), (int)(b)); fail++; } } while(0)
@@ -74,6 +75,7 @@ void     hal_encoder_take(encoder_channel_t c, encoder_sample_t *o) {
     o->last_pulse_us = (enc_mode == ENC_MOVING) ? now_ms * 1000UL : 0;
 }
 uint16_t hal_encoder_glitch_count(encoder_channel_t c) { (void)c; return 0; }
+void     hal_encoder_set_min_period(uint16_t us) { (void)us; }
 
 /* EEPROM: запись байта на AVR идёт 3,3 мс. Счётчик записей за такт
    показывает, не застревает ли такт управления в EEPROM (AUDIT S-9). */
@@ -174,6 +176,8 @@ static void power_on(uint16_t gas_adc, uint16_t brake_adc) {
     now_ms = 1000;
     adc[ANALOG_PEDAL_GAS] = gas_adc;
     adc[ANALOG_PEDAL_BRAKE] = brake_adc;
+    adc[ANALOG_CURRENT_LEFT] = 0;     /* датчиков тока нет, пока тест */
+    adc[ANALOG_CURRENT_RIGHT] = 0;    /* их не подключит */
     enc_mode = ENC_STOPPED;           /* датчики есть, машина стоит */
     memset(enc_pulses, 0, sizeof(enc_pulses));
     pca_dead = 0;
@@ -641,7 +645,7 @@ void test_reset_defaults_at_standstill_rearms(void) {
  * ==================================================================== */
 
 static const uint16_t STOP_ONLY_IDS[] = {
-    0x0106, 0x0107, 0x0109,                          /* ШИМ, кривая профиля */
+    0x0106, 0x0107,                                  /* ШИМ */
     0x0201, 0x0202, 0x0203, 0x0204, 0x0205,          /* чтение педалей */
     0x0206, 0x0207, 0x0208, 0x0209,
     0x0702,                                          /* полярность DIR */
@@ -696,6 +700,12 @@ void test_stop_only_fields_refused_while_moving(void) {
     tx_len = 0;
     rewrite_param(0x0108); ticks(1);
     ASSERT_EQ(ERR_PARAM_RANGE, last_nack(CMD_SET_PARAM), "направление профиля не пишется");
+
+    /* Кривую педали профиля прошивка не читает (T-7, ADR-0044): «не
+       реализовано», а не «только на стоянке» */
+    tx_len = 0;
+    rewrite_param(0x0109); ticks(1);
+    ASSERT_EQ(ERR_NOT_IMPLEMENTED, last_nack(CMD_SET_PARAM), "кривая профиля: не реализовано");
 
     /* Поля, которые родитель меняет на ходу: потолок, темпы, пол */
     tx_len = 0;
@@ -838,7 +848,7 @@ static int peer_of(const telemetry_packet_t *t) {
    сдвиг любого поля — несовместимость, и ловится здесь. */
 void test_telemetry_layout(void) {
     printf("--- test_telemetry_layout ---\n");
-    ASSERT_EQ(57, (int)sizeof(telemetry_packet_t), "кадр v4 — 57 байт");
+    ASSERT_EQ(57, (int)sizeof(telemetry_packet_t), "кадр v5 — 57 байт");
     ASSERT_EQ(0,  (int)offsetof(telemetry_packet_t, proto_major), "версия — первый байт");
     ASSERT_EQ(1,  (int)offsetof(telemetry_packet_t, drive_mode), "режим");
     ASSERT_EQ(2,  (int)offsetof(telemetry_packet_t, gas_physical), "педали с 2-го");
@@ -870,7 +880,7 @@ void test_telemetry_at_power_on(void) {
     power_on(10, 10);
     settle();
     telemetry_packet_t t = tlm();
-    ASSERT_EQ(PROTO_VERSION_MAJOR, t.proto_major, "версия протокола 4");
+    ASSERT_EQ(5, t.proto_major, "версия протокола 5");
     ASSERT_EQ(DRIVE_MODE_ECO, t.drive_mode, "рычаг в 1 — профиль позиции 1, Eco");
     ASSERT_EQ(SAFETY_DRIVE, safety_of(&t), "газ отпущен дольше паузы — DRIVE");
     ASSERT_TRUE(t.state & TLM_STATE_STANDSTILL, "стоим: датчики видят колёса стоящими");
@@ -941,6 +951,67 @@ void test_telemetry_follows_the_car(void) {
     ASSERT_TRUE(t.state & TLM_STATE_REVERSE, "направление «назад» защёлкнуто");
     ASSERT_EQ(1, seen_hold, "пауза смены направления была видна");
     ASSERT_EQ(0, t.state & TLM_STATE_DIR_HOLD, "и кончилась");
+}
+
+/* Ток моторов (ADR-0043): ноль меряется на стоянке, в кадре — среднее
+   за период со знаком, край канала — бит в sensors */
+void test_telemetry_current(void) {
+    printf("--- test_telemetry_current ---\n");
+    power_on(10, 10);
+    adc[ANALOG_CURRENT_LEFT] = 512; adc[ANALOG_CURRENT_RIGHT] = 512;
+    settle(); ticks((int)(SVC_CURRENT_SETTLE_TICKS + SVC_CURRENT_ZERO_BATCH));
+    telemetry_packet_t t = tlm();
+    ASSERT_EQ(0, t.current_ma_l, "стоим: ноль замерен, тока нет — 0 мА");
+    ASSERT_EQ(0, t.current_ma_r, "и справа");
+    ASSERT_EQ(0, t.sensors & (TLM_SENSORS_CURRENT_L_AT_LEAST | TLM_SENSORS_CURRENT_R_AT_LEAST),
+              "края канала не было");
+
+    adc[ANALOG_PEDAL_GAS] = 900; enc_mode = ENC_MOVING; ticks(50);
+    adc[ANALOG_CURRENT_LEFT] = 532; adc[ANALOG_CURRENT_RIGHT] = 614;
+    (void)tlm();                                  /* начать период */
+    ticks(10);
+    t = tlm();
+    ASSERT_TRUE(t.state & TLM_STATE_OUTPUTS_ON, "едем");
+    ASSERT_EQ(977, t.current_ma_l, "левый: 532 → 977 мА");
+    ASSERT_EQ(0, t.sensors & TLM_SENSORS_CURRENT_L_AT_LEAST, "левый на линейном участке");
+    ASSERT_EQ(4980, t.current_ma_r, "правый: 614 → 4980 мА");
+    ASSERT_TRUE(t.sensors & TLM_SENSORS_CURRENT_R_AT_LEAST, "правый у края LM224: не меньше");
+    ASSERT_EQ(SPEED_MOVING, t.sensors & TLM_SENSORS_WHEEL_L_MASK, "биты колёс не задеты");
+    ASSERT_EQ(PCA9535_LINK_OK, (t.sensors & TLM_SENSORS_PCA_MASK) >> TLM_SENSORS_PCA_SHIFT,
+              "биты PCA9535 не задеты");
+
+    /* Встали — ноль перемеряется. Разъём левого выпал: «нет данных» */
+    adc[ANALOG_PEDAL_GAS] = 10; ticks(400);
+    enc_mode = ENC_STOPPED; ticks(50);
+    adc[ANALOG_CURRENT_LEFT] = 0; adc[ANALOG_CURRENT_RIGHT] = 512;
+    ASSERT_TRUE(tlm().state & TLM_STATE_STANDSTILL, "стоим");
+    ticks((int)(SVC_CURRENT_SETTLE_TICKS + SVC_CURRENT_ZERO_BATCH));
+    t = tlm();
+    ASSERT_EQ(TLM_CURRENT_NO_DATA, t.current_ma_l, "левый: ноль вне окна — нет данных");
+    ASSERT_EQ(0, t.sensors & TLM_SENSORS_CURRENT_L_AT_LEAST, "у «нет данных» нет и края");
+    ASSERT_EQ(0, t.current_ma_r, "правый: ноль перемерен, тока нет");
+}
+
+/* Стенд ноль не меряет: снятый ~STOP может крутить мотор (AUDIT H-1),
+   и ноль, замеренный под током, врал бы во всех кадрах до следующей
+   стоянки */
+void test_bench_does_not_zero_current(void) {
+    printf("--- test_bench_does_not_zero_current ---\n");
+    power_on(10, 10);
+    settle();                                     /* датчиков ещё нет: 0 */
+    send(CMD_EMERGENCY_STOP, NULL, 0); ticks(20);
+    adc[ANALOG_CURRENT_LEFT] = 512; adc[ANALOG_CURRENT_RIGHT] = 512;
+    uint8_t bits = (uint8_t)(BIT(HC595_BIT_STOP_RIGHT));
+    for (int i = 0; i < 10; i++) { send(CMD_BENCH_OUTPUTS, &bits, 1); ticks(10); }
+    ASSERT_TRUE(app_control_get_faults() & CONTROL_FAULT_BENCH, "стенд держится");
+    telemetry_packet_t t = tlm();
+    ASSERT_EQ(TLM_CURRENT_NO_DATA, t.current_ma_l, "на стенде ноль не замерен");
+    ASSERT_EQ(TLM_CURRENT_NO_DATA, t.current_ma_r, "и справа");
+    ticks(40);                                    /* стенд истёк: 300 мс без повтора */
+    ASSERT_EQ(0, app_control_get_faults() & CONTROL_FAULT_BENCH, "стенд погас");
+    ticks((int)(SVC_CURRENT_SETTLE_TICKS + SVC_CURRENT_ZERO_BATCH));
+    t = tlm();
+    ASSERT_EQ(0, t.current_ma_l, "без стенда ноль замерен");
 }
 
 /* Связь, запись настроек, счётчики */
@@ -1263,6 +1334,8 @@ int main(void) {
     test_telemetry_at_power_on();
     test_telemetry_follows_the_car();
     test_telemetry_link_save_and_counters();
+    test_telemetry_current();
+    test_bench_does_not_zero_current();
     test_telemetry_settings_source();
 
     printf("\n=========================================\n");

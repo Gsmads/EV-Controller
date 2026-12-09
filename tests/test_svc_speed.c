@@ -16,6 +16,7 @@
  */
 #include <stdio.h>
 #include <string.h>
+#include <stddef.h>
 #include "../firmware/svc_speed.h"
 #include "../firmware/cfg_board.h"
 #include "../firmware/hal_encoder.h"
@@ -33,6 +34,8 @@ static uint16_t         mock_glitch[ENCODER_COUNT];
 
 uint32_t hal_system_micros(void) { return mock_now_us; }
 void     hal_encoder_init(void)  {}
+static int32_t mock_min_period = -1;          /* -1 — порог ни разу не задан */
+void hal_encoder_set_min_period(uint16_t us) { mock_min_period = us; }
 
 void hal_encoder_take(encoder_channel_t ch, encoder_sample_t *out) {
     if (ch >= ENCODER_COUNT) { memset(out, 0, sizeof(*out)); return; }
@@ -574,6 +577,22 @@ void test_owner_geometry_reference_points(void) {
     ASSERT_EQ(60, svc_speed_get_kmh_x10(), "125 об/мин при D=255 = 6,0 км/ч");
 }
 
+/* Фильтр дребезга — настройка (ADR-0045): порог доходит до HAL при старте
+   и после записи из веба, без перезапуска */
+void test_glitch_filter_from_settings(void) {
+    printf("--- test_glitch_filter_from_settings ---\n");
+    memset(mock_eeprom, 0xFF, sizeof(mock_eeprom));
+    cfg_settings_init();
+    mock_min_period = -1;
+    svc_speed_init();
+    ASSERT_EQ(ENCODER_MIN_PERIOD_US, mock_min_period, "при старте — умолчание 200 мкс");
+    uint8_t b[2] = { (uint8_t)(1000 & 0xFF), (uint8_t)(1000 >> 8) };
+    ASSERT_EQ(0, cfg_settings_set_field((uint16_t)offsetof(settings_t, encoder_min_period_us), b, 2),
+              "порог 1000 мкс записан");
+    svc_speed_update();
+    ASSERT_EQ(1000, mock_min_period, "после записи — 1000 мкс со следующего обновления");
+}
+
 int main(void) {
     printf("=========================================\n");
     printf("  svc_speed Unit Tests (ADR-0023)\n");
@@ -603,6 +622,7 @@ int main(void) {
     test_odometer_follows_settings();
     test_zero_geometry_falls_back_instead_of_dividing_by_zero();
     test_owner_geometry_reference_points();
+    test_glitch_filter_from_settings();
 
     printf("\n=========================================\n");
     printf("  Results: %d passed, %d failed\n", pass, fail);

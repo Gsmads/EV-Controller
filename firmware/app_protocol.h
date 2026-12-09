@@ -28,7 +28,7 @@
  *   Watchdog: если команда не приходит uart_pedal_timeout_ms (200мс) —
  *   виртуальная педаль сбрасывается в 0 автоматически.
  *
- * @version 4.0.0
+ * @version 5.1.0
  */
 #pragma once
 #include <stdint.h>
@@ -42,7 +42,7 @@
 
 /** Старшая версия протокола: первый байт кадра телеметрии. Мост и ESP32
     сверяют его и не разбирают кадр другой версии (PROTOCOL.md). */
-#define PROTO_VERSION_MAJOR 4
+#define PROTO_VERSION_MAJOR 5
 
 /* Пакет до кодирования: команда, полезная нагрузка, CRC */
 #define PROTO_MAX_PACKET    (1 + PROTO_MAX_PAYLOAD + 2)   /* 63 */
@@ -66,6 +66,7 @@
 #define CMD_SAVE_SETTINGS      0x11    /* —: сохранить в EEPROM */
 #define CMD_RESET_DEFAULTS     0x12    /* —: сброс к заводским */
 #define CMD_RESET_ODOMETER     0x13    /* —: сброс одометра */
+#define CMD_GET_PARAM          0x14    /* u16 номер поля реестра → RSP_PARAM */
 
 #define CMD_GET_TELEMETRY      0x20    /* —: запрос одного пакета */
 #define CMD_SET_TELEM_RATE     0x21    /* uint8: авто-телеметрия (0=off, 1–50 Гц) */
@@ -77,6 +78,17 @@
 #define RSP_NACK            0x81
 #define RSP_TELEMETRY       0x82
 #define RSP_PONG            0x83
+/**
+ * Поле реестра настроек (ответ на CMD_GET_PARAM, протокол 4.1.0):
+ *   u16 номер, u16 всего полей, u16 id, u16 смещение в settings_t,
+ *   u8 тип (param_type_t), u8 флаги (param_flag_t),
+ *   i32 min, i32 max, i32 текущее значение,
+ *   u8 длина имени, имя (ASCII, без нуля): «pedal_gas_min», «eco.decel_rate».
+ * 23 байта и имя. Веб строит вкладку настроек из этих ответов
+ * (решение владельца 09.12.2026, ADR-0042).
+ */
+#define RSP_PARAM           0x84
+#define RSP_PARAM_HEAD      23
 
 /* --- Коды ошибок --- */
 #define ERR_UNKNOWN_CMD     0x01
@@ -105,7 +117,7 @@
 #define ERR_SAVE_FAILED     0x09
 
 /* ====================================================================
- *  Структура телеметрии v4 (протокол 4.0.0)
+ *  Структура телеметрии v5 (протокол 5.0.0)
  *
  *  Размер: 57 байт. Порядок и смысл полей обязаны совпадать с таблицей
  *  docs/PROTOCOL.md и с разбором в tools/gui/server.py. Новое поле
@@ -135,9 +147,10 @@ typedef struct __attribute__((packed)) {
     uint16_t speed_rpm_r;        /* 22 */
     uint16_t speed_kmh_x10;      /* 24 */
 
-    /* Токи: TLM_CURRENT_NO_DATA, пока нет защиты по току (AUDIT T-12) */
-    uint16_t current_ma_l;       /* 26 */
-    uint16_t current_ma_r;       /* 28 */
+    /* Токи (ADR-0043): мА со знаком, среднее за период кадра;
+       TLM_CURRENT_NO_DATA — нет данных, бит «не меньше» — в sensors */
+    int16_t  current_ma_l;       /* 26 */
+    int16_t  current_ma_r;       /* 28 */
 
     uint16_t faults;             /* 30: SAFETY_FAULT_*, CONTROL_FAULT_* */
     uint32_t uptime_ms;          /* 32 */
@@ -145,7 +158,7 @@ typedef struct __attribute__((packed)) {
     /* Состояние целиком (TLM_STATE_*, TLM_LEVER_*, TLM_SENSORS_*) */
     uint8_t  state;              /* 36: супервизор, стоянка, выходы, реле, направление */
     uint8_t  lever_link;         /* 37: рычаг, пульт, телефон */
-    uint8_t  sensors;            /* 38: колёса, связь с PCA9535 */
+    uint8_t  sensors;            /* 38: колёса, связь с PCA9535, край канала тока */
     uint8_t  panel_inputs;       /* 39: входы порта 1 PCA9535 как прочитаны */
     uint8_t  reset_cause;        /* 40: HAL_RESET_* */
     uint8_t  settings_source;    /* 41: settings_source_t и число заменённых полей */
@@ -161,9 +174,11 @@ typedef struct __attribute__((packed)) {
     uint8_t  longest_step_ms;    /* 56: самый длинный такт, 255 — и длиннее */
 } telemetry_packet_t;
 
-/** Ток мотора неизвестен: датчика нет или он не читается. Ноль был бы
-    неотличим от «мотор не потребляет» (CLAUDE.md §7, AUDIT T-12). */
-#define TLM_CURRENT_NO_DATA      0xFFFFu
+/** Ток мотора неизвестен: ноль датчика не замерен или вне окна — датчика
+    нет, он не привязан к каналу или неисправен. Ноль был бы неотличим от
+    «мотор не потребляет» (CLAUDE.md §7, AUDIT T-12). Настоящий ток по
+    модулю не больше 28 А (svc_current.cpp), с меткой не совпадает. */
+#define TLM_CURRENT_NO_DATA      ((int16_t)(-32767 - 1))
 
 /* Поле state */
 #define TLM_STATE_SAFETY_MASK    0x03u  /**< safety_state_t: 0 LOCKED, 1 DRIVE, 2 ESTOP */
@@ -186,6 +201,10 @@ typedef struct __attribute__((packed)) {
 #define TLM_SENSORS_WHEEL_R_MASK 0x0Cu
 #define TLM_SENSORS_PCA_SHIFT    4      /**< pca9535_link_t */
 #define TLM_SENSORS_PCA_MASK     0x30u
+/** Ток мотора за кадр — нижняя оценка: хоть один замер вышел за линейный
+    участок канала, и настоящий ток по модулю не меньше (ADR-0043) */
+#define TLM_SENSORS_CURRENT_L_AT_LEAST 0x40u
+#define TLM_SENSORS_CURRENT_R_AT_LEAST 0x80u
 
 /* Поле settings_source */
 #define TLM_SETTINGS_SRC_MASK    0x0Fu  /**< settings_source_t */

@@ -148,6 +148,7 @@ python server.py --port /dev/ttyUSB0             # 250000 бод, как в пр
 python server.py --port COM3                    # Windows
 python server.py --ws-port 8765 --http-port 8000
 python server.py -v                              # verbose log
+python server.py --log-dir logs                  # каждый кадр — строка CSV, файл на запуск
 ```
 
 ### 5.2 Что должно работать сразу
@@ -179,6 +180,8 @@ python server.py -v                              # verbose log
 { cmd: 'resetDefaults' }
 { cmd: 'resetOdometer' }
 { cmd: 'ping' }
+{ cmd: 'takeControl' }    // мост: передать управление этой вкладке (ADR-0041), в Nano не уходит
+{ cmd: 'getParam', index }  // поле реестра настроек по номеру (ADR-0042), ответ — 'param'
 { cmd: 'getTelemetry' }
 { cmd: 'setTelemRate', hz: 10 }
 ```
@@ -186,7 +189,7 @@ python server.py -v                              # verbose log
 ### 6.2 Сервер → Клиент
 
 ```javascript
-// Телеметрия v4 (протокол 4.0.0, 10 Гц). Поля и их смысл — docs/PROTOCOL.md;
+// Телеметрия v5 (протокол 5.0.0, 10 Гц). Поля и их смысл — docs/PROTOCOL.md;
 // мост раскладывает битовые поля, подписи к числам — static/js/protocol.js
 {
   type: 'telemetry',
@@ -195,7 +198,8 @@ python server.py -v                              # verbose log
   brakePhysical, brakeUart, brakeEffective,
   targetPwm, currentPwm, pwmFreqHz,
   speedRpmL, speedRpmR, speedKmhX10,
-  currentMaL, currentMaR,                     // null — нет данных (датчиков тока ещё нет)
+  currentMaL, currentMaR,                     // мА со знаком, среднее за кадр; null — нет данных
+  currentAtLeastL, currentAtLeastR,           // был замер за краем канала: ток не меньше (ADR-0043)
   faults, uptimeMs,
   safetyState, standstill, outputsOn, motorPower, reverse, dirHold, saving,
   lever, peer, remote, wheelStateL, wheelStateR, pcaLink, panelInputs,
@@ -206,6 +210,16 @@ python server.py -v                              # verbose log
 
 // Статус подключения; error — в том числе «прошивка другой версии протокола»
 { type: 'status', state: 'connected'|'disconnected', port, error }
+
+// Кто управляет машиной (ADR-0041): you — эта вкладка, held — какая-то.
+// Педали, стенд, снятие E-STOP и запись настроек мост принимает только
+// от управляющей; остальным — NACK с кодом моста 0xF1. E-STOP — от любой.
+{ type: 'control', you, held }
+
+// Поле реестра настроек (ответ на getParam, ADR-0042). Вкладка «Настройки»
+// строится из этих ответов: группа — по id, поле ввода — по типу и
+// границам, подпись — словарь в settings.js, без подписи — имя поля.
+{ type: 'param', index, count, id, offset, ptype, flags, min, max, value, name }
 
 // Debug-текст от Arduino (если попадает в Serial помимо бинарных пакетов)
 { type: 'log', message: "..." }
@@ -264,7 +278,8 @@ python server.py -v                              # verbose log
       будут датчики. Сейчас в `charts.js` есть `CHART_DEFS`, добавление графика =
       один объект.
 
-- [ ] **Логирование** — экспорт телеметрии в CSV, проигрывание записанных сессий.
+- [x] **Запись телеметрии в CSV** — мостом, `--log-dir` (статистика токов для будущей защиты, ADR-0043).
+- [ ] **Проигрывание записанных сессий** в вебе.
 
 ### 7.2 Долгосрочные (MVP-3+)
 

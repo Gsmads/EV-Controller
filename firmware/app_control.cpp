@@ -12,6 +12,7 @@
 #include "svc_power.h"
 #include "svc_link.h"
 #include "svc_mode.h"
+#include "svc_current.h"
 #include "cfg_settings.h"
 #include "hal_system.h"
 
@@ -41,6 +42,7 @@ void app_control_init(void)
     svc_safety_init();
     svc_power_init();
     svc_link_init();
+    svc_current_init();
     last_target = 0;
     last_step_ms = hal_system_millis();
     late_steps = 0;
@@ -124,6 +126,12 @@ void app_control_step(void)
        и по датчикам скорости: накат без ШИМ — тоже не стоянка, а молчащие
        датчики — не повод считать колёса стоящими. */
     svc_safety_outputs(pwm, target, svc_speed_get_motion());
+
+    /* 8а. Ток моторов — только замер, решений по нему нет (ADR-0043).
+       Ноль датчика меряется, пока ток заведомо не течёт: стоим — значит,
+       ШИМ и цель ноль и драйверы в STOP, — и стенд выключен: на стенде
+       снятый ~STOP может крутить мотор (AUDIT H-1). */
+    svc_current_update((svc_safety_is_standstill() && !svc_motor_bench_active()) ? 1 : 0);
 
     /* 9. Реле питания моторов (ADR-0039): включены, пока можно ехать;
        после E-STOP — выключаются, когда машина встала. */
