@@ -10,11 +10,15 @@
  * Запись — SET_PARAM по смещению из ответа; после ответа контроллера поле
  * перечитывается, и показывается то, что действительно в ОЗУ. Записанное
  * действует сразу, но в EEPROM попадает только по «Сохранить».
+ *
+ * Поле с флагом «не используется» прошивка не читает (ADR-0044): оно
+ * показывается серым и без кнопки записи — запись получила бы NACK
+ * «не реализовано», а машина бы не изменилась.
  */
 import { DRIVE_MODE_NAMES, describeNack } from '../protocol.js';
 
 const CMD_SET_PARAM = 0x10, CMD_SAVE = 0x11, CMD_RESET = 0x12;
-const FLAG_READONLY = 0x01, FLAG_ALLOW_FF = 0x02, FLAG_STOP_ONLY = 0x08;
+const FLAG_READONLY = 0x01, FLAG_ALLOW_FF = 0x02, FLAG_STOP_ONLY = 0x08, FLAG_UNUSED = 0x10;
 const TYPE_SIZE = { 0: 1, 1: 2, 2: 2 };          // param_type_t: U8, U16, I16
 const REPLY_TIMEOUT_MS = 600;
 const RETRIES = 3;
@@ -230,13 +234,15 @@ export class SettingsWidget {
 
   _row(p) {
     const row = document.createElement('div');
-    row.className = 'settings-row';
-    const ro = (p.flags & FLAG_READONLY) !== 0;
+    const unused = (p.flags & FLAG_UNUSED) !== 0;
+    row.className = unused ? 'settings-row unused' : 'settings-row';
+    const ro = (p.flags & FLAG_READONLY) !== 0 || unused;
     const label = document.createElement('span');
     label.className = 'key';
     label.textContent = LABELS[baseName(p.name)] ?? p.name;
     label.title = `${p.name} · id 0x${p.id.toString(16).padStart(4, '0')} · смещение ${p.offset}` +
-                  ` · ${p.min}…${p.max}`;
+                  ` · ${p.min}…${p.max}` +
+                  (unused ? ' · прошивка это поле пока не читает: функции ещё нет' : '');
     row.appendChild(label);
 
     let input;
@@ -268,7 +274,8 @@ export class SettingsWidget {
 
     const tags = document.createElement('span');
     tags.className = 'tags';
-    tags.textContent = ro ? 'только чтение' : (p.flags & FLAG_STOP_ONLY) ? 'на стоянке' : '';
+    tags.textContent = unused ? 'не используется'
+      : ro ? 'только чтение' : (p.flags & FLAG_STOP_ONLY) ? 'на стоянке' : '';
     row.appendChild(tags);
 
     if (!ro) {

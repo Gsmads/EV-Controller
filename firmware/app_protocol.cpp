@@ -281,18 +281,26 @@ static void handle_set_param(const uint8_t *payload, uint8_t len)
         return;
     }
 
+    param_desc_t desc;
+    uint8_t known = cfg_params_find_by_offset(offset, &desc);
+
+    /* Поле, которое прошивка не читает (ADR-0044): «не реализовано», и на
+       ходу тоже — остановка его не оживит. */
+    if (known && (desc.flags & PARAM_FLAG_UNUSED)) {
+        send_nack(CMD_SET_PARAM, ERR_NOT_IMPLEMENTED);
+        return;
+    }
+
     /* Поля, смена которых на ходу опасна (полярность DIR — реверс под
        газом), пишутся только на стоянке. */
-    param_desc_t desc;
-    if (cfg_params_find_by_offset(offset, &desc) &&
-        (desc.flags & PARAM_FLAG_REQUIRES_STOP) && !svc_safety_is_standstill()) {
+    if (known && (desc.flags & PARAM_FLAG_REQUIRES_STOP) && !svc_safety_is_standstill()) {
         send_nack(CMD_SET_PARAM, ERR_NOT_STOPPED);
         return;
     }
 
     uint8_t result = cfg_settings_set_field(offset, &payload[3], size);
     if (result != 0) {
-        send_nack(CMD_SET_PARAM, ERR_PARAM_RANGE);
+        send_nack(CMD_SET_PARAM, result == PARAM_UNUSED ? ERR_NOT_IMPLEMENTED : ERR_PARAM_RANGE);
         return;
     }
 

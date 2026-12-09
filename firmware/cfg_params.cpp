@@ -16,6 +16,12 @@
 #define S(field)  ((uint16_t)offsetof(settings_t, field))
 #define P(field)  ((uint16_t)offsetof(drive_profile_t, field))
 
+/* Поле, которое прошивка не читает (ADR-0044, AUDIT W-10): запись
+   отвергается NACK «не реализовано». Флаг снимается той же правкой, что
+   начинает читать поле; совпадение с кодом проверяет CI-сторож
+   tools/ci/check_unused_params.py. */
+#define UNUSED     PARAM_FLAG_UNUSED
+
 /* Только на стоянке (ADR-0035 §6): поля, смена которых действует сразу
    и опасна, пока машина ещё катится после записи. Любая запись взводит
    блокировку старта (ADR-0030), и газ перестаёт действовать, но спад
@@ -121,8 +127,9 @@ static const param_rom_t UTIL_ROM profile_params[] = {
        действует, было бы молчаливой заглушкой — хуже того, опасной: Eco
        с direction = 1 поехал бы назад, если бы кто-то начал его читать. */
     { { 0x0108, P(direction),      PARAM_U8,  PARAM_FLAG_READONLY, 0, 1 }, "direction" },
-    /* 0xFF означает «брать общую кривую», поэтому допустимо сверх диапазона. */
-    { { 0x0109, P(pedal_curve),    PARAM_U8,  STOP_ONLY | PARAM_FLAG_ALLOW_FF,
+    /* 0xFF означает «брать общую кривую», поэтому допустимо сверх диапазона.
+       Кривую профиля не читает никто (T-7): svc_pedals берёт общую. */
+    { { 0x0109, P(pedal_curve),    PARAM_U8,  STOP_ONLY | PARAM_FLAG_ALLOW_FF | UNUSED,
                                  0, CURVE_MAX }, "pedal_curve" },
     { { 0x010A, P(_pad),           PARAM_U8,  PARAM_FLAG_READONLY, 0, 0 }, "_pad" },
 };
@@ -155,16 +162,18 @@ static const param_rom_t UTIL_ROM scalar_params[] = {
                                         PEDAL_EMA_ALPHA_MIN, 255 }, "pedal_ema_alpha" },
     { { 0x020A, S(_pad1),                 PARAM_U8,  PARAM_FLAG_READONLY, 0, 0 }, "_pad1" },
 
-    /* --- PID руля. Физической границы нет до замеров на железе --- */
-    { { 0x0301, S(eps_kp),      PARAM_I16, PARAM_FLAG_TYPE_MAX, -32768, 32767 }, "eps_kp" },
-    { { 0x0302, S(eps_ki),      PARAM_I16, PARAM_FLAG_TYPE_MAX, -32768, 32767 }, "eps_ki" },
-    { { 0x0303, S(eps_kd),      PARAM_I16, PARAM_FLAG_TYPE_MAX, -32768, 32767 }, "eps_kd" },
-    { { 0x0304, S(eps_center),  PARAM_U16, PARAM_FLAG_NONE,     0, ADC_RAW_MAX }, "eps_center" },
+    /* --- PID руля. Физической границы нет до замеров на железе.
+       Усилителя руля ещё нет: поля не читает никто --- */
+    { { 0x0301, S(eps_kp),      PARAM_I16, PARAM_FLAG_TYPE_MAX | UNUSED, -32768, 32767 }, "eps_kp" },
+    { { 0x0302, S(eps_ki),      PARAM_I16, PARAM_FLAG_TYPE_MAX | UNUSED, -32768, 32767 }, "eps_ki" },
+    { { 0x0303, S(eps_kd),      PARAM_I16, PARAM_FLAG_TYPE_MAX | UNUSED, -32768, 32767 }, "eps_kd" },
+    { { 0x0304, S(eps_center),  PARAM_U16, UNUSED,                       0, ADC_RAW_MAX }, "eps_center" },
 
-    /* --- Защита по току: предел задаёт датчик --- */
-    { { 0x0401, S(current_limit_soft_ma), PARAM_U16, PARAM_FLAG_NONE, 0, CURRENT_MAX_MA }, "current_limit_soft_ma" },
-    { { 0x0402, S(current_limit_hard_ma), PARAM_U16, PARAM_FLAG_NONE, 0, CURRENT_MAX_MA }, "current_limit_hard_ma" },
-    { { 0x0403, S(current_limit_time_ms), PARAM_U16, PARAM_FLAG_TYPE_MAX, 0, 65535 }, "current_limit_time_ms" },
+    /* --- Защита по току: предел задаёт датчик. Защиты ещё нет: ток только
+       измеряется (ADR-0043), пороги не читает никто --- */
+    { { 0x0401, S(current_limit_soft_ma), PARAM_U16, UNUSED, 0, CURRENT_MAX_MA }, "current_limit_soft_ma" },
+    { { 0x0402, S(current_limit_hard_ma), PARAM_U16, UNUSED, 0, CURRENT_MAX_MA }, "current_limit_hard_ma" },
+    { { 0x0403, S(current_limit_time_ms), PARAM_U16, PARAM_FLAG_TYPE_MAX | UNUSED, 0, 65535 }, "current_limit_time_ms" },
 
     /* --- Таймауты связи. uart_timeout_ms — сколько молчит пульт, прежде
        чем связь считается потерянной (ADR-0006). Пульт шлёт LINK_STATUS
@@ -175,9 +184,9 @@ static const param_rom_t UTIL_ROM scalar_params[] = {
     { { 0x0502, S(uart_pedal_timeout_ms), PARAM_U16, PARAM_FLAG_NONE,
                                         PEDAL_TIMEOUT_MIN_MS, PEDAL_TIMEOUT_MAX_MS }, "uart_pedal_timeout_ms" },
 
-    /* --- Электронный дифференциал --- */
-    { { 0x0601, S(diff_enabled), PARAM_U8, PARAM_FLAG_NONE, 0, 1 }, "diff_enabled" },
-    { { 0x0602, S(diff_gain),    PARAM_U8, PARAM_FLAG_NONE, 0, PERCENT_MAX }, "diff_gain" },
+    /* --- Электронный дифференциал: ещё нет, поля не читает никто --- */
+    { { 0x0601, S(diff_enabled), PARAM_U8, UNUSED, 0, 1 }, "diff_enabled" },
+    { { 0x0602, S(diff_gain),    PARAM_U8, UNUSED, 0, PERCENT_MAX }, "diff_gain" },
 
     /* --- Мотор. Связь: пол не выше потолка ни одного режима с движением --- */
     { { 0x0701, S(motor_deadzone), PARAM_U8, PARAM_FLAG_NONE, 0, 255 }, "motor_deadzone" },
@@ -199,8 +208,9 @@ static const param_rom_t UTIL_ROM scalar_params[] = {
     /* --- UART (ADR-0016, ADR-0019) --- */
     { { 0x0901, S(uart_baud_code),  PARAM_U8, PARAM_FLAG_NONE, 0, UART_BAUD_CODE_COUNT - 1 }, "uart_baud_code" },
     { { 0x0902, S(uart_tx_policy),  PARAM_U8, PARAM_FLAG_NONE, 0, 1 }, "uart_tx_policy" },
-    /* Границы испытательного периода названы в самом ADR-0019. */
-    { { 0x0903, S(uart_baud_probation_ms), PARAM_U16, PARAM_FLAG_NONE, 2000, 60000 }, "uart_baud_probation_ms" },
+    /* Границы испытательного периода названы в самом ADR-0019. Смены
+       скорости с откатом ещё нет: период не читает никто. */
+    { { 0x0903, S(uart_baud_probation_ms), PARAM_U16, UNUSED, 2000, 60000 }, "uart_baud_probation_ms" },
 
     /* --- Карта каналов АЦП (ADR-0009, ADR-0020). Смена канала на ходу
        запрещена тем же ADR-0009 --- */

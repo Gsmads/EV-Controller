@@ -843,6 +843,42 @@ void test_get_param_by_index(void) {
     ASSERT_EQ(ERR_BAD_PAYLOAD, nack_code_for(CMD_GET_PARAM), "без номера — NACK 0x02");
 }
 
+/* Поле, которое прошивка не читает (ADR-0044): запись — NACK «не
+   реализовано», в том числе на ходу; описание поля несёт флаг 0x10 */
+void test_unused_param_not_implemented(void) {
+    printf("--- test_unused_param_not_implemented ---\n");
+    reset_all();
+    int16_t kp = cfg_settings_get()->eps_kp;
+    uint16_t off = (uint16_t)offsetof(settings_t, eps_kp);
+    uint8_t setp[5] = { (uint8_t)off, (uint8_t)(off >> 8), 2, 44, 1 };
+    send_cmd(CMD_SET_PARAM, setp, 5);
+    ASSERT_EQ(ERR_NOT_IMPLEMENTED, nack_code_for(CMD_SET_PARAM), "eps_kp: NACK 0x05");
+    ASSERT_EQ(kp, cfg_settings_get()->eps_kp, "значение не изменилось");
+    ASSERT_EQ(SAFETY_DRIVE, svc_safety_get_state(), "отказ не взводит блокировку старта");
+
+    /* Кривая педали профиля пишется только на стоянке, но она не действует
+       вовсе: на ходу ответ тот же, а не «сначала остановитесь» */
+    svc_safety_outputs(250, 300, SPEED_MOTION_MOVING);
+    off = (uint16_t)(offsetof(settings_t, profiles) + DRIVE_MODE_ECO * sizeof(drive_profile_t)
+                     + offsetof(drive_profile_t, pedal_curve));
+    uint8_t setc[4] = { (uint8_t)off, (uint8_t)(off >> 8), 1, 1 };
+    send_cmd(CMD_SET_PARAM, setc, 4);
+    ASSERT_EQ(ERR_NOT_IMPLEMENTED, nack_code_for(CMD_SET_PARAM), "pedal_curve на ходу: тоже 0x05");
+
+    /* Описание eps_kp: флаг «не используется» */
+    char name[CFG_PARAMS_NAME_MAX + 1];
+    uint16_t at = 0xFFFF;
+    for (uint16_t i = 0; i < cfg_params_field_count(); i++) {
+        (void)cfg_params_field_name(i, name, sizeof(name));
+        if (strcmp(name, "eps_kp") == 0) at = i;
+    }
+    uint8_t idx[2] = { (uint8_t)at, (uint8_t)(at >> 8) };
+    send_cmd(CMD_GET_PARAM, idx, 2);
+    uint8_t pl[64]; uint8_t n = 0;
+    ASSERT_EQ(1, find_response_ex(RSP_PARAM, pl, &n), "описание eps_kp читается");
+    ASSERT_EQ(0x10, pl[9] & 0x10, "во флагах — «не используется»");
+}
+
 static void fake_telemetry(telemetry_packet_t *t) {
     memset(t, 0, sizeof(*t));
     t->faults = 0x0001;
@@ -900,6 +936,7 @@ int main(void) {
     test_save_and_reset_only_at_standstill();
     test_save_on_worn_eeprom_is_nacked();
     test_set_param_rearms_interlock();
+    test_unused_param_not_implemented();
     test_bench_only_under_estop();
     test_bench_refusal_names_the_reason();
     test_get_telemetry();

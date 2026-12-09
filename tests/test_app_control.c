@@ -644,7 +644,7 @@ void test_reset_defaults_at_standstill_rearms(void) {
  * ==================================================================== */
 
 static const uint16_t STOP_ONLY_IDS[] = {
-    0x0106, 0x0107, 0x0109,                          /* ШИМ, кривая профиля */
+    0x0106, 0x0107,                                  /* ШИМ */
     0x0201, 0x0202, 0x0203, 0x0204, 0x0205,          /* чтение педалей */
     0x0206, 0x0207, 0x0208, 0x0209,
     0x0702,                                          /* полярность DIR */
@@ -699,6 +699,12 @@ void test_stop_only_fields_refused_while_moving(void) {
     tx_len = 0;
     rewrite_param(0x0108); ticks(1);
     ASSERT_EQ(ERR_PARAM_RANGE, last_nack(CMD_SET_PARAM), "направление профиля не пишется");
+
+    /* Кривую педали профиля прошивка не читает (T-7, ADR-0044): «не
+       реализовано», а не «только на стоянке» */
+    tx_len = 0;
+    rewrite_param(0x0109); ticks(1);
+    ASSERT_EQ(ERR_NOT_IMPLEMENTED, last_nack(CMD_SET_PARAM), "кривая профиля: не реализовано");
 
     /* Поля, которые родитель меняет на ходу: потолок, темпы, пол */
     tx_len = 0;

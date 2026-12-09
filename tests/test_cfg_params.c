@@ -117,10 +117,12 @@ void test_enum_bounds(void) {
 void test_current_limit_bounded_by_sensor(void) {
     printf("--- test_current_limit_bounded_by_sensor ---\n");
     fresh();
-    ASSERT_EQ(PARAM_OK, set_u16(offsetof(settings_t, current_limit_hard_ma), 20000),
-              "20 А — предел датчика ACS712-20A");
-    ASSERT_EQ(PARAM_OUT_OF_RANGE, set_u16(offsetof(settings_t, current_limit_hard_ma), 20001),
-              "выше предела датчика порог бессмыслен: он никогда не сработает");
+    /* Защиты по току нет (ADR-0043), и запись порога отвергается
+       (ADR-0044). Граница в описании осталась: её получит защита. */
+    param_desc_t d;
+    ASSERT_EQ(1, cfg_params_find_by_offset(offsetof(settings_t, current_limit_hard_ma), &d),
+              "порог тока описан в реестре");
+    ASSERT_EQ(20000, d.max, "граница — 20 А, предел датчика ACS712-20A");
 }
 
 /* ====================================================================
@@ -343,7 +345,17 @@ void test_defaults_pass_registry(void) {
         uint8_t size = (d.type == PARAM_U8) ? 1 : 2;
         uint8_t cur[2];
         memcpy(cur, (const uint8_t *)cfg_settings_get() + off, size);
-        uint8_t st = cfg_settings_set_field(off, cur, size);
+        /* Поле, которое прошивка не читает, не пишется (ADR-0044), но его
+           умолчание всё равно обязано лежать в границах: иначе блок из
+           EEPROM при загрузке считался бы испорченным */
+        uint8_t st;
+        if (d.flags & PARAM_FLAG_UNUSED) {
+            int32_t v = 0;
+            (void)cfg_params_decode(&d, cur, size, &v);
+            st = cfg_params_check(&d, v);
+        } else {
+            st = cfg_settings_set_field(off, cur, size);
+        }
         checked++;
         if (st != PARAM_OK) {
             refused++;
@@ -393,11 +405,16 @@ void test_size_mismatch(void) {
 void test_allow_ff_sentinel(void) {
     printf("--- test_allow_ff_sentinel ---\n");
     fresh();
-    uint16_t off = OFF_PROFILE(DRIVE_MODE_SPORT, pedal_curve);
-    ASSERT_EQ(PARAM_OK, set_u8(off, 0xFF),
+    /* Единственное поле с меткой 0xFF — кривая педали профиля. Её не читает
+       никто (T-7), и запись отвергается (ADR-0044), поэтому метка
+       проверяется по описанию: им же проверяется блок из EEPROM */
+    param_desc_t d;
+    ASSERT_EQ(1, cfg_params_find_by_offset(OFF_PROFILE(DRIVE_MODE_SPORT, pedal_curve), &d),
+              "кривая педали профиля описана");
+    ASSERT_EQ(PARAM_OK, cfg_params_check(&d, 0xFF),
               "0xFF в профиле означает «брать общую кривую» и допустим");
-    ASSERT_EQ(PARAM_OK, set_u8(off, 2), "обычное значение тоже");
-    ASSERT_EQ(PARAM_OUT_OF_RANGE, set_u8(off, 3), "а 3 — нет");
+    ASSERT_EQ(PARAM_OK, cfg_params_check(&d, 2), "обычное значение тоже");
+    ASSERT_EQ(PARAM_OUT_OF_RANGE, cfg_params_check(&d, 3), "а 3 — нет");
 }
 
 void test_valid_write_lands(void) {
@@ -535,6 +552,68 @@ void test_every_field_has_a_name(void) {
     ASSERT_EQ(0, cfg_params_field_name(0, buf, 4), "короткий буфер — отказ, а не обрезанное имя");
 }
 
+/* ====================================================================
+ *  W-10, ADR-0044: поля, которые прошивка не читает
+ *
+ *  Список сверен поиском чтений по firmware/ 09.12.2026. Его же держит
+ *  CI-сторож tools/ci/check_unused_params.py: появилась функция — поле
+ *  уходит отсюда вместе с флагом.
+ * ==================================================================== */
+
+static const char *const UNUSED_FIELDS[] = {
+    "eps_kp", "eps_ki", "eps_kd", "eps_center",
+    "current_limit_soft_ma", "current_limit_hard_ma", "current_limit_time_ms",
+    "diff_enabled", "diff_gain", "uart_baud_probation_ms",
+};
+
+static int listed_unused(const char *name) {
+    const char *dot = strchr(name, '.');
+    if (dot && strcmp(dot + 1, "pedal_curve") == 0) return 1;   /* T-7: во всех профилях */
+    for (size_t i = 0; i < sizeof(UNUSED_FIELDS) / sizeof(UNUSED_FIELDS[0]); i++)
+        if (strcmp(name, UNUSED_FIELDS[i]) == 0) return 1;
+    return 0;
+}
+
+void test_unused_fields_flagged(void) {
+    printf("--- test_unused_fields_flagged ---\n");
+    fresh();
+    uint16_t n = cfg_params_field_count();
+    int flagged = 0, mismatch = 0, readonly_too = 0;
+    for (uint16_t i = 0; i < n; i++) {
+        param_desc_t d;
+        char name[CFG_PARAMS_NAME_MAX + 1];
+        (void)cfg_params_field(i, &d);
+        (void)cfg_params_field_name(i, name, sizeof(name));
+        int has = (d.flags & PARAM_FLAG_UNUSED) ? 1 : 0;
+        flagged += has;
+        if (has && (d.flags & PARAM_FLAG_READONLY)) readonly_too++;
+        if (has != listed_unused(name)) {
+            mismatch++;
+            printf("    %s: флаг %d, в списке %d\n", name, has, listed_unused(name));
+        }
+    }
+    ASSERT_EQ(19, flagged, "19 полей: 10 одиночных и кривая педали в 9 профилях");
+    ASSERT_EQ(0, mismatch, "флаг стоит ровно у непрочитанных полей");
+    ASSERT_EQ(0, readonly_too, "«только чтение» и «не используется» не смешиваются");
+}
+
+void test_unused_field_write_refused(void) {
+    printf("--- test_unused_field_write_refused ---\n");
+    fresh();
+    int16_t kp = cfg_settings_get()->eps_kp;
+    ASSERT_EQ(PARAM_UNUSED, set_u16(offsetof(settings_t, eps_kp), 300),
+              "eps_kp: руля нет — запись отвергнута");
+    ASSERT_EQ(kp, cfg_settings_get()->eps_kp, "и значение не изменилось");
+    ASSERT_EQ(PARAM_UNUSED, set_u16(offsetof(settings_t, current_limit_hard_ma), 10000),
+              "порог тока: защиты нет — отвергнута");
+    uint8_t curve = cfg_settings_get_profile(DRIVE_MODE_ECO)->pedal_curve;
+    ASSERT_EQ(PARAM_UNUSED, set_u8(OFF_PROFILE(DRIVE_MODE_ECO, pedal_curve), (uint8_t)(curve == 2 ? 0 : 2)),
+              "кривая педали профиля не действует (T-7) — отвергнута");
+    ASSERT_EQ(curve, cfg_settings_get_profile(DRIVE_MODE_ECO)->pedal_curve, "и не изменилась");
+    ASSERT_EQ(PARAM_OK, set_u16(offsetof(settings_t, pedal_gas_min), 20),
+              "прочитанное прошивкой поле пишется как раньше");
+}
+
 int main(void) {
     printf("=========================================\n");
     printf("  cfg_params Unit Tests\n");
@@ -568,6 +647,8 @@ int main(void) {
     test_registry_lookup();
     test_every_descriptor_sane();
     test_every_field_has_a_name();
+    test_unused_fields_flagged();
+    test_unused_field_write_refused();
 
     printf("\n=========================================\n");
     printf("  Results: %d passed, %d failed\n", pass, fail);

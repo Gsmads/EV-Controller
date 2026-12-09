@@ -63,6 +63,14 @@ jobs:
       - name: Сторож — каждый модуль firmware/ компилируется
         run: tools/ci/check_modules_compile.sh
 
+      # Флаг «не используется» в реестре настроек (ADR-0044) правдив, только
+      # пока совпадает с кодом: сначала самопроверка сторожа, потом он сам.
+      - name: Самопроверка сторожа флага «не используется»
+        run: tools/ci/test_check_unused_params.py
+
+      - name: Сторож — флаг «не используется» совпадает с кодом
+        run: tools/ci/check_unused_params.py
+
       - name: Сборка и прогон тестов
         working-directory: tests
         run: make run

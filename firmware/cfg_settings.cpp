@@ -701,6 +701,14 @@ uint8_t cfg_settings_set_field(uint16_t offset, const void *data, uint8_t size)
         return PARAM_UNKNOWN;
     }
 
+    /* Поле, которое прошивка не читает (ADR-0044): запись ничего не
+       изменила бы в машине, а ACK обещал бы обратное (CLAUDE.md §7). Блок
+       из EEPROM такие поля по-прежнему загружает: проверка — только здесь,
+       на записи. */
+    if (desc.flags & PARAM_FLAG_UNUSED) {
+        return PARAM_UNUSED;
+    }
+
     int32_t value;
     uint8_t status = cfg_params_decode(&desc, data, size, &value);
     if (status != PARAM_OK) {

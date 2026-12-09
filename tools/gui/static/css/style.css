@@ -550,3 +550,6 @@ body[data-view="settings"] .settings-view { display: block; }
 .settings-row .tags { color: var(--text-dim); font-size: 11px; }
 .settings-row .note { grid-column: 1 / -1; color: var(--accent-warning); font-size: 11px; }
 .settings-row .note:empty { display: none; }
+/* Поле, которое прошивка не читает (ADR-0044): видно, но не обещает действия */
+.settings-row.unused .key, .settings-row.unused input,
+.settings-row.unused select { opacity: 0.45; }
