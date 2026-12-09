@@ -100,23 +100,26 @@ PARAM_FMT = "<HHHHBBiiiB"
 PARAM_HEAD = struct.calcsize(PARAM_FMT)
 assert PARAM_HEAD == 23
 
-# Телеметрия v4 (протокол 4.0.0). Раскладка — telemetry_packet_t
+# Телеметрия v5 (протокол 5.0.0). Раскладка — telemetry_packet_t
 # в app_protocol.h и таблица docs/PROTOCOL.md; little-endian, без выравнивания:
 #   proto_major, drive_mode                       — 2 × uint8
 #   gas_phys, gas_uart, gas_eff,
 #   brake_phys, brake_uart, brake_eff,
 #   target_pwm, current_pwm, pwm_freq,
-#   rpm_l, rpm_r, kmh_x10, current_ma_l, current_ma_r — 14 × uint16
+#   rpm_l, rpm_r, kmh_x10                         — 12 × uint16
+#   current_ma_l, current_ma_r                    — 2 × int16 (ADR-0043)
 #   faults (uint16), uptime_ms (uint32)
 #   state, lever_link, sensors, panel_inputs,
 #   reset_cause, settings_source                  — 6 × uint8
 #   settings_repaired, rx_bad_frames, tx_dropped,
 #   late_steps, pca9535_faults, pulses_l, pulses_r — 7 × uint16
 #   longest_step_ms                               — uint8
-PROTO_VERSION_MAJOR = 4
-TELEMETRY_FMT = "<BB14HHI6B7HB"
+PROTO_VERSION_MAJOR = 5
+TELEMETRY_FMT = "<BB12H2hHI6B7HB"
 TELEMETRY_SIZE = struct.calcsize(TELEMETRY_FMT)
-assert TELEMETRY_SIZE == 57, "telemetry_packet_t v4 — 57 байт"
+assert TELEMETRY_SIZE == 57, "telemetry_packet_t v5 — 57 байт"
+# Ток неизвестен (TLM_CURRENT_NO_DATA): ноль датчика не замерен или вне окна
+CURRENT_NO_DATA = -32768
 
 # Команды, которые мост не пересылает, пока не может прочитать телеметрию
 # (прошивка другой версии протокола): вслепую нельзя ни ехать, ни снимать
@@ -278,7 +281,7 @@ class TelemetryVersionError(ValueError):
 
 
 def parse_telemetry(payload: bytes) -> dict:
-    """Распарсить telemetry_packet_t v4 (57 байт) в JSON-словарь.
+    """Распарсить telemetry_packet_t v5 (57 байт) в JSON-словарь.
 
     Битовые поля раскладываются здесь: браузер о двоичном формате не знает.
     Перечисления (состояние супервизора, рычаг, колёса) остаются числами —
@@ -293,6 +296,8 @@ def parse_telemetry(payload: bytes) -> dict:
             hint = "похоже на протокол 3.x: обновите прошивку"
         elif payload and payload[0] > PROTO_VERSION_MAJOR:
             hint = f"прошивка говорит протоколом {payload[0]}.x: обновите мост"
+        elif payload and payload[0] < PROTO_VERSION_MAJOR:
+            hint = f"прошивка говорит протоколом {payload[0]}.x: обновите прошивку"
         else:
             hint = "кадр не той длины или версии"
         raise TelemetryVersionError(
@@ -324,9 +329,13 @@ def parse_telemetry(payload: bytes) -> dict:
         "speedRpmL":       rpm_l,
         "speedRpmR":       rpm_r,
         "speedKmhX10":     kmh_x10,
-        # 0xFFFF — «нет данных» (TLM_CURRENT_NO_DATA): датчиков тока ещё нет
-        "currentMaL":      None if cur_l == 0xFFFF else cur_l,
-        "currentMaR":      None if cur_r == 0xFFFF else cur_r,
+        # Ток, мА со знаком, среднее за период кадра (ADR-0043). None — нет
+        # данных: ноль датчика не замерен или вне окна. AtLeast — был замер
+        # за краем канала, настоящий ток по модулю не меньше показанного.
+        "currentMaL":      None if cur_l == CURRENT_NO_DATA else cur_l,
+        "currentMaR":      None if cur_r == CURRENT_NO_DATA else cur_r,
+        "currentAtLeastL": cur_l != CURRENT_NO_DATA and bool(sensors & 0x40),
+        "currentAtLeastR": cur_r != CURRENT_NO_DATA and bool(sensors & 0x80),
         "faults":          faults,
         "uptimeMs":        uptime_ms,
         # state (TLM_STATE_*)

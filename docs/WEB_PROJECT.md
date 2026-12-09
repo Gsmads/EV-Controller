@@ -188,7 +188,7 @@ python server.py -v                              # verbose log
 ### 6.2 Сервер → Клиент
 
 ```javascript
-// Телеметрия v4 (протокол 4.0.0, 10 Гц). Поля и их смысл — docs/PROTOCOL.md;
+// Телеметрия v5 (протокол 5.0.0, 10 Гц). Поля и их смысл — docs/PROTOCOL.md;
 // мост раскладывает битовые поля, подписи к числам — static/js/protocol.js
 {
   type: 'telemetry',
@@ -197,7 +197,8 @@ python server.py -v                              # verbose log
   brakePhysical, brakeUart, brakeEffective,
   targetPwm, currentPwm, pwmFreqHz,
   speedRpmL, speedRpmR, speedKmhX10,
-  currentMaL, currentMaR,                     // null — нет данных (датчиков тока ещё нет)
+  currentMaL, currentMaR,                     // мА со знаком, среднее за кадр; null — нет данных
+  currentAtLeastL, currentAtLeastR,           // был замер за краем канала: ток не меньше (ADR-0043)
   faults, uptimeMs,
   safetyState, standstill, outputsOn, motorPower, reverse, dirHold, saving,
   lever, peer, remote, wheelStateL, wheelStateR, pcaLink, panelInputs,

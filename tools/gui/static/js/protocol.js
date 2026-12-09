@@ -146,12 +146,12 @@ export const FAULT_BITS = [
   { bit: 0x0008, name: 'ПУЛЬТ МОЛЧИТ' },
 ];
 
-// ---- Телеметрия v4 (протокол 4.0.0): подписи к числам, которые мост
+// ---- Телеметрия v5 (протокол 5.0.0): подписи к числам, которые мост
 // раскладывает из битовых полей кадра. Номера — из app_protocol.h и
 // перечислений сервисов; в прошивке они закреплены static_assert. ----
 
 /** Старшая версия протокола, которую понимает этот веб */
-export const PROTO_VERSION_MAJOR = 4;
+export const PROTO_VERSION_MAJOR = 5;
 
 /** Супервизор (svc_safety.h safety_state_t) */
 export const SAFETY_STATE_NAMES = { 0: 'LOCKED — ждём отпускания газа', 1: 'DRIVE', 2: 'E-STOP' };

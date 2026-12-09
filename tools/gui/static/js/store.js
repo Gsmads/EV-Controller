@@ -27,12 +27,14 @@ export class Store {
         speedRpmL: 0,
         speedRpmR: 0,
         speedKmhX10: 0,
-        currentMaL: null,      // null — «нет данных» (датчиков тока ещё нет)
+        currentMaL: null,      // мА со знаком; null — «нет данных» (ADR-0043)
         currentMaR: null,
+        currentAtLeastL: false, // был замер за краем канала: ток не меньше
+        currentAtLeastR: false,
         driveMode: 0,
         faults: 0,
         uptimeMs: 0,
-        // v4: до первого кадра — «неизвестно», а не правдоподобный ноль
+        // до первого кадра — «неизвестно», а не правдоподобный ноль
         fresh: false,          // кадр свежий: app.js, TELEMETRY_STALE_MS
         protoMajor: null,
         safetyState: null,

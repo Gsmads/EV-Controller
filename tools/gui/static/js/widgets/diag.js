@@ -1,5 +1,5 @@
 /**
- * diag.js — диагностика из телеметрии v4 (протокол 4.0.0)
+ * diag.js — диагностика из телеметрии v5 (протокол 5.0.0)
  *
  * Всё, что раньше было видно только изнутри прошивки: состояние
  * супервизора целиком, рычаг, связь, колёса, PCA9535, причина сброса,
@@ -24,6 +24,7 @@ const ROWS = [
   ['peer',     'Пульт'],
   ['wheels',   'Колёса Л / П'],
   ['pulses',   'Импульсы Л / П'],
+  ['current',  'Ток моторов Л / П'],
   ['pca',      'PCA9535'],
   ['reset',    'Причина сброса'],
   ['settings', 'Настройки'],
@@ -32,6 +33,19 @@ const ROWS = [
 ];
 
 const name = (table, v) => (v === null || v === undefined) ? '—' : (table[v] ?? `? ${v}`);
+
+/**
+ * Ток за период кадра (ADR-0043). «Нет данных» — словами: ноль датчика не
+ * замерен или вне окна. За краем канала — не значение, а оценка: в плюс
+ * «≥», в минус «≤», настоящий ток по модулю не меньше.
+ */
+export function formatCurrent(ma, atLeast) {
+  if (ma === null || ma === undefined) return 'нет данных';
+  // До сотых ампера; −0,004 А — это «0,00», а не «−0,00»
+  const a = (Math.round(ma / 10) / 100).toFixed(2).replace('.', ',').replace('-', '−');
+  if (!atLeast) return `${a} А`;
+  return `${ma < 0 ? '≤' : '≥'} ${a} А`;
+}
 
 export class DiagWidget {
   constructor(container, store) {
@@ -104,6 +118,10 @@ export class DiagWidget {
               t.peer === 2);
     this._set('wheels', `${name(WHEEL_STATE_NAMES, t.wheelStateL)} / ${name(WHEEL_STATE_NAMES, t.wheelStateR)}`);
     this._set('pulses', `${t.pulsesL} / ${t.pulsesR}`);
+    this._set('current',
+              `${formatCurrent(t.currentMaL, t.currentAtLeastL)} / ` +
+              `${formatCurrent(t.currentMaR, t.currentAtLeastR)}`,
+              t.currentAtLeastL || t.currentAtLeastR);
     this._set('pca', `${name(PCA_LINK_NAMES, t.pcaLink)} · отказов ${t.pcaFaults}`,
               t.pcaLink === 2 || t.pcaFaults > 0);
     this._set('reset', t.resetCause === null ? '—' : describeResetCause(t.resetCause),
