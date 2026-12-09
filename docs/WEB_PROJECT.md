@@ -148,6 +148,7 @@ python server.py --port /dev/ttyUSB0             # 250000 бод, как в пр
 python server.py --port COM3                    # Windows
 python server.py --ws-port 8765 --http-port 8000
 python server.py -v                              # verbose log
+python server.py --log-dir logs                  # каждый кадр — строка CSV, файл на запуск
 ```
 
 ### 5.2 Что должно работать сразу
@@ -277,7 +278,8 @@ python server.py -v                              # verbose log
       будут датчики. Сейчас в `charts.js` есть `CHART_DEFS`, добавление графика =
       один объект.
 
-- [ ] **Логирование** — экспорт телеметрии в CSV, проигрывание записанных сессий.
+- [x] **Запись телеметрии в CSV** — мостом, `--log-dir` (статистика токов для будущей защиты, ADR-0043).
+- [ ] **Проигрывание записанных сессий** в вебе.
 
 ### 7.2 Долгосрочные (MVP-3+)
 

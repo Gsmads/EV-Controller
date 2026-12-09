@@ -28,10 +28,12 @@ EV Controller — WebSocket Server
     python server.py --port /dev/ttyUSB0      # явный порт
     python server.py --port COM3              # Windows; скорость 250000 (ADR-0015)
     python server.py --ws-port 8765           # другой порт WebSocket
+    python server.py --log-dir logs           # телеметрия в CSV, файл на запуск
 """
 
 import argparse
 import asyncio
+import csv
 import json
 import logging
 import socket
@@ -433,13 +435,59 @@ class PacketParser:
 
 
 # ============================================================================
+#  Запись телеметрии в CSV
+# ============================================================================
+
+class TelemetryLog:
+    """Строка CSV на каждый кадр телеметрии — для статистики обкатки.
+
+    Владелец собирается обкатать машину и собрать статистику токов на
+    разных дорогах и в разных режимах, а уже по ней решать про защиту и
+    характер движения (ADR-0043). Файл — на каждый запуск моста, имя по
+    времени: прежняя запись не затирается, а столбцы одного файла не
+    меняются посреди записи.
+
+    Столбцы — поля разобранного кадра в порядке parse_telemetry() и
+    время компьютера первым. «Нет данных» (None) — пустая ячейка, а не
+    ноль; признаки — 0 и 1. Строка уходит на диск сразу: выдернутый USB
+    или упавший мост теряет не больше одного кадра.
+    """
+
+    def __init__(self, directory: Path):
+        directory.mkdir(parents=True, exist_ok=True)
+        name = time.strftime("telemetry-%Y%m%d-%H%M%S.csv")
+        self.path = directory / name
+        self.file = open(self.path, "x", newline="", encoding="utf-8", buffering=1)
+        self.writer = csv.writer(self.file)
+        self.columns = None
+        self.rows = 0
+
+    def write(self, telem: dict):
+        if self.columns is None:
+            self.columns = [k for k in telem if k != "type"]
+            self.writer.writerow(["hostTime"] + self.columns)
+        now = time.time()
+        stamp = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(now))
+        row = [f"{stamp}.{int(now * 1000) % 1000:03d}"]
+        for k in self.columns:
+            v = telem.get(k)
+            row.append("" if v is None else int(v) if isinstance(v, bool) else v)
+        self.writer.writerow(row)
+        self.rows += 1
+
+    def close(self):
+        self.file.close()
+
+
+# ============================================================================
 #  Главный сервер
 # ============================================================================
 
 class EVServer:
-    def __init__(self, port: str, baud: int):
+    def __init__(self, port: str, baud: int, telemetry_log: Optional[TelemetryLog] = None):
         self.port_name = port
         self.baud = baud
+        self.telemetry_log = telemetry_log            # CSV для статистики, если задан
         self.ser: Optional[serial.Serial] = None
         self.parser = PacketParser()
         self.clients: Set[WebSocketServerProtocol] = set()
@@ -551,6 +599,7 @@ class EVServer:
                 self.refusal_logged = False
                 await self.broadcast_status('connected')
             self.last_telemetry = telem
+            self.log_telemetry(telem)
             await self.broadcast(telem)
         elif cmd == RSP_ACK and len(payload) >= 1:
             await self.broadcast({'type': 'ack', 'cmd': payload[0]})
@@ -610,6 +659,17 @@ class EVServer:
         """Кто держит управление — с точки зрения этой вкладки."""
         return {'type': 'control', 'you': ws is self.controller,
                 'held': self.controller is not None}
+
+    def log_telemetry(self, telem: dict):
+        """Кадр в CSV. Отказ диска не роняет мост: запись выключается с сообщением."""
+        if self.telemetry_log is None:
+            return
+        try:
+            self.telemetry_log.write(telem)
+        except OSError as e:
+            self.log.error(f"Запись телеметрии в {self.telemetry_log.path} "
+                           f"остановлена после {self.telemetry_log.rows} кадров: {e}")
+            self.telemetry_log = None
 
     async def broadcast_control(self):
         """Разослать каждой вкладке её состояние управления."""
@@ -891,6 +951,9 @@ def main():
                         metavar="URL",
                         help="Дополнительный допустимый Origin, например "
                              "http://192.168.4.2:8000 (можно повторять)")
+    parser.add_argument("--log-dir", type=Path, default=None, metavar="DIR",
+                        help="Писать каждый кадр телеметрии в CSV: в DIR новый "
+                             "файл на каждый запуск (статистика обкатки, ADR-0043)")
     parser.add_argument("--verbose", "-v", action="store_true",
                         help="Подробный лог")
     args = parser.parse_args()
@@ -906,12 +969,20 @@ def main():
         print("ERROR: Arduino не найден. Укажите --port явно.")
         sys.exit(1)
 
-    server = EVServer(port, args.baud)
+    telemetry_log = TelemetryLog(args.log_dir) if args.log_dir else None
+    if telemetry_log:
+        logging.getLogger("ev").info(f"Телеметрия пишется в {telemetry_log.path}")
+
+    server = EVServer(port, args.baud, telemetry_log)
     try:
         asyncio.run(server.run(args.ws_host, args.ws_port, args.http_port,
                                args.allow_origin))
     except KeyboardInterrupt:
         print("\nServer stopped.")
+    finally:
+        if server.telemetry_log:
+            server.telemetry_log.close()
+            print(f"Телеметрия: {server.telemetry_log.rows} кадров в {server.telemetry_log.path}")
 
 
 if __name__ == "__main__":
