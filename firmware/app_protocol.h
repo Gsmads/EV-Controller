@@ -28,7 +28,7 @@
  *   Watchdog: если команда не приходит uart_pedal_timeout_ms (200мс) —
  *   виртуальная педаль сбрасывается в 0 автоматически.
  *
- * @version 5.1.0
+ * @version 5.2.0
  */
 #pragma once
 #include <stdint.h>
@@ -61,6 +61,8 @@
 #define CMD_RELEASE_CTRL       0x05    /* —: сбросить обе UART-педали в 0 */
 #define CMD_ESTOP_RELEASE      0x06    /* —: снять защёлку E-STOP (ADR-0029) */
 #define CMD_LINK_STATUS        0x07    /* uint8 флаги: пульт на связи, бит 0 — телефон подключён (ADR-0006) */
+#define CMD_UNLOCK             0x08    /* —: разрешить запуск (ADR-0048); пароль проверяет пульт */
+#define CMD_LOCK               0x09    /* —: запретить запуск, только на стоянке (ADR-0048) */
 
 #define CMD_SET_PARAM          0x10    /* u16 offset + u8 size + data */
 #define CMD_SAVE_SETTINGS      0x11    /* —: сохранить в EEPROM */
@@ -181,7 +183,7 @@ typedef struct __attribute__((packed)) {
 #define TLM_CURRENT_NO_DATA      ((int16_t)(-32767 - 1))
 
 /* Поле state */
-#define TLM_STATE_SAFETY_MASK    0x03u  /**< safety_state_t: 0 LOCKED, 1 DRIVE, 2 ESTOP */
+#define TLM_STATE_SAFETY_MASK    0x03u  /**< safety_state_t: 0 LOCKED, 1 DRIVE, 2 ESTOP, 3 START_LOCK (5.2.0) */
 #define TLM_STATE_STANDSTILL     0x04u  /**< стоянка (svc_safety_is_standstill) */
 #define TLM_STATE_OUTPUTS_ON     0x08u  /**< драйверы колёс разрешены (MOTOR_OUT_DRIVE) */
 #define TLM_STATE_MOTOR_POWER    0x10u  /**< реле питания моторов включены (ADR-0039) */

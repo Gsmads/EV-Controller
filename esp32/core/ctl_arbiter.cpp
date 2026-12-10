@@ -24,6 +24,8 @@ static const ctl_rule_t RULES[] = {
     { CMD_EMERGENCY_STOP,    CTL_ANYONE   },
     { CMD_RELEASE_CTRL,      CTL_CONTROL  },
     { CMD_ESTOP_RELEASE,     CTL_CONTROL  },
+    { CMD_UNLOCK,            CTL_CONTROL  },   /* ADR-0048: решает, поедет ли машина */
+    { CMD_LOCK,              CTL_CONTROL  },
     { CMD_LINK_STATUS,       CTL_INTERNAL },
     { CMD_SET_PARAM,         CTL_CONTROL  },
     { CMD_SAVE_SETTINGS,     CTL_CONTROL  },
@@ -37,7 +39,7 @@ static const ctl_rule_t RULES[] = {
 };
 #define RULE_COUNT ((uint8_t)(sizeof(RULES) / sizeof(RULES[0])))
 
-static_assert(RULE_COUNT <= 16, "номер правила должен влезать в refused_at и биты refused_seen");
+static_assert(RULE_COUNT <= 32, "номер правила должен влезать в refused_at и биты refused_seen");
 
 /** Номер правила команды; RULE_COUNT — команды нет */
 static uint8_t rule_of(uint8_t cmd)
@@ -77,11 +79,11 @@ uint8_t ctl_check(ctl_arbiter_t *a, uint8_t client, uint8_t cmd, uint32_t now_ms
         }
         if (a->controller == client) return CTL_FORWARD;
         /* Чужое управление: отказ, но не чаще раза в секунду на команду */
-        if ((a->refused_seen[client] & (1u << r)) &&
+        if ((a->refused_seen[client] & ((uint32_t)1u << r)) &&
             (uint32_t)(now_ms - a->refused_at[client][r]) < CTL_REFUSAL_REPEAT_MS) {
             return CTL_REFUSE_QUIET;
         }
-        a->refused_seen[client] = (uint16_t)(a->refused_seen[client] | (1u << r));
+        a->refused_seen[client] |= (uint32_t)1u << r;
         a->refused_at[client][r] = now_ms;
         return CTL_REFUSE;
     default:

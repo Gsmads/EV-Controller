@@ -15,6 +15,9 @@
 
 const CMD_EMERGENCY_STOP = 0x04;
 const CMD_ESTOP_RELEASE  = 0x06;
+const CMD_UNLOCK         = 0x08;
+const CMD_LOCK           = 0x09;
+const SAFETY_START_LOCK  = 3;      // супервизор: запуск не разрешён (ADR-0048)
 const FAULT_ESTOP = 0x0001;
 const RETRY_FAST_MS = 100;   // первые FAST_TRIES повторов
 const FAST_TRIES    = 20;    // 2 с
@@ -34,6 +37,7 @@ export class EStopWidget {
     this.telemSeen = 0;         // свежих пакетов с защёлкой после нажатия
     this.lastUptime = null;
     this.unlatchAt = 0;         // когда человек последний раз нажал «Снять»
+    this.lockAt = 0;            // когда последний раз нажали «Разрешить/Запретить запуск»
     this._build();
     transport.addEventListener('message', (e) => {
       const m = e.detail;
@@ -82,6 +86,16 @@ export class EStopWidget {
     else if (latched && !this.pending) this._status('E-STOP защёлкнут', 'confirmed');
     if (!latched && this.wasLatched) this._status('E-STOP снят', 'pending');
     this.wasLatched = latched;
+
+    // Разрешение запуска (ADR-0048): одна кнопка, надпись — по состоянию
+    // супервизора из телеметрии, а не по тому, что нажимали.
+    const startLocked = this.store.getTelemetry().safetyState === SAFETY_START_LOCK;
+    this.$startLock.textContent = startLocked ? 'РАЗРЕШИТЬ ЗАПУСК' : 'ЗАПРЕТИТЬ ЗАПУСК';
+    this.$startLock.classList.toggle('latched', startLocked);
+    const lockRefused = n && (n.cmd === CMD_UNLOCK || n.cmd === CMD_LOCK) &&
+                        n.at >= this.lockAt && (Date.now() - n.at) < NACK_SHOW_MS;
+    if (!latched && lockRefused) this._status(`Отказ: ${n.text}`, 'failed');
+    else if (!latched && startLocked && !this.pending) this._status('Запуск не разрешён', 'pending');
   }
 
   /** Педали создаются после E-STOP; кнопка RELEASE сбрасывает их ползунки. */
@@ -99,6 +113,7 @@ export class EStopWidget {
         </button>
         <div class="estop-status mono" data-estop-status></div>
         <button class="btn-unlatch" data-unlatch disabled>СНЯТЬ E-STOP</button>
+        <button class="btn-unlatch" data-startlock>ЗАПРЕТИТЬ ЗАПУСК</button>
       </div>
     `;
     this.$status = this.container.querySelector('[data-estop-status]');
@@ -110,6 +125,13 @@ export class EStopWidget {
       this.pending = false;
       this.unlatchAt = Date.now();
       this.protocol.releaseEstop();
+    });
+
+    this.$startLock = this.container.querySelector('[data-startlock]');
+    this.$startLock.addEventListener('click', () => {
+      this.lockAt = Date.now();
+      if (this.store.getTelemetry().safetyState === SAFETY_START_LOCK) this.protocol.unlock();
+      else this.protocol.lock();
     });
 
     this.container.querySelector('[data-release]').addEventListener('click', () => {

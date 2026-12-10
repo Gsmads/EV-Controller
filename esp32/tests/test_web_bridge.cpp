@@ -441,6 +441,23 @@ void test_debug_text(void) {
     ASSERT_EQ(0, msg_n, "пустая строка — не сообщение");
 }
 
+/* ADR-0048: пароль и доверенные устройства проверяет ESP32. Пока этого
+   нет, разрешение запуска с веба через ESP32 — честный отказ «не
+   реализовано», а не пересылка в Nano без пароля. Запрет — пересылается. */
+void test_unlock_not_forwarded_without_password(void) {
+    printf("--- test_unlock_not_forwarded_without_password ---\n");
+    reset(WEB_REMOTE_ANY_PAGE);
+    web_bridge_client_open(&B, 0, 0);
+    tlm_good(0);
+    clear();
+    says(0, "{\"cmd\":\"unlock\"}", 10);
+    ASSERT_EQ(0, count_sent(CMD_UNLOCK), "UNLOCK в Nano не ушёл");
+    expect_msg(1, 0, "{\"type\":\"nack\",\"cmd\":8,\"err\":5}", "вкладке — «не реализовано»");
+    clear();
+    says(0, "{\"cmd\":\"lock\"}", 20);
+    ASSERT_EQ(1, count_sent(CMD_LOCK), "LOCK пересылается: решает Nano, только на стоянке");
+}
+
 void test_bad_and_unknown(void) {
     printf("--- test_bad_and_unknown ---\n");
     reset(WEB_REMOTE_ANY_PAGE);
@@ -503,6 +520,7 @@ int main(void) {
     test_responses_to_all();
     test_debug_text();
     test_bad_and_unknown();
+    test_unlock_not_forwarded_without_password();
     test_worst_telemetry_fits();
     printf("\n  Results: %d passed, %d failed\n", pass, fail);
     return fail ? 1 : 0;

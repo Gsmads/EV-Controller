@@ -1,6 +1,6 @@
 /**
  * @file svc_safety.cpp
- * @brief Супервизор движения (ADR-0029, ADR-0030)
+ * @brief Супервизор движения (ADR-0029, ADR-0030, ADR-0048)
  */
 #include "svc_safety.h"
 #include "hal_system.h"
@@ -12,6 +12,7 @@ static uint32_t       gas_zero_since_ms;/* с какого момента */
 static uint8_t        idle;           /* ШИМ и цель — ноль */
 static uint32_t       idle_since_ms;  /* с какого момента */
 static speed_motion_t motion;
+static uint8_t        unlocked;       /* запуск разрешён (ADR-0048) */
 
 void svc_safety_init(void)
 {
@@ -19,11 +20,16 @@ void svc_safety_init(void)
        E-STOP, мост переоткрыл порт — DTR сбросил контроллер. Намерение
        «стоять» не должно исчезнуть вместе с ОЗУ. После подачи питания
        проверка не проходит, и машина начинает с LOCKED. */
+    /* Разрешение запуска не хранится (ADR-0048 п. 7): после сброса MCU
+       его повторит пульт, пока он включён. Без настройки запуск разрешён
+       всегда — как было до ADR-0048. */
+    unlocked = cfg_settings_get()->start_lock ? 0u : 1u;
     uint8_t r;
     if (hal_system_retained_read(&r) && r == SAFETY_RETAINED_ESTOP) {
         state = SAFETY_ESTOP;
     } else {
-        state = SAFETY_LOCKED;  /* газ в полу при включении — не едем */
+        /* газ в полу при включении — не едем; без разрешения — тем более */
+        state = unlocked ? SAFETY_LOCKED : SAFETY_START_LOCK;
         hal_system_retained_write(0);
     }
     gas_zero = 0;               /* отпущен ли газ, покажет первый такт */
@@ -86,7 +92,8 @@ uint8_t svc_safety_estop_release(uint16_t gas_effective)
 {
     if (state != SAFETY_ESTOP) return 1;    /* снимать нечего */
     if (gas_effective != 0)    return 0;    /* газ нажат: снятие сдвинуло бы машину */
-    state = SAFETY_LOCKED;                  /* ехать — после отпускания газа */
+    /* ехать — после отпускания газа; без разрешения — не ехать вовсе */
+    state = unlocked ? SAFETY_LOCKED : SAFETY_START_LOCK;
     hal_system_retained_write(0);
     return 1;
 }
@@ -94,6 +101,23 @@ uint8_t svc_safety_estop_release(uint16_t gas_effective)
 void svc_safety_rearm(void)
 {
     if (state == SAFETY_DRIVE) state = SAFETY_LOCKED;
+}
+
+void svc_safety_unlock(void)
+{
+    unlocked = 1;
+    if (state == SAFETY_START_LOCK) state = SAFETY_LOCKED;  /* газ — после отпускания */
+}
+
+void svc_safety_lock(void)
+{
+    unlocked = 0;
+    if (state == SAFETY_LOCKED || state == SAFETY_DRIVE) state = SAFETY_START_LOCK;
+}
+
+uint8_t svc_safety_unlocked(void)
+{
+    return unlocked;
 }
 
 safety_state_t svc_safety_get_state(void)

@@ -22,7 +22,8 @@
    сборка падает здесь, а не веб показывает чужое состояние. */
 static_assert(sizeof(telemetry_packet_t) == 57, "телеметрия v5: 57 байт (PROTOCOL.md)");
 static_assert(sizeof(telemetry_packet_t) <= PROTO_MAX_PAYLOAD, "кадр не влезает в протокол");
-static_assert(SAFETY_LOCKED == 0 && SAFETY_DRIVE == 1 && SAFETY_ESTOP == 2,
+static_assert(SAFETY_LOCKED == 0 && SAFETY_DRIVE == 1 && SAFETY_ESTOP == 2 &&
+              SAFETY_START_LOCK == 3,
               "state: номера состояний супервизора закреплены протоколом");
 static_assert(LEVER_P == 0 && LEVER_R == 1 && LEVER_F1 == 2 && LEVER_F2 == 3 &&
               LEVER_NONE == 4 && LEVER_MULTI == 5 && LEVER_UNKNOWN == 6,

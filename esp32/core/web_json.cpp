@@ -24,6 +24,8 @@ static const web_name_t NAMES[] = {
     { "emergencyStop",   CMD_EMERGENCY_STOP },
     { "releaseControl",  CMD_RELEASE_CTRL },
     { "releaseEstop",    CMD_ESTOP_RELEASE },
+    { "unlock",          CMD_UNLOCK },
+    { "lock",            CMD_LOCK },
     { "benchOutputs",    CMD_BENCH_OUTPUTS },
     { "setParam",        CMD_SET_PARAM },
     { "saveSettings",    CMD_SAVE_SETTINGS },

@@ -45,6 +45,19 @@ export class Protocol {
   }
 
   /**
+   * Разрешить запуск (ADR-0048). С моста по USB — сразу; ESP32 сначала
+   * проверяет пароль или доверенное устройство.
+   */
+  unlock() {
+    return this.transport.send({ cmd: 'unlock' });
+  }
+
+  /** Запретить запуск (ADR-0048): только на стоянке, на ходу — отказ 0x06 */
+  lock() {
+    return this.transport.send({ cmd: 'lock' });
+  }
+
+  /**
    * Режим стенда: биты 595 вручную, только под E-STOP на стоянке (ADR-0028).
    * @param {number|null} bits  байт Q7..Q0; null — выключить режим
    */
@@ -154,7 +167,10 @@ export const FAULT_BITS = [
 export const PROTO_VERSION_MAJOR = 5;
 
 /** Супервизор (svc_safety.h safety_state_t) */
-export const SAFETY_STATE_NAMES = { 0: 'LOCKED — ждём отпускания газа', 1: 'DRIVE', 2: 'E-STOP' };
+export const SAFETY_STATE_NAMES = {
+  0: 'LOCKED — ждём отпускания газа', 1: 'DRIVE', 2: 'E-STOP',
+  3: 'ЗАПУСК НЕ РАЗРЕШЁН — нужно разрешение пульта (ADR-0048)',
+};
 
 /** Рычаг (svc_mode.h lever_pos_t) */
 export const LEVER_NAMES = {

@@ -19,7 +19,7 @@ void test_classes(void) {
     const uint8_t control[] = { CMD_SET_GAS_VIRTUAL, CMD_SET_BRAKE_VIRTUAL, CMD_SET_MODE,
                                 CMD_RELEASE_CTRL, CMD_ESTOP_RELEASE, CMD_SET_PARAM,
                                 CMD_SAVE_SETTINGS, CMD_RESET_DEFAULTS, CMD_RESET_ODOMETER,
-                                CMD_SET_TELEM_RATE, CMD_BENCH_OUTPUTS };
+                                CMD_SET_TELEM_RATE, CMD_BENCH_OUTPUTS, CMD_UNLOCK, CMD_LOCK };
     const uint8_t anyone[]  = { CMD_EMERGENCY_STOP, CMD_GET_PARAM, CMD_GET_TELEMETRY, CMD_PING };
     for (unsigned i = 0; i < sizeof(control); i++)
         ASSERT_EQ(CTL_CONTROL, ctl_class_of(control[i]), "управляющая команда");
@@ -60,6 +60,13 @@ void test_refusals_rate_limited(void) {
     ASSERT_EQ(CTL_FORWARD, ctl_check(&a, 2, CMD_EMERGENCY_STOP, 1100, &changed),
               "E-STOP от чужой вкладки — пересылается: остановить может каждый");
     ASSERT_EQ(1, ctl_controller(&a), "управление не сменилось");
+
+    /* Правил больше шестнадцати (ADR-0048 добавил два): отказ по команде
+       из хвоста таблицы помнится так же, как по первой */
+    ASSERT_EQ(CTL_REFUSE, ctl_check(&a, 2, CMD_LOCK, 2000, &changed), "чужой LOCK — отказ");
+    ASSERT_EQ(CTL_REFUSE_QUIET, ctl_check(&a, 2, CMD_LOCK, 2100, &changed), "повтор — тихо");
+    ASSERT_EQ(CTL_REFUSE, ctl_check(&a, 2, CMD_UNLOCK, 2100, &changed), "чужой UNLOCK — свой отказ");
+    ASSERT_EQ(CTL_REFUSE_QUIET, ctl_check(&a, 2, CMD_UNLOCK, 2200, &changed), "и его повтор — тихо");
 }
 
 void test_take_and_leave(void) {

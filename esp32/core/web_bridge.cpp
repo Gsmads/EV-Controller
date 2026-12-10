@@ -284,6 +284,15 @@ void web_bridge_client_message(web_bridge_t *b, uint8_t client,
     }
     if (verdict != CTL_FORWARD) return;
 
+    /* Разрешение запуска (ADR-0048): пароль и доверенные устройства
+       проверяет ESP32. Пока этой проверки нет — честный отказ, а не
+       пересылка в Nano без пароля. С моста по USB разрешение идёт сразу:
+       доступ к USB — уже доступ к машине. */
+    if (cmd.cmd == CMD_UNLOCK) {
+        to_client(b, client, web_json_nack(CMD_UNLOCK, ERR_NOT_IMPLEMENTED, b->buf, sizeof(b->buf)));
+        return;
+    }
+
     /* E-STOP — до подтверждения, повторяет сама ESP32 (§3.2) */
     if (cmd.cmd == CMD_EMERGENCY_STOP) {
         nano_link_estop(&b->link, now_ms);

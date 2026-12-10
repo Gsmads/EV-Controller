@@ -66,6 +66,15 @@ void test_commands_like_bridge(void) {
     ASSERT_EQ(0, C.len, "без данных");
 }
 
+void test_unlock_and_lock_names(void) {
+    printf("--- test_unlock_and_lock_names ---\n");
+    ASSERT_EQ(WEB_IN_COMMAND, parse("{\"cmd\":\"unlock\"}"), "разрешить запуск (ADR-0048)");
+    ASSERT_EQ(CMD_UNLOCK, C.cmd, "код 0x08");
+    ASSERT_EQ(0, C.len, "без данных: пароль проверяет ESP32, в Nano он не уходит");
+    ASSERT_EQ(WEB_IN_COMMAND, parse("{\"cmd\":\"lock\"}"), "запретить запуск");
+    ASSERT_EQ(CMD_LOCK, C.cmd, "код 0x09");
+}
+
 void test_special_and_bad(void) {
     printf("--- test_special_and_bad ---\n");
     ASSERT_EQ(WEB_IN_TAKE_CONTROL, parse("{\"cmd\":\"takeControl\"}"), "передача управления");
@@ -189,6 +198,7 @@ int main(int argc, char **argv) {
     printf("=== test_web_json ===\n");
     test_commands_like_bridge();
     test_special_and_bad();
+    test_unlock_and_lock_names();
     test_outgoing();
     test_telemetry_null_markers();
     printf("\n  Results: %d passed, %d failed\n", pass, fail);

@@ -704,6 +704,25 @@ void test_estop_release_refused_with_gas(void) {
     ASSERT_EQ(SAFETY_LOCKED, svc_safety_get_state(), "после снятия — блокировка старта");
 }
 
+/* ADR-0048: LOCK — только на стоянке (остановить машину — это E-STOP),
+   UNLOCK — всегда; разрешение не обходит блокировку старта (ADR-0030). */
+void test_lock_only_at_standstill_unlock_always(void) {
+    printf("--- test_lock_only_at_standstill_unlock_always ---\n");
+    reset_all();
+    svc_safety_outputs(250, 300, SPEED_MOTION_MOVING);
+    send_cmd(CMD_LOCK, NULL, 0);
+    ASSERT_EQ(ERR_NOT_STOPPED, nack_code_for(CMD_LOCK), "LOCK на ходу — отказ «только на стоянке»");
+    ASSERT_EQ(SAFETY_DRIVE, svc_safety_get_state(), "машина едет дальше");
+    svc_safety_outputs(0, 0, SPEED_MOTION_STOPPED);
+    send_cmd(CMD_LOCK, NULL, 0);
+    uint8_t pl[4]; uint8_t pl_len = 0;
+    ASSERT_EQ(1, find_response_ex(RSP_ACK, pl, &pl_len) && pl[0] == CMD_LOCK, "на стоянке — ACK");
+    ASSERT_EQ(SAFETY_START_LOCK, svc_safety_get_state(), "запуск не разрешён");
+    send_cmd(CMD_UNLOCK, NULL, 0);
+    ASSERT_EQ(1, find_response_ex(RSP_ACK, pl, &pl_len) && pl[0] == CMD_UNLOCK, "UNLOCK — ACK");
+    ASSERT_EQ(SAFETY_LOCKED, svc_safety_get_state(), "дальше — блокировка старта до отпускания газа");
+}
+
 void test_save_and_reset_only_at_standstill(void) {
     printf("--- test_save_and_reset_only_at_standstill ---\n");
     reset_all();
@@ -934,6 +953,7 @@ int main(void) {
     test_every_sent_frame_starts_with_delimiter();
     test_estop_latches_beyond_pedal_watchdog();
     test_estop_release_refused_with_gas();
+    test_lock_only_at_standstill_unlock_always();
     test_save_and_reset_only_at_standstill();
     test_save_on_worn_eeprom_is_nacked();
     test_set_param_rearms_interlock();
