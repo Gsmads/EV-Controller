@@ -320,10 +320,11 @@ void web_bridge_client_message(web_bridge_t *b, uint8_t client,
     if (kind == WEB_IN_BAD) { b->bad_msgs++; return; }
     if (kind == WEB_IN_UNKNOWN) { b->unknown_msgs++; return; }
     if (kind == WEB_IN_HELLO) {
-        /* Метка доверенного устройства: разрешение без PIN (ADR-0048 п. 3–4).
-           Управление приветствие не берёт. */
+        /* Метка доверенного устройства: разрешение без PIN (ADR-0048 п. 3–4),
+           если в этом включении запуск не запрещали. Управление
+           приветствие не берёт. */
         uint8_t tok[AUTH_TOKEN_LEN];
-        if (hex_token(cmd.token, tok)) (void)start_auth_token(&b->auth, tok);
+        if (hex_token(cmd.token, tok)) (void)start_auth_hello(&b->auth, tok);
         return;
     }
     if (kind == WEB_IN_TAKE_CONTROL) {

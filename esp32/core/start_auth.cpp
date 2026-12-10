@@ -9,6 +9,7 @@
 static void grant(start_auth_t *a)
 {
     a->session = 1;
+    a->locked = 0;                 /* человек разрешил сам — запрет снят */
     a->want_unlock = 1;            /* UNLOCK уйдёт по такту; Nano не в START_LOCK — отменится кадром */
     a->unlock_sent = 0;
 }
@@ -45,6 +46,12 @@ uint8_t start_auth_pin(start_auth_t *a, const char *pin, uint32_t now_ms)
     uint8_t r = start_auth_check_pin(a, pin, now_ms);
     if (r == AUTH_OK) grant(a);
     return r;
+}
+
+uint8_t start_auth_hello(start_auth_t *a, const uint8_t *token)
+{
+    if (a->locked) return 0;
+    return start_auth_token(a, token);
 }
 
 uint8_t start_auth_token(start_auth_t *a, const uint8_t *token)
@@ -137,7 +144,9 @@ void start_auth_on_telemetry(start_auth_t *a, uint8_t safety_state, uint32_t upt
         return;
     }
     /* START_LOCK без сброса Nano и без нашего UNLOCK в пути: машину
-       заблокировали (LOCK из веба или по USB). Машина главнее памяти ESP32. */
+       заблокировали (LOCK из веба или по USB). Машина главнее памяти ESP32.
+       Разрешения не было (обычное включение) — это не запрет. */
+    if (a->session) a->locked = 1;
     a->session = 0;
     a->want_unlock = 0;
 }
@@ -146,6 +155,7 @@ void start_auth_on_lock_ack(start_auth_t *a)
 {
     a->session = 0;
     a->want_unlock = 0;
+    a->locked = 1;
 }
 
 uint8_t start_auth_tick(start_auth_t *a, uint32_t now_ms)

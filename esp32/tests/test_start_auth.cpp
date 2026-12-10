@@ -263,6 +263,56 @@ void test_labels_and_revoke(void) {
     ASSERT_STR("", A.store.labels[1], "забыть все — подписи тоже");
 }
 
+/* «Запретить запуск» — явное действие человека. Доверенный телефон,
+   переподключившись (погас экран, мигнул WiFi), не должен снимать запрет
+   сам: метка при подключении (hello) после запрета не разрешает, только
+   нажатие «Разрешить». После выключения ESP32 — снова как обычно. */
+void test_hello_does_not_undo_lock(void) {
+    printf("--- test_hello_does_not_undo_lock ---\n");
+    uint8_t t1[AUTH_TOKEN_LEN];
+    memset(t1, 0x11, sizeof(t1));
+
+    /* Обычное включение: Nano в START_LOCK, доверенное устройство подключилось */
+    fresh("4821");
+    start_auth_add_token(&A, t1, "phone");
+    frame(START_LOCK);
+    frame(START_LOCK);
+    ASSERT_EQ(1, start_auth_hello(&A, t1), "после включения метка разрешает при подключении");
+    ASSERT_EQ(1, unlocks_over(10), "UNLOCK ушёл");
+    frame(LOCKED);
+
+    /* Запретили с пульта: Nano подтвердила LOCK */
+    start_auth_on_lock_ack(&A);
+    frame(START_LOCK);
+    ASSERT_EQ(0, start_auth_hello(&A, t1), "переподключение после запрета — не разрешает");
+    ASSERT_EQ(0, unlocks_over(1000), "UNLOCK не уходит");
+    ASSERT_EQ(1, start_auth_token(&A, t1), "кнопка «Разрешить» с меткой — разрешает");
+    ASSERT_EQ(1, unlocks_over(10), "UNLOCK ушёл");
+    frame(LOCKED);
+    start_auth_on_lock_ack(&A);
+    frame(START_LOCK);
+    ASSERT_EQ(AUTH_OK, start_auth_pin(&A, "4821", now), "и PIN — разрешает");
+    frame(LOCKED);
+    ASSERT_EQ(1, start_auth_hello(&A, t1), "после нового разрешения приветствие снова работает");
+
+    /* Заблокировали мимо ESP32 (USB): то же самое */
+    fresh("4821");
+    start_auth_add_token(&A, t1, "phone");
+    frame(START_LOCK);
+    start_auth_hello(&A, t1);
+    unlocks_over(10);
+    frame(DRIVE);
+    frame(START_LOCK);                          /* без сброса Nano */
+    ASSERT_EQ(0, start_auth_hello(&A, t1), "заблокировали по USB — приветствие не разрешает");
+    ASSERT_EQ(0, unlocks_over(1000), "UNLOCK не уходит");
+
+    /* Новое включение ESP32 — запрет не помнится (ADR-0048 п. 7) */
+    start_auth_init(&A, &A.store, 0);
+    nano_reset(START_LOCK);
+    ASSERT_EQ(1, start_auth_hello(&A, t1), "после включения ESP32 — снова само");
+    ASSERT_EQ(0, start_auth_hello(&A, (const uint8_t *)"0123456789abcdef"), "чужая метка — нет");
+}
+
 int main(void) {
     test_pin();
     test_no_pin_set();
@@ -274,6 +324,7 @@ int main(void) {
     test_grace_after_power_off();
     test_check_pin_for_settings();
     test_labels_and_revoke();
+    test_hello_does_not_undo_lock();
     printf("\n  Results: %d passed, %d failed\n", pass, fail);
     return fail ? 1 : 0;
 }

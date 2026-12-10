@@ -546,6 +546,22 @@ void test_trusted_device(void) {
     says(0, "{\"cmd\":\"unlock\",\"token\":\"" TOKEN_A "\"}", 30);
     web_bridge_tick(&B, 40);
     ASSERT_EQ(1, count_sent(CMD_UNLOCK), "кнопка с меткой — разрешено без PIN");
+
+    /* Запретили с пульта; телефон переподключился — запрет держится */
+    tlm_state(0, 200, 50);
+    says(0, "{\"cmd\":\"lock\"}", 60);
+    uint8_t ack = CMD_LOCK;
+    nano_says(RSP_ACK, &ack, 1, 70);
+    tlm_state(3, 300, 80);
+    web_bridge_client_close(&B, 0, 90);
+    web_bridge_client_open(&B, 0, 100);
+    clear();
+    says(0, "{\"cmd\":\"hello\",\"token\":\"" TOKEN_A "\"}", 110);
+    for (uint32_t t = 120; t < 1200; t += 10) web_bridge_tick(&B, t);
+    ASSERT_EQ(0, count_sent(CMD_UNLOCK), "после «Запретить» переподключение запуск не разрешает");
+    says(0, "{\"cmd\":\"unlock\",\"token\":\"" TOKEN_A "\"}", 1200);
+    web_bridge_tick(&B, 1210);
+    ASSERT_EQ(1, count_sent(CMD_UNLOCK), "нажали «Разрешить» — разрешено");
 }
 
 void test_unlock_follows_the_car(void) {
