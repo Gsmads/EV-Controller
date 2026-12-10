@@ -1,0 +1,79 @@
+/**
+ * @file web_json.h
+ * @brief JSON веба на ESP32 — те же сообщения, что у моста (tools/gui/server.py)
+ *
+ * Веб (tools/gui/static) говорит с мостом JSON по WebSocket. ESP32 обязана
+ * говорить так же, чтобы веб работал одинаково с обоими (ADR-0012,
+ * ADR-0046):
+ *   - исходящие: telemetry, ack, nack, pong, param, control, status, log —
+ *     ключи и значения как у моста;
+ *   - входящие: {"cmd": имя, ...} → код команды и данные, как build_payload
+ *     моста; {"cmd": "takeControl"} — передача управления (ADR-0041).
+ *
+ * Совпадение с мостом проверяет check_json_vs_bridge.py: телеметрия —
+ * на случайных кадрах против parse_telemetry моста, имена команд — против
+ * его COMMAND_MAP, данные команд — против build_payload.
+ *
+ * Без библиотеки JSON: входящие сообщения — плоские объекты нашего же
+ * веба, а исходящие собираются по одному шаблону. Вложенный объект или
+ * массив во входящем — отказ, а не догадка.
+ *
+ * Строки результата — с завершающим нулём; возвращается длина без него.
+ * Не влезло — 0, а не обрезанный JSON.
+ */
+#pragma once
+#include <stdint.h>
+#include <stddef.h>
+#include "app_protocol.h"
+
+/** Что пришло от веба */
+typedef enum {
+    WEB_IN_BAD = 0,        /**< не JSON-объект, нет "cmd" или неверные данные команды */
+    WEB_IN_TAKE_CONTROL,   /**< {"cmd":"takeControl"} — передать управление этой вкладке */
+    WEB_IN_COMMAND,        /**< команда Nano: web_cmd_t */
+    WEB_IN_UNKNOWN         /**< имя команды неизвестно: мост такие пропускает с записью в журнал */
+} web_in_kind_t;
+
+/** Команда Nano из сообщения веба */
+typedef struct {
+    uint8_t cmd;                         /**< CMD_* */
+    uint8_t payload[PROTO_MAX_PAYLOAD];
+    uint8_t len;
+} web_cmd_t;
+
+/**
+ * @brief Разобрать сообщение веба
+ * @param json Текст сообщения, без завершающего нуля
+ * @param len  Длина текста
+ * @param out  Команда — при WEB_IN_COMMAND
+ * @return web_in_kind_t
+ */
+uint8_t web_json_parse(const char *json, size_t len, web_cmd_t *out);
+
+/** Имя команды веба по коду; NULL — у веба такой команды нет */
+const char *web_json_command_name(uint8_t cmd);
+
+/** {"type":"telemetry",…} — поля как у parse_telemetry моста. Версию проверяет вызывающий. */
+size_t web_json_telemetry(const telemetry_packet_t *t, char *out, size_t cap);
+
+/** {"type":"ack","cmd":N} */
+size_t web_json_ack(uint8_t cmd, char *out, size_t cap);
+
+/** {"type":"nack","cmd":N,"err":E} — и отказы Nano, и отказ «не управляющий» (0xF1) */
+size_t web_json_nack(uint8_t cmd, uint8_t err, char *out, size_t cap);
+
+/** {"type":"pong"} */
+size_t web_json_pong(char *out, size_t cap);
+
+/** {"type":"param",…} из данных RSP_PARAM; 0 — данные короче заголовка */
+size_t web_json_param(const uint8_t *payload, uint8_t len, char *out, size_t cap);
+
+/** {"type":"control","you":…,"held":…} — кто управляет, с точки зрения вкладки */
+size_t web_json_control(uint8_t you, uint8_t held, char *out, size_t cap);
+
+/** {"type":"status","state":…,"port":…,"baud":…,"error":…}; error NULL — null */
+size_t web_json_status(uint8_t connected, const char *port, uint32_t baud,
+                       const char *error, char *out, size_t cap);
+
+/** {"type":"log","message":…} — строка отладки Nano или сообщение ESP32, с экранированием */
+size_t web_json_log(const char *text, size_t len, char *out, size_t cap);

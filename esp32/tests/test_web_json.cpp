@@ -1,0 +1,196 @@
+/**
+ * @file test_web_json.cpp
+ * @brief JSON веба на ESP32 — как у моста
+ *
+ * Два режима:
+ *   ./test_web_json         — проверки с эталонами, посчитанными вручную;
+ *   ./test_web_json --dump  — читает со stdin строки «T hex», «P hex»,
+ *                             «C json», «N» и печатает ответы. Им пользуется
+ *                             check_json_vs_bridge.py: сверяет телеметрию,
+ *                             параметры и команды с кодом самого моста.
+ */
+#include <stdio.h>
+#include <string.h>
+#include "web_json.h"
+
+static int pass = 0, fail = 0;
+#define ASSERT_EQ(a, b, msg) do { if ((a) == (b)) pass++; else { \
+    printf("  FAIL: %s (exp=%ld got=%ld)\n", msg, (long)(a), (long)(b)); fail++; } } while (0)
+#define ASSERT_STR(exp, got, msg) do { if (strcmp((exp), (got)) == 0) pass++; else { \
+    printf("  FAIL: %s\n    exp=%s\n    got=%s\n", msg, (exp), (got)); fail++; } } while (0)
+
+static web_cmd_t C;
+static uint8_t parse(const char *json) { return web_json_parse(json, strlen(json), &C); }
+
+void test_commands_like_bridge(void) {
+    printf("--- test_commands_like_bridge ---\n");
+    ASSERT_EQ(WEB_IN_COMMAND, parse("{\"cmd\":\"setGasVirtual\",\"value\":512}"), "газ");
+    ASSERT_EQ(CMD_SET_GAS_VIRTUAL, C.cmd, "код газа");
+    ASSERT_EQ(2, C.len, "два байта");
+    ASSERT_EQ(0x00, C.payload[0], "512 младший байт");
+    ASSERT_EQ(0x02, C.payload[1], "512 старший байт");
+    parse("{\"cmd\":\"setBrakeVirtual\",\"value\":5000}");
+    ASSERT_EQ(1023, C.payload[0] | (C.payload[1] << 8), "тормоз больше 1023 — 1023, как у моста");
+    parse("{\"cmd\":\"setGasVirtual\",\"value\":-7}");
+    ASSERT_EQ(0, C.payload[0] | (C.payload[1] << 8), "отрицательный газ — 0");
+    parse("{\"cmd\":\"setGasVirtual\"}");
+    ASSERT_EQ(0, C.payload[0] | (C.payload[1] << 8), "без значения — 0");
+    ASSERT_EQ(WEB_IN_BAD, parse("{\"cmd\":\"setGasVirtual\",\"value\":null}"), "газ null — отказ, как int(None)");
+
+    ASSERT_EQ(WEB_IN_COMMAND, parse(" { \"value\" : 300.9 , \"cmd\" : \"setGasVirtual\" } "),
+              "пробелы и порядок ключей не важны");
+    ASSERT_EQ(300, C.payload[0] | (C.payload[1] << 8), "дробь отбрасывается, как int()");
+
+    ASSERT_EQ(WEB_IN_COMMAND, parse("{\"cmd\":\"setParam\",\"offset\":266,\"size\":2,\"value\":-2}"), "запись настройки");
+    ASSERT_EQ(5, C.len, "смещение, размер, два байта");
+    ASSERT_EQ(266, C.payload[0] | (C.payload[1] << 8), "смещение");
+    ASSERT_EQ(2, C.payload[2], "размер");
+    ASSERT_EQ(0xFFFE, C.payload[3] | (C.payload[4] << 8), "−2 в два байта — 0xFFFE");
+    ASSERT_EQ(WEB_IN_BAD, parse("{\"cmd\":\"setParam\",\"offset\":266,\"value\":1}"), "без размера — отказ");
+    ASSERT_EQ(WEB_IN_BAD, parse("{\"cmd\":\"setParam\",\"offset\":70000,\"size\":2,\"value\":1}"),
+              "смещение не влезает в uint16 — отказ");
+
+    parse("{\"cmd\":\"getParam\",\"index\":\"12\"}");
+    ASSERT_EQ(12, C.payload[0] | (C.payload[1] << 8), "номер строкой — как int(\"12\")");
+    parse("{\"cmd\":\"setTelemRate\"}");
+    ASSERT_EQ(10, C.payload[0], "частота по умолчанию — 10");
+    ASSERT_EQ(WEB_IN_COMMAND, parse("{\"cmd\":\"benchOutputs\"}"), "стенд без битов");
+    ASSERT_EQ(0, C.len, "без битов — выключить стенд");
+    parse("{\"cmd\":\"benchOutputs\",\"bits\":null}");
+    ASSERT_EQ(0, C.len, "bits null — тоже выключить");
+    parse("{\"cmd\":\"benchOutputs\",\"bits\":260}");
+    ASSERT_EQ(1, C.len, "биты есть");
+    ASSERT_EQ(4, C.payload[0], "260 & 0xFF = 4");
+    parse("{\"cmd\":\"emergencyStop\"}");
+    ASSERT_EQ(CMD_EMERGENCY_STOP, C.cmd, "E-STOP");
+    ASSERT_EQ(0, C.len, "без данных");
+}
+
+void test_special_and_bad(void) {
+    printf("--- test_special_and_bad ---\n");
+    ASSERT_EQ(WEB_IN_TAKE_CONTROL, parse("{\"cmd\":\"takeControl\"}"), "передача управления");
+    ASSERT_EQ(WEB_IN_UNKNOWN, parse("{\"cmd\":\"fly\"}"), "неизвестная команда — пропустить");
+    ASSERT_EQ(WEB_IN_UNKNOWN, parse("{\"value\":1}"), "без имени — пропустить");
+    ASSERT_EQ(WEB_IN_UNKNOWN, parse("{\"cmd\":5}"), "имя не строкой — пропустить");
+    ASSERT_EQ(WEB_IN_BAD, parse("not json"), "не JSON — отказ");
+    ASSERT_EQ(WEB_IN_BAD, parse("[\"cmd\"]"), "массив — отказ");
+    ASSERT_EQ(WEB_IN_BAD, parse("{\"cmd\":\"ping\""), "оборванный объект — отказ");
+    ASSERT_EQ(WEB_IN_BAD, parse("{\"cmd\":\"ping\",\"x\":{\"a\":1}}"), "вложенный объект — не наш формат");
+    ASSERT_EQ(WEB_IN_COMMAND, parse("{\"cmd\":\"ping\",\"cmd\":\"getTelemetry\"}"), "повтор ключа");
+    ASSERT_EQ(CMD_GET_TELEMETRY, C.cmd, "действует последний, как в dict");
+    /* \u0000 — обычный символ строки, а не её конец: для моста "ping\x00" —
+       другое имя, а ключ "cmd\x00x" — другой ключ */
+    ASSERT_EQ(WEB_IN_UNKNOWN, parse("{\"cmd\":\"ping\\u0000\"}"), "имя с \\u0000 — не ping");
+    ASSERT_EQ(WEB_IN_UNKNOWN, parse("{\"cmd\\u0000x\":\"ping\"}"), "ключ с \\u0000 — не cmd");
+}
+
+void test_outgoing(void) {
+    printf("--- test_outgoing ---\n");
+    char b[512];
+    web_json_ack(CMD_SET_PARAM, b, sizeof(b));
+    ASSERT_STR("{\"type\":\"ack\",\"cmd\":16}", b, "ack");
+    web_json_nack(CMD_SET_GAS_VIRTUAL, 0xF1, b, sizeof(b));
+    ASSERT_STR("{\"type\":\"nack\",\"cmd\":1,\"err\":241}", b, "отказ «не управляющий»");
+    web_json_control(1, 1, b, sizeof(b));
+    ASSERT_STR("{\"type\":\"control\",\"you\":true,\"held\":true}", b, "control");
+    web_json_status(1, "nano", 250000, 0, b, sizeof(b));
+    ASSERT_STR("{\"type\":\"status\",\"state\":\"connected\",\"port\":\"nano\",\"baud\":250000,\"error\":null}",
+               b, "status без ошибки");
+    const char *line = "Газ \"0\"\\1\n";
+    web_json_log(line, strlen(line), b, sizeof(b));
+    ASSERT_STR("{\"type\":\"log\",\"message\":\"Газ \\\"0\\\"\\\\1\\n\"}", b, "log: кавычки, обратная черта, перевод строки");
+    char small[10];
+    ASSERT_EQ(0, web_json_ack(1, small, sizeof(small)), "не влезло — 0");
+    ASSERT_EQ(0, small[0], "и пустая строка, а не обрезанный JSON");
+}
+
+void test_telemetry_null_markers(void) {
+    printf("--- test_telemetry_null_markers ---\n");
+    telemetry_packet_t t;
+    memset(&t, 0, sizeof(t));
+    t.proto_major = PROTO_VERSION_MAJOR;
+    t.current_ma_l = TLM_CURRENT_NO_DATA;
+    t.current_ma_r = -977;
+    t.sensors = TLM_SENSORS_CURRENT_L_AT_LEAST | TLM_SENSORS_CURRENT_R_AT_LEAST;
+    t.settings_repaired = 0xFFFF;
+    char b[1500];
+    size_t n = web_json_telemetry(&t, b, sizeof(b));
+    ASSERT_EQ(1, n > 0, "телеметрия влезла");
+    ASSERT_EQ(1, strstr(b, "\"currentMaL\":null") != 0, "ток «нет данных» — null");
+    ASSERT_EQ(1, strstr(b, "\"currentAtLeastL\":false") != 0, "у «нет данных» нет и «не меньше»");
+    ASSERT_EQ(1, strstr(b, "\"currentMaR\":-977") != 0, "ток со знаком");
+    ASSERT_EQ(1, strstr(b, "\"currentAtLeastR\":true") != 0, "«не меньше» справа");
+    ASSERT_EQ(1, strstr(b, "\"settingsRepairedOffset\":null") != 0, "замен не было — null");
+}
+
+/* ==== Режим сверки с мостом ==== */
+
+static int hexval(char c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+
+static int unhex(const char *s, uint8_t *out, int cap) {
+    int n = 0;
+    while (s[0] && s[1] && n < cap) {
+        int h = hexval(s[0]), l = hexval(s[1]);
+        if (h < 0 || l < 0) break;
+        out[n++] = (uint8_t)(h * 16 + l);
+        s += 2;
+    }
+    return n;
+}
+
+static int dump(void) {
+    static char line[4096];
+    static char out[4096];
+    while (fgets(line, sizeof(line), stdin)) {
+        size_t l = strlen(line);
+        while (l && (line[l - 1] == '\n' || line[l - 1] == '\r')) line[--l] = 0;
+        if (line[0] == 'T' || line[0] == 'P') {
+            uint8_t buf[256];
+            int n = unhex(line + 2, buf, sizeof(buf));
+            size_t m = 0;
+            if (line[0] == 'T') {
+                telemetry_packet_t t;
+                memset(&t, 0, sizeof(t));
+                memcpy(&t, buf, (size_t)n < sizeof(t) ? (size_t)n : sizeof(t));
+                m = web_json_telemetry(&t, out, sizeof(out));
+            } else {
+                m = web_json_param(buf, (uint8_t)n, out, sizeof(out));
+            }
+            printf("%s\n", m ? out : "");
+        } else if (line[0] == 'C') {
+            web_cmd_t c;
+            uint8_t k = web_json_parse(line + 2, strlen(line + 2), &c);
+            if (k == WEB_IN_COMMAND) {
+                printf("COMMAND %u ", c.cmd);
+                for (uint8_t i = 0; i < c.len; i++) printf("%02x", c.payload[i]);
+                printf("\n");
+            } else {
+                printf("%s\n", k == WEB_IN_TAKE_CONTROL ? "TAKE" : k == WEB_IN_UNKNOWN ? "UNKNOWN" : "BAD");
+            }
+        } else if (line[0] == 'N') {
+            for (unsigned cmd = 0; cmd < 256; cmd++) {
+                const char *nm = web_json_command_name((uint8_t)cmd);
+                if (nm) printf("%s %u\n", nm, cmd);
+            }
+            printf("END\n");
+        }
+        fflush(stdout);
+    }
+    return 0;
+}
+
+int main(int argc, char **argv) {
+    if (argc > 1 && strcmp(argv[1], "--dump") == 0) return dump();
+    printf("=== test_web_json ===\n");
+    test_commands_like_bridge();
+    test_special_and_bad();
+    test_outgoing();
+    test_telemetry_null_markers();
+    printf("\n  Results: %d passed, %d failed\n", pass, fail);
+    return fail ? 1 : 0;
+}

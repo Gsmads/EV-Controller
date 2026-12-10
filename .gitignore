@@ -14,6 +14,9 @@ tests/test_*
 !tests/test_*.c
 !tests/test_*.cpp
 !tests/test_*.h
+esp32/tests/test_*
+!esp32/tests/test_*.cpp
+!esp32/tests/test_*.h
 
 # Python
 __pycache__/
@@ -43,3 +46,9 @@ Thumbs.db
 
 # Сборка прошивки (firmware/Makefile)
 firmware/build/
+
+# ESP-IDF (esp32/): sdkconfig собирается из sdkconfig.defaults
+esp32/sdkconfig
+esp32/sdkconfig.old
+esp32/managed_components/
+esp32/dependencies.lock
