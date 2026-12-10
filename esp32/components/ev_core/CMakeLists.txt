@@ -6,6 +6,8 @@ idf_component_register(
          "../../core/ctl_arbiter.cpp"
          "../../core/web_json.cpp"
          "../../core/web_bridge.cpp"
+         "../../core/start_auth.cpp"
+         "../../core/ds1307.cpp"
          "../../../firmware/util_cobs.cpp"
          "../../../firmware/util_crc.cpp"
     INCLUDE_DIRS "../../core" "../../../firmware")

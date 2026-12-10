@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>WiFi машины</title>
+<title>WiFi и запуск машины</title>
 <style>
   body { font-family: system-ui, sans-serif; margin: 0; padding: 16px; background: #f4f5f7; color: #1d2330; }
   main { max-width: 480px; margin: 0 auto; }
@@ -17,13 +17,19 @@
   dl { display: grid; grid-template-columns: max-content 1fr; gap: 4px 12px; margin: 0; }
   dt { color: #4a5263; }
   dd { margin: 0; word-break: break-all; }
-  #msg { min-height: 1.2em; font-weight: 600; }
+  ul.devices { list-style: none; padding: 0; margin: 10px 0 0; }
+  ul.devices li { display: flex; align-items: center; gap: 8px; padding: 6px 0; border-top: 1px solid #e3e6eb; }
+  ul.devices li span { flex: 1; }
+  ul.devices li small { color: #4a5263; }
+  ul.devices li button { margin: 0; padding: 6px 10px; font-size: .9em; }
+  #msg, #authmsg { min-height: 1.2em; font-weight: 600; }
+  #auth dd { word-break: normal; }
   a { color: #2f6fde; }
 </style>
 </head>
 <body>
 <main>
-  <h1>WiFi машины</h1>
+  <h1>WiFi и запуск машины</h1>
   <p id="msg"></p>
 
   <section>
@@ -52,6 +58,32 @@
       <input id="appass" name="pass" type="password" minlength="8" maxlength="63" required>
       <button type="submit">Сменить</button>
     </form>
+  </section>
+
+  <section>
+    <h2>Разрешение запуска</h2>
+    <p>PIN нужен, чтобы разрешить запуск с пульта (ADR-0048). Первый PIN
+       машина придумывает сама и печатает в консоль USB при каждом включении.
+       Менять настройки ниже — только по текущему PIN.</p>
+    <dl id="auth"><dt>Состояние</dt><dd>…</dd></dl>
+    <ul class="devices" id="devices"></ul>
+    <label for="curpin">Текущий PIN</label>
+    <input id="curpin" type="password" inputmode="numeric" pattern="[0-9]*" maxlength="6" autocomplete="off">
+
+    <form id="newpin">
+      <label for="newpinv">Новый PIN, от 4 до 6 цифр</label>
+      <input id="newpinv" type="password" inputmode="numeric" pattern="[0-9]{4,6}" maxlength="6" required autocomplete="off">
+      <button type="submit">Сменить PIN</button>
+    </form>
+
+    <form id="grace">
+      <label for="gracev">Минут после выключения машины без нового разрешения (0 — разрешать при каждом включении)</label>
+      <input id="gracev" type="number" min="0" max="1440" step="1" required>
+      <button type="submit">Сохранить</button>
+    </form>
+
+    <button id="forgetdev" class="danger">Забыть доверенные устройства</button>
+    <p id="authmsg"></p>
   </section>
 
   <p><a href="/">Пульт</a></p>
@@ -106,7 +138,91 @@
     e.preventDefault();
     post({ action: 'ap', pass: e.target.pass.value });
   });
+
+  // ---- Разрешение запуска (/api/auth) ----
+  const CLOCK = {
+    running: 'идут',
+    restarted: 'стояли и запущены заново: батарейка на P1? После выключения простой не отсчитать',
+    none: 'не отвечают: после выключения разрешение всегда заново',
+  };
+
+  // Метка этого браузера (её хранит пульт, адрес у страниц один): по её
+  // началу видно, какое устройство в списке — это
+  function ownToken() {
+    try { return localStorage.getItem('evStartToken') || ''; } catch (e) { return ''; }
+  }
+
+  function showAuth(a) {
+    document.getElementById('auth').replaceChildren(
+      ...row('Запуск в этом включении', a.session ? 'разрешён' : 'не разрешён'),
+      ...row('Доверенные устройства', a.devices.length ? String(a.devices.length) : 'нет'),
+      ...row('Без нового разрешения', a.grace + ' мин после выключения'),
+      ...row('Часы DS1307', CLOCK[a.clock] || a.clock));
+    const own = ownToken();
+    document.getElementById('devices').replaceChildren(...a.devices.map((d) => {
+      const li = document.createElement('li');
+      const name = document.createElement('span');
+      name.textContent = (d.label || 'без подписи') + ' ';
+      const meta = document.createElement('small');
+      meta.textContent = 'метка ' + d.head + '…' + (own && own.startsWith(d.head) ? ' — это устройство' : '');
+      name.append(meta);
+      const btn = document.createElement('button');
+      btn.className = 'danger';
+      btn.textContent = 'Отозвать';
+      btn.addEventListener('click', () => {
+        if (confirm('Отозвать «' + (d.label || 'без подписи') + '»? На нём снова понадобится PIN.')) {
+          postAuth({ action: 'revoke', n: String(d.n) });
+        }
+      });
+      li.append(name, btn);
+      return li;
+    }));
+    const g = document.getElementById('gracev');
+    if (document.activeElement !== g) g.value = a.grace;
+    g.max = a.grace_max;
+  }
+
+  // Ответ — внизу раздела, рядом с кнопками: верх страницы на телефоне не виден
+  const authMsg = document.getElementById('authmsg');
+
+  async function loadAuth() {
+    try {
+      const r = await fetch('/api/auth');
+      showAuth(await r.json());
+    } catch (e) {
+      authMsg.textContent = 'Состояние не получено: ' + e.message;
+    }
+  }
+
+  async function postAuth(fields) {
+    const pin = document.getElementById('curpin').value;
+    if (!pin) { authMsg.textContent = 'Введите текущий PIN'; return; }
+    authMsg.textContent = 'Отправляю…';
+    try {
+      const r = await fetch('/api/auth', { method: 'POST', body: new URLSearchParams({ ...fields, pin }) });
+      const a = await r.json();
+      authMsg.textContent = a.msg;
+      if (Array.isArray(a.devices)) showAuth(a);
+      if (a.ok) document.getElementById('curpin').value = '';
+    } catch (e) {
+      authMsg.textContent = 'Не отправлено: ' + e.message;
+    }
+  }
+
+  document.getElementById('newpin').addEventListener('submit', (e) => {
+    e.preventDefault();
+    postAuth({ action: 'pin', new: e.target.newpinv.value });
+    e.target.newpinv.value = '';
+  });
+  document.getElementById('grace').addEventListener('submit', (e) => {
+    e.preventDefault();
+    postAuth({ action: 'grace', minutes: e.target.gracev.value });
+  });
+  document.getElementById('forgetdev').addEventListener('click', () => {
+    if (confirm('Забыть все доверенные устройства? На каждом снова понадобится PIN.')) postAuth({ action: 'forget' });
+  });
   load();
+  loadAuth();
 </script>
 </body>
 </html>

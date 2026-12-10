@@ -10,6 +10,7 @@
 #pragma once
 #include <stddef.h>
 #include <stdint.h>
+#include "start_auth.h"
 
 /** @brief Создать очередь и задачу моста, включить UART к Nano */
 void ev_bridge_start(void);
@@ -31,3 +32,62 @@ int ev_bridge_client_text(uint8_t client, const char *text, size_t len);
 
 /** @brief Машина едет: свежая телеметрия, и в ней нет признака стоянки */
 int ev_bridge_moving(void);
+
+/* ---- Разрешение запуска со страницы /wifi (ADR-0048) ----
+   Хранилище PIN и меток живёт в задаче моста, как и всё ядро: страница
+   просит задачу и ждёт ответа. Менять — только по текущему PIN. */
+
+typedef enum {
+    EV_AUTH_INFO = 0,     /**< только прочитать */
+    EV_AUTH_SET_PIN,      /**< сменить PIN на new_pin */
+    EV_AUTH_FORGET,       /**< забыть все доверенные устройства */
+    EV_AUTH_REVOKE,       /**< отозвать одно: slot */
+    EV_AUTH_GRACE         /**< минуты после выключения без нового разрешения */
+} ev_auth_op_t;
+
+typedef enum {
+    EV_AUTH_DONE = 0,
+    EV_AUTH_WRONG_PIN,    /**< текущий PIN неверный */
+    EV_AUTH_PAUSE,        /**< много неверных подряд — подождать минуту */
+    EV_AUTH_NO_PIN,       /**< PIN не задан */
+    EV_AUTH_BAD_VALUE,    /**< новый PIN не 4–6 цифр, минуты вне 0…AUTH_GRACE_MIN_MAX или места нет */
+    EV_AUTH_NOT_SAVED     /**< флеш не принял запись */
+} ev_auth_result_t;
+
+/** Как ходят часы DS1307 — для страницы */
+typedef enum {
+    EV_CLOCK_NONE = 0,    /**< не отвечают */
+    EV_CLOCK_RUNNING,     /**< шли всё время */
+    EV_CLOCK_RESTARTED    /**< стояли, запущены при этом включении */
+} ev_clock_t;
+
+typedef struct {
+    uint8_t  op;              /**< ev_auth_op_t */
+    char     pin[8];          /**< текущий PIN */
+    char     new_pin[8];
+    uint8_t  slot;            /**< EV_AUTH_REVOKE: какое место */
+    uint16_t grace_min;
+} ev_auth_req_t;
+
+/** Доверенное устройство для страницы: подпись и начало метки — узнать своё */
+typedef struct {
+    uint8_t slot;
+    char    label[AUTH_LABEL_LEN];
+    char    head[5];          /**< первые 4 шестнадцатеричных знака метки */
+} ev_auth_device_t;
+
+typedef struct {
+    uint8_t  result;          /**< ev_auth_result_t */
+    uint8_t  devices;         /**< доверенных устройств: сколько в dev */
+    uint8_t  session;         /**< запуск разрешён в этом включении ESP32 */
+    uint8_t  clock;           /**< ev_clock_t */
+    uint16_t grace_min;
+    ev_auth_device_t dev[AUTH_TOKENS_MAX];
+} ev_auth_resp_t;
+
+/**
+ * @brief Запрос страницы к разрешению запуска. Ждёт задачу моста.
+ *
+ * Вызывает задача веб-сервера. Запросы идут по одному.
+ */
+void ev_bridge_auth(const ev_auth_req_t *req, ev_auth_resp_t *resp);

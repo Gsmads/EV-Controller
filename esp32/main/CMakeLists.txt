@@ -1,4 +1,5 @@
-# Оболочка вокруг ядра: UART к Nano, задача моста, WiFi, веб и WebSocket.
+# Оболочка вокруг ядра: UART к Nano, задача моста, WiFi, веб и WebSocket,
+# разрешение запуска: PIN во флеше, часы DS1307 на I2C (ADR-0048).
 idf_component_register(
     SRCS "main.cpp"
          "ev_bridge.cpp"
@@ -6,6 +7,9 @@ idf_component_register(
          "wifi_mgr.cpp"
          "web_server.cpp"
          "web_files.cpp"
+         "i2c_bus.cpp"
+         "rtc.cpp"
+         "auth_store.cpp"
     INCLUDE_DIRS ".")
 
 # Веб вшивается в прошивку: tools/gui/static (тот же, что раздаёт мост)

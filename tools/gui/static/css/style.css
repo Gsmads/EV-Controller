@@ -514,6 +514,30 @@ button { font: inherit; cursor: pointer; border: none; background: none; color: 
 .btn-unlatch.latched { color: var(--accent-warning); border-color: var(--accent-warning); }
 .btn-unlatch:disabled { opacity: 0.5; cursor: default; }
 
+/* PIN разрешения запуска (ADR-0048). Всплывает над нижней панелью: в её
+   152 пикселя поле поместилось бы, только сжав кнопку E-STOP */
+.estop-wrap { position: relative; }
+.startpin {
+  position: absolute; right: 0; bottom: calc(100% + 8px); width: 220px; z-index: 20;
+  display: flex; flex-direction: column; gap: 6px; padding: 10px;
+  background: var(--bg-elevated); border: 1px solid var(--accent-warning);
+  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.5);
+}
+.startpin[hidden] { display: none; }
+.startpin input[data-pin] {
+  padding: 6px 8px; font-size: 14px; letter-spacing: 0.3em; text-align: center;
+  background: var(--bg-base); color: var(--text-primary); border: 1px solid var(--accent-warning);
+}
+.startpin-hint { min-height: 0; font-size: 10px; color: var(--accent-danger); text-align: center; }
+.startpin-hint:empty { display: none; }
+.startpin-remember { display: flex; gap: 4px; align-items: center; font-size: 10px; color: var(--text-secondary); }
+.startpin-actions { display: flex; gap: 4px; }
+.startpin-actions button {
+  flex: 1; padding: 4px 8px; font-size: 10px; font-weight: 700; letter-spacing: 0.1em;
+  background: var(--bg-elevated); color: var(--text-secondary); border: 1px solid var(--border-emphasis);
+}
+.startpin-actions button[type="submit"] { color: var(--accent-warning); border-color: var(--accent-warning); }
+
 /* Режим стенда (ADR-0028) */
 .bench-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 2px 8px; font-size: 10px; }
 .bench-bit { display: flex; gap: 4px; align-items: center; color: var(--text-secondary); }

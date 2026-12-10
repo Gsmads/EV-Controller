@@ -2,7 +2,7 @@
  * app.js — точка входа: собирает виджеты, подключает транспорт к store
  */
 import { Transport } from './transport.js';
-import { Protocol, describeNack }  from './protocol.js';
+import { Protocol, describeNack, saveStartToken } from './protocol.js';
 import { Store }     from './store.js';
 
 import { HeaderWidget }       from './widgets/header.js';
@@ -47,6 +47,8 @@ setInterval(() => {
 transport.addEventListener('connection', (e) => {
   store.update({ connection: { connected: e.detail.connected } });
   if (!e.detail.connected) markStale();
+  // Доверенное устройство разрешает запуск само при подключении (ADR-0048)
+  if (e.detail.connected) protocol.hello();
 });
 
 transport.addEventListener('message', (e) => {
@@ -80,6 +82,11 @@ transport.addEventListener('message', (e) => {
     }
     case 'pong':
       store.appendLog('[PONG]');
+      break;
+    case 'token':
+      // ESP32 запомнила это устройство после верного PIN (ADR-0048)
+      saveStartToken(msg.token);
+      store.appendLog('[ESP32] это устройство запомнено как доверенное: дальше запуск разрешается без PIN');
       break;
     case 'control':
       store.update({ control: { you: !!msg.you, held: !!msg.held } });

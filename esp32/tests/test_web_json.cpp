@@ -73,6 +73,36 @@ void test_unlock_and_lock_names(void) {
     ASSERT_EQ(0, C.len, "без данных: пароль проверяет ESP32, в Nano он не уходит");
     ASSERT_EQ(WEB_IN_COMMAND, parse("{\"cmd\":\"lock\"}"), "запретить запуск");
     ASSERT_EQ(CMD_LOCK, C.cmd, "код 0x09");
+
+    /* Поля только для ESP32: мост их не читает, в Nano они не уходят */
+    ASSERT_EQ(WEB_IN_COMMAND, parse("{\"cmd\":\"unlock\",\"pin\":\"4821\",\"remember\":true}"), "с PIN");
+    ASSERT_STR("4821", C.pin, "PIN");
+    ASSERT_EQ(1, C.remember, "запомнить устройство");
+    ASSERT_EQ(0, C.len, "данных для Nano нет");
+    parse("{\"cmd\":\"unlock\",\"pin\":\"12345678901\"}");
+    ASSERT_STR("?", C.pin, "PIN длиннее шести — не совпадёт ни с каким, но попытку посчитают");
+    parse("{\"cmd\":\"unlock\",\"token\":\"a0a1a2a3a4a5a6a7a8a9aaabacadaeaf\"}");
+    ASSERT_STR("a0a1a2a3a4a5a6a7a8a9aaabacadaeaf", C.token, "метка");
+    ASSERT_STR("", C.pin, "PIN нет");
+    ASSERT_EQ(0, C.remember, "запоминать нечего");
+    parse("{\"cmd\":\"unlock\",\"token\":\"a0a1\"}");
+    ASSERT_STR("", C.token, "метка не той длины — нет метки");
+    ASSERT_EQ(WEB_IN_HELLO, parse("{\"cmd\":\"hello\",\"token\":\"00112233445566778899aabbccddeeff\"}"),
+              "приветствие вкладки с меткой");
+    ASSERT_STR("00112233445566778899aabbccddeeff", C.token, "метка");
+    ASSERT_EQ(WEB_IN_HELLO, parse("{\"cmd\":\"hello\"}"), "без метки — тоже приветствие");
+    ASSERT_STR("", C.token, "метки нет");
+
+    /* Подпись нового доверенного устройства: чистит её start_auth, здесь —
+       только не длиннее буфера */
+    parse("{\"cmd\":\"unlock\",\"pin\":\"4821\",\"remember\":true,\"label\":\"Android Chrome\"}");
+    ASSERT_STR("Android Chrome", C.label, "подпись");
+    parse("{\"cmd\":\"unlock\",\"label\":\"ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789abcdefgh\"}");
+    ASSERT_STR("ABCDEFGHIJKLMNOPQRSTUVW", C.label, "длинная — начало");
+    parse("{\"cmd\":\"unlock\",\"label\":5}");
+    ASSERT_STR("", C.label, "не строкой — нет подписи");
+    parse("{\"cmd\":\"unlock\"}");
+    ASSERT_STR("", C.label, "нет — пусто");
 }
 
 void test_special_and_bad(void) {

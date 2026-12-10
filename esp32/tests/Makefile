@@ -15,7 +15,7 @@ CORE     := ../core
 FW       := ../../firmware
 INC      := -I$(CORE) -I$(FW)
 
-TESTS := test_nano_frame test_nano_link test_ctl_arbiter test_web_json test_web_bridge
+TESTS := test_nano_frame test_nano_link test_ctl_arbiter test_web_json test_web_bridge test_start_auth test_ds1307
 
 .PHONY: all run clean
 
@@ -33,7 +33,13 @@ test_ctl_arbiter: test_ctl_arbiter.cpp $(CORE)/ctl_arbiter.cpp
 test_web_json: test_web_json.cpp $(CORE)/web_json.cpp
 	$(CXX) $(CXXFLAGS) $(INC) -o $@ $^
 
-test_web_bridge: test_web_bridge.cpp $(CORE)/web_bridge.cpp $(CORE)/web_json.cpp $(CORE)/nano_link.cpp \
+test_ds1307: test_ds1307.cpp $(CORE)/ds1307.cpp
+	$(CXX) $(CXXFLAGS) $(INC) -o $@ $^
+
+test_start_auth: test_start_auth.cpp $(CORE)/start_auth.cpp
+	$(CXX) $(CXXFLAGS) $(INC) -o $@ $^
+
+test_web_bridge: test_web_bridge.cpp $(CORE)/web_bridge.cpp $(CORE)/web_json.cpp $(CORE)/nano_link.cpp $(CORE)/start_auth.cpp \
                  $(CORE)/ctl_arbiter.cpp $(CORE)/nano_frame.cpp $(FW)/util_cobs.cpp $(FW)/util_crc.cpp
 	$(CXX) $(CXXFLAGS) $(INC) -o $@ $^
 

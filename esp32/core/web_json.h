@@ -31,7 +31,8 @@ typedef enum {
     WEB_IN_BAD = 0,        /**< не JSON-объект, нет "cmd" или неверные данные команды */
     WEB_IN_TAKE_CONTROL,   /**< {"cmd":"takeControl"} — передать управление этой вкладке */
     WEB_IN_COMMAND,        /**< команда Nano: web_cmd_t */
-    WEB_IN_UNKNOWN         /**< имя команды неизвестно: мост такие пропускает с записью в журнал */
+    WEB_IN_UNKNOWN,        /**< имя команды неизвестно: мост такие пропускает с записью в журнал */
+    WEB_IN_HELLO           /**< {"cmd":"hello","token":…} — вкладка предъявляет метку доверенного устройства (ADR-0048) */
 } web_in_kind_t;
 
 /** Команда Nano из сообщения веба */
@@ -39,6 +40,11 @@ typedef struct {
     uint8_t cmd;                         /**< CMD_* */
     uint8_t payload[PROTO_MAX_PAYLOAD];
     uint8_t len;
+    /* Только для ESP32 (ADR-0048): мост эти поля не читает, в Nano они не уходят */
+    char    pin[8];                      /**< "pin" у unlock: до 6 цифр; длиннее или не строкой — "?"; нет — пусто */
+    char    token[33];                   /**< "token" у unlock и hello: 32 шестнадцатеричных знака; иначе пусто */
+    uint8_t remember;                    /**< "remember": true — запомнить устройство */
+    char    label[24];                   /**< "label": подпись устройства, начало строки; чистит start_auth */
 } web_cmd_t;
 
 /**
@@ -74,6 +80,9 @@ size_t web_json_control(uint8_t you, uint8_t held, char *out, size_t cap);
 /** {"type":"status","state":…,"port":…,"baud":…,"error":…}; error NULL — null */
 size_t web_json_status(uint8_t connected, const char *port, uint32_t baud,
                        const char *error, char *out, size_t cap);
+
+/** {"type":"token","token":…} — метка доверенного устройства для этой вкладки (ADR-0048) */
+size_t web_json_token(const uint8_t *token, size_t token_len, char *out, size_t cap);
 
 /** {"type":"log","message":…} — строка отладки Nano или сообщение ESP32, с экранированием */
 size_t web_json_log(const char *text, size_t len, char *out, size_t cap);

@@ -710,6 +710,10 @@ class EVServer:
                 self.controller = ws
                 await self.broadcast_control()
             return
+        if cmd_name == 'hello':
+            # Метку доверенного устройства читает только ESP32 (ADR-0048):
+            # мосту по USB пароль не нужен, а журнал от этого не засоряется
+            return
         if not cmd_name or cmd_name not in COMMAND_MAP:
             self.log.warning(f"Unknown command: {cmd_name}")
             return

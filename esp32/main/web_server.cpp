@@ -1,6 +1,7 @@
 /**
  * @file web_server.cpp
  * @brief Веб на порту 80, WebSocket на порту 8765, страница WiFi (ADR-0047)
+ *        и разрешения запуска (ADR-0048)
  */
 #include "web_server.h"
 #include "web_files.h"
@@ -17,6 +18,7 @@
 #include "lwip/sockets.h"
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 
@@ -318,6 +320,111 @@ static esp_err_t api_wifi_post(httpd_req_t *req)
 }
 
 /* ====================================================================
+ *  /api/auth — разрешение запуска на странице /wifi (ADR-0048)
+ * ==================================================================== */
+
+/** Подписи устройств почищены ядром (start_auth): печатные ASCII без " и \ —
+    в JSON их можно ставить как есть */
+static esp_err_t auth_json(httpd_req_t *req, const ev_auth_resp_t *r, int ok, const char *msg)
+{
+    static const char *const CLOCK[] = { "none", "running", "restarted" };
+    char buf[1024];
+    size_t n = (size_t)snprintf(buf, sizeof(buf),
+                     "{\"ok\":%s,\"msg\":\"%s\",\"session\":%s,"
+                     "\"clock\":\"%s\",\"grace\":%u,\"grace_max\":%u,\"devices\":[",
+                     ok ? "true" : "false", msg, r->session ? "true" : "false",
+                     r->clock < 3 ? CLOCK[r->clock] : "none",
+                     (unsigned)r->grace_min, (unsigned)AUTH_GRACE_MIN_MAX);
+    for (uint8_t i = 0; i < r->devices && i < AUTH_TOKENS_MAX && n < sizeof(buf); i++) {
+        n += (size_t)snprintf(buf + n, sizeof(buf) - n, "%s{\"n\":%u,\"label\":\"%s\",\"head\":\"%s\"}",
+                              i ? "," : "", (unsigned)r->dev[i].slot, r->dev[i].label, r->dev[i].head);
+    }
+    if (n < sizeof(buf)) n += (size_t)snprintf(buf + n, sizeof(buf) - n, "]}");
+    if (n >= sizeof(buf)) return reply(req, 0, "Ответ не поместился");   /* 8 устройств — около 600 байт */
+    httpd_resp_set_type(req, "application/json");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-cache");
+    return httpd_resp_send(req, buf, (ssize_t)n);
+}
+
+static esp_err_t api_auth_get(httpd_req_t *req)
+{
+    ev_auth_req_t q;
+    ev_auth_resp_t r;
+    memset(&q, 0, sizeof(q));
+    q.op = EV_AUTH_INFO;
+    ev_bridge_auth(&q, &r);
+    return auth_json(req, &r, 1, "");
+}
+
+static esp_err_t api_auth_post(httpd_req_t *req)
+{
+    char body[200];
+    if (req->content_len >= sizeof(body)) return reply(req, 0, "Слишком длинный запрос");
+    size_t got = 0;
+    while (got < req->content_len) {
+        int r = httpd_req_recv(req, body + got, req->content_len - got);
+        if (r == HTTPD_SOCK_ERR_TIMEOUT) continue;
+        if (r <= 0) return ESP_FAIL;
+        got += (size_t)r;
+    }
+    body[got] = 0;
+
+    /* Запись во флеш на ходу останавливает кэш на десятки миллисекунд:
+       приём UART и E-STOP с веба ждали бы. Как и WiFi — только на стоянке. */
+    if (ev_bridge_moving()) return reply(req, 0, "Машина едет: разрешение запуска настраивается только на стоянке");
+
+    ev_auth_req_t q;
+    memset(&q, 0, sizeof(q));
+    char action[16], num[8];
+    if (form_get(body, "action", action, sizeof(action)) != 1) return reply(req, 0, "Не указано действие");
+    int pr = form_get(body, "pin", q.pin, sizeof(q.pin));
+    if (pr == 0 || (pr == 1 && !q.pin[0])) return reply(req, 0, "Нужен текущий PIN");
+    if (pr < 0) return reply(req, 0, "PIN неверный");      /* длиннее 6 цифр верным не бывает */
+
+    const char *done = "";
+    if (strcmp(action, "pin") == 0) {
+        if (form_get(body, "new", q.new_pin, sizeof(q.new_pin)) != 1)
+            return reply(req, 0, "Новый PIN — от 4 до 6 цифр");
+        q.op = EV_AUTH_SET_PIN;
+        done = "PIN сменён. Доверенные устройства остаются доверенными";
+    } else if (strcmp(action, "forget") == 0) {
+        q.op = EV_AUTH_FORGET;
+        done = "Доверенные устройства забыты: на каждом снова нужен PIN";
+    } else if (strcmp(action, "revoke") == 0) {
+        char *end = NULL;
+        if (form_get(body, "n", num, sizeof(num)) != 1 || !num[0]) return reply(req, 0, "Не указано устройство");
+        unsigned long n = strtoul(num, &end, 10);
+        if (*end || n >= AUTH_TOKENS_MAX) return reply(req, 0, "Нет такого устройства");
+        q.op = EV_AUTH_REVOKE;
+        q.slot = (uint8_t)n;
+        done = "Устройство отозвано: на нём снова нужен PIN";
+    } else if (strcmp(action, "grace") == 0) {
+        char *end = NULL;
+        if (form_get(body, "minutes", num, sizeof(num)) != 1 || !num[0]) return reply(req, 0, "Не указаны минуты");
+        unsigned long m = strtoul(num, &end, 10);
+        if (*end || m > AUTH_GRACE_MIN_MAX) return reply(req, 0, "Минуты — от 0 до 1440");
+        q.op = EV_AUTH_GRACE;
+        q.grace_min = (uint16_t)m;
+        done = "Сохранено: действует со следующего включения машины";
+    } else {
+        return reply(req, 0, "Неизвестное действие");
+    }
+
+    ev_auth_resp_t r;
+    ev_bridge_auth(&q, &r);
+    switch (r.result) {
+    case EV_AUTH_DONE:      return auth_json(req, &r, 1, done);
+    case EV_AUTH_WRONG_PIN: return auth_json(req, &r, 0, "PIN неверный");
+    case EV_AUTH_PAUSE:     return auth_json(req, &r, 0, "Много неверных PIN подряд: подождите минуту");
+    case EV_AUTH_NO_PIN:    return auth_json(req, &r, 0, "PIN не задан");
+    case EV_AUTH_BAD_VALUE: return auth_json(req, &r, 0, q.op == EV_AUTH_SET_PIN ? "Новый PIN — от 4 до 6 цифр"
+                                                       : q.op == EV_AUTH_REVOKE  ? "Нет такого устройства"
+                                                                                 : "Минуты — от 0 до 1440");
+    default:                return auth_json(req, &r, 0, "Флеш не принял запись: не сохранено");
+    }
+}
+
+/* ====================================================================
  *  Запуск
  * ==================================================================== */
 
@@ -342,6 +449,13 @@ void web_server_start(void)
         httpd_register_uri_handler(s_http, &u);
         u.method = HTTP_POST;
         u.handler = api_wifi_post;
+        httpd_register_uri_handler(s_http, &u);
+        u.uri = "/api/auth";
+        u.method = HTTP_GET;
+        u.handler = api_auth_get;
+        httpd_register_uri_handler(s_http, &u);
+        u.method = HTTP_POST;
+        u.handler = api_auth_post;
         httpd_register_uri_handler(s_http, &u);
         u.uri = "/*";                       /* последним: остальное — файлы веба */
         u.method = HTTP_GET;
