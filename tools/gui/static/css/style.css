@@ -204,6 +204,21 @@ button { font: inherit; cursor: pointer; border: none; background: none; color: 
 }
 .light-cell.on .icon, .light-cell.on .state { color: var(--accent-current); }
 .light-cell.brake-on .icon, .light-cell.brake-on .state { color: var(--accent-danger); }
+/* Свет с ESP32 (ADR-0049): ячейки — кнопки */
+button.light-cell { border: 0; font-family: inherit; font-size: 10px; color: var(--text-secondary); cursor: pointer; }
+button.light-cell:disabled { cursor: default; opacity: 0.5; }
+.light-cell.turn-on .icon, .light-cell.turn-on .state { color: var(--accent-warning); }
+.light-cell.turn-on .icon { animation: turn-blink 0.667s steps(1) infinite; }
+@keyframes turn-blink { 0% { opacity: 1; } 50% { opacity: 0.15; } }
+.light-modes { flex-direction: row; justify-content: center; gap: 4px; }
+.light-modes button {
+  padding: 4px 6px; font-size: 9px; font-weight: 600; letter-spacing: 0.05em;
+  background: var(--bg-elevated); color: var(--text-dim); border: 1px solid var(--border-emphasis);
+}
+.light-modes button.on { color: var(--accent-current); border-color: var(--accent-current); }
+.light-modes button:disabled { opacity: 0.5; }
+.lights-note { grid-column: span 2; padding: 6px 8px; font-size: 10px; color: var(--text-dim); background: var(--bg-base); }
+.lights-note a { color: var(--accent-current); }
 
 /* Stats */
 .stat-row {
@@ -459,7 +474,9 @@ button { font: inherit; cursor: pointer; border: none; background: none; color: 
 }
 
 /* Action buttons */
-.action-buttons { display: flex; gap: 16px; align-items: stretch; }
+/* Блок кнопок — на всю высоту нижней панели: иначе сетка с выравниванием
+   по центру даёт ему высоту по содержимому, и E-STOP — в строку текста (W-11) */
+.action-buttons { display: flex; gap: 16px; align-items: stretch; align-self: stretch; }
 .btn-release {
   padding: 0 20px; height: 100%;
   background: var(--bg-elevated);
@@ -513,6 +530,30 @@ button { font: inherit; cursor: pointer; border: none; background: none; color: 
 }
 .btn-unlatch.latched { color: var(--accent-warning); border-color: var(--accent-warning); }
 .btn-unlatch:disabled { opacity: 0.5; cursor: default; }
+
+/* PIN разрешения запуска (ADR-0048). Всплывает над нижней панелью: в её
+   152 пикселя поле поместилось бы, только сжав кнопку E-STOP */
+.estop-wrap { position: relative; }
+.startpin {
+  position: absolute; right: 0; bottom: calc(100% + 8px); width: 220px; z-index: 20;
+  display: flex; flex-direction: column; gap: 6px; padding: 10px;
+  background: var(--bg-elevated); border: 1px solid var(--accent-warning);
+  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.5);
+}
+.startpin[hidden] { display: none; }
+.startpin input[data-pin] {
+  padding: 6px 8px; font-size: 14px; letter-spacing: 0.3em; text-align: center;
+  background: var(--bg-base); color: var(--text-primary); border: 1px solid var(--accent-warning);
+}
+.startpin-hint { min-height: 0; font-size: 10px; color: var(--accent-danger); text-align: center; }
+.startpin-hint:empty { display: none; }
+.startpin-remember { display: flex; gap: 4px; align-items: center; font-size: 10px; color: var(--text-secondary); }
+.startpin-actions { display: flex; gap: 4px; }
+.startpin-actions button {
+  flex: 1; padding: 4px 8px; font-size: 10px; font-weight: 700; letter-spacing: 0.1em;
+  background: var(--bg-elevated); color: var(--text-secondary); border: 1px solid var(--border-emphasis);
+}
+.startpin-actions button[type="submit"] { color: var(--accent-warning); border-color: var(--accent-warning); }
 
 /* Режим стенда (ADR-0028) */
 .bench-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 2px 8px; font-size: 10px; }

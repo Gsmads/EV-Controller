@@ -21,8 +21,9 @@ void svc_power_init(void)
 
 void svc_power_update(safety_state_t st, uint8_t standstill, uint8_t park)
 {
-    if (st == SAFETY_ESTOP || park) {
-        /* E-STOP или P: питание снимается, когда машина встала */
+    if (st == SAFETY_ESTOP || st == SAFETY_START_LOCK || park) {
+        /* E-STOP, запуск не разрешён (ADR-0048) или P: питание снимается,
+           когда машина встала */
         if (standstill && motors_on) apply(0);
         return;
     }

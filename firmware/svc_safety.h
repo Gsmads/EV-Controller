@@ -14,6 +14,12 @@
  *            темпом тормоза, мимо комбинатора педалей; снимается только
  *            явной командой и только при отпущенном газе. Защёлка
  *            переживает сброс MCU, но не подачу питания (ADR-0033).
+ *   START_LOCK — запуск не разрешён (ADR-0048, ТЗ §3.3): цель ноль, питание
+ *            моторов снято. После включения, если включена настройка
+ *            start_lock, и после команды LOCK. Снимается командой UNLOCK
+ *            от пульта, дальше — как LOCKED. E-STOP главнее: пока он
+ *            защёлкнут, состояние — ESTOP, а после снятия — START_LOCK,
+ *            если разрешения нет.
  *
  * Слой: Services. Платформенного кода нет.
  */
@@ -22,9 +28,10 @@
 #include "svc_speed.h"      /* speed_motion_t */
 
 typedef enum {
-    SAFETY_LOCKED = 0,
-    SAFETY_DRIVE  = 1,
-    SAFETY_ESTOP  = 2
+    SAFETY_LOCKED     = 0,
+    SAFETY_DRIVE      = 1,
+    SAFETY_ESTOP      = 2,
+    SAFETY_START_LOCK = 3
 } safety_state_t;
 
 /**
@@ -54,7 +61,8 @@ typedef enum {
 /**
  * @brief Состояние после старта
  *
- * После подачи питания — LOCKED. После сброса MCU с защёлкнутым E-STOP
+ * После подачи питания — LOCKED, а с настройкой start_lock — START_LOCK
+ * (ADR-0048). После сброса MCU с защёлкнутым E-STOP
  * (DTR, кнопка, watchdog) — снова ESTOP: защёлка хранится в ОЗУ .noinit
  * (ADR-0033). Вызывается после cfg_settings_init().
  */
@@ -120,6 +128,27 @@ safety_state_t svc_safety_get_state(void);
  * @return 1 — стоянка
  */
 uint8_t svc_safety_is_standstill(void);
+
+/**
+ * @brief Разрешить запуск (CMD_UNLOCK, ADR-0048)
+ *
+ * START_LOCK → LOCKED: ехать — после отпускания газа (ADR-0030). При
+ * защёлкнутом E-STOP разрешение запоминается, а состояние остаётся ESTOP.
+ * Разрешение живёт до сброса MCU: после него пульт повторяет UNLOCK.
+ */
+void svc_safety_unlock(void);
+
+/**
+ * @brief Запретить запуск (CMD_LOCK, ADR-0048)
+ *
+ * Только на стоянке — это проверяет вызывающий: остановить машину — дело
+ * E-STOP, а не блокировки. LOCKED и DRIVE → START_LOCK; при E-STOP
+ * разрешение снимается, и после снятия E-STOP — START_LOCK.
+ */
+void svc_safety_lock(void);
+
+/** @return 1 — запуск разрешён: настройка start_lock выключена или пришёл UNLOCK */
+uint8_t svc_safety_unlocked(void);
 
 /** Биты SAFETY_FAULT_* для телеметрии */
 uint16_t svc_safety_faults(void);

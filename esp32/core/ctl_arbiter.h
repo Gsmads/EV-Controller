@@ -43,8 +43,8 @@ typedef enum {
 
 typedef struct {
     uint8_t  controller;                           /**< номер клиента или CTL_NOBODY */
-    uint32_t refused_at[CTL_MAX_CLIENTS][16];      /**< время отказа по номеру управляющей команды */
-    uint16_t refused_seen[CTL_MAX_CLIENTS];        /**< биты: отказ по команде уже был */
+    uint32_t refused_at[CTL_MAX_CLIENTS][32];      /**< время отказа по номеру управляющей команды */
+    uint32_t refused_seen[CTL_MAX_CLIENTS];        /**< биты: отказ по команде уже был */
 } ctl_arbiter_t;
 
 /** @return ctl_class_t команды */

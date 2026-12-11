@@ -6,9 +6,45 @@
  * протокола меняется только этот файл.
  */
 
+// Метка доверенного устройства (ADR-0048): ESP32 выдаёт её после верного
+// PIN с галочкой «запомнить». Хранится в браузере; у каждого адреса машины
+// своя (192.168.4.1 точки доступа и адрес в домашней сети — разные).
+const START_TOKEN_KEY = 'evStartToken';
+
+export function loadStartToken() {
+  try { return localStorage.getItem(START_TOKEN_KEY) || ''; } catch (e) { return ''; }
+}
+
+export function saveStartToken(token) {
+  try { localStorage.setItem(START_TOKEN_KEY, token); } catch (e) { /* хранилище закрыто — без метки */ }
+}
+
+/**
+ * Подпись устройства для списка доверенных на странице /wifi: система и
+ * браузер, латиницей — ESP32 оставляет в подписи только ASCII.
+ */
+export function deviceLabel() {
+  const ua = (typeof navigator !== 'undefined' && navigator.userAgent) || '';
+  const os = /Android/.test(ua) ? 'Android' : /iPhone|iPad|iPod/.test(ua) ? 'iOS'
+           : /Windows/.test(ua) ? 'Windows' : /Mac OS X/.test(ua) ? 'macOS'
+           : /Linux/.test(ua) ? 'Linux' : 'Device';
+  const br = /Edg\//.test(ua) ? 'Edge' : /OPR\//.test(ua) ? 'Opera' : /Firefox\//.test(ua) ? 'Firefox'
+           : /Chrome\//.test(ua) ? 'Chrome' : /Safari\//.test(ua) ? 'Safari' : '';
+  return `${os} ${br}`.trim();
+}
+
 export class Protocol {
   constructor(transport) {
     this.transport = transport;
+  }
+
+  /**
+   * Сразу после подключения: доверенное устройство разрешает запуск само
+   * (ADR-0048). Мост по USB приветствие молча пропускает.
+   */
+  hello() {
+    const token = loadStartToken();
+    return token ? this.transport.send({ cmd: 'hello', token }) : false;
   }
 
   // ====== Управление педалями (UART-override) ======
@@ -42,6 +78,39 @@ export class Protocol {
   /** Снять защёлку E-STOP. Контроллер откажет, если газ нажат (ADR-0029). */
   releaseEstop() {
     return this.transport.send({ cmd: 'releaseEstop' });
+  }
+
+  /**
+   * Разрешить запуск (ADR-0048). С моста по USB — сразу; ESP32 сначала
+   * проверяет метку доверенного устройства или PIN. Без них — отказ 0xF2,
+   * и виджет спрашивает PIN.
+   * @param {string} pin       4–6 цифр или пусто
+   * @param {boolean} remember запомнить это устройство как доверенное
+   */
+  unlock(pin = '', remember = false) {
+    const m = { cmd: 'unlock' };
+    const token = loadStartToken();
+    if (token) m.token = token;
+    if (pin) {
+      m.pin = pin;
+      m.remember = !!remember;
+      if (remember) m.label = deviceLabel();
+    }
+    return this.transport.send(m);
+  }
+
+  /**
+   * Свет (ADR-0049): только ESP32. Поля — любые из head (true/false),
+   * mode ('max' | 'low' | 'blink'), turn ('off' | 'left' | 'right' |
+   * 'hazard'), park (true/false). Ответ — новое состояние {type:'lights'}.
+   */
+  lights(fields) {
+    return this.transport.send({ cmd: 'lights', ...fields });
+  }
+
+  /** Запретить запуск (ADR-0048): только на стоянке, на ходу — отказ 0x06 */
+  lock() {
+    return this.transport.send({ cmd: 'lock' });
   }
 
   /**
@@ -135,6 +204,11 @@ export const NACK_ERROR_NAMES = {
   0x08: 'только под защёлкнутым E-STOP',
   // 0xF0 и выше — отказы моста, а не прошивки
   0xF1: 'управляет другая вкладка — нажмите «Взять управление» вверху',
+  // Разрешение запуска на ESP32 (ADR-0048)
+  0xF2: 'нужен PIN-код',
+  0xF3: 'PIN-код неверный',
+  0xF4: 'много неверных PIN подряд — подождите минуту',
+  0xF5: 'PIN-код на ESP32 не задан',
   0x09: 'EEPROM не приняла запись (износ ячейки): новые значения не сохранены, действуют до выключения; после перезапуска — прежние настройки или умолчания (см. «Настройки» в диагностике)',
 };
 
@@ -154,7 +228,10 @@ export const FAULT_BITS = [
 export const PROTO_VERSION_MAJOR = 5;
 
 /** Супервизор (svc_safety.h safety_state_t) */
-export const SAFETY_STATE_NAMES = { 0: 'LOCKED — ждём отпускания газа', 1: 'DRIVE', 2: 'E-STOP' };
+export const SAFETY_STATE_NAMES = {
+  0: 'LOCKED — ждём отпускания газа', 1: 'DRIVE', 2: 'E-STOP',
+  3: 'ЗАПУСК НЕ РАЗРЕШЁН — нужно разрешение пульта (ADR-0048)',
+};
 
 /** Рычаг (svc_mode.h lever_pos_t) */
 export const LEVER_NAMES = {
@@ -243,6 +320,8 @@ export const COMMAND_NAMES = {
   0x05: 'возврат педалям',
   0x06: 'снятие E-STOP',
   0x07: 'состояние пульта',
+  0x08: 'разрешение запуска',
+  0x09: 'запрет запуска',
   0x30: 'режим стенда',
   0x10: 'запись параметра',
   0x11: 'сохранение настроек',

@@ -254,6 +254,9 @@ static const param_rom_t UTIL_ROM scalar_params[] = {
     /* --- Потеря связи (v6), ADR-0006 --- */
     { { 0x0C01, S(link_lost_policy),   PARAM_U8, PARAM_FLAG_NONE, 0, LINK_POLICY_COUNT - 1 }, "link_lost_policy" },
     { { 0x0C02, S(remote_lost_policy), PARAM_U8, PARAM_FLAG_NONE, 0, LINK_POLICY_COUNT - 1 }, "remote_lost_policy" },
+    /* Разрешение запуска (v10), ADR-0048: действует при следующем
+       включении, поэтому на ходу можно — машину сейчас оно не трогает */
+    { { 0x0C03, S(start_lock),         PARAM_U8, PARAM_FLAG_NONE, 0, 1 }, "start_lock" },
 
     /* --- Рычаг (v7), ADR-0040: только профили «вперёд». На ходу можно —
        это как переключить позицию рычага --- */

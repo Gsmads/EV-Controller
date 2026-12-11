@@ -1154,6 +1154,49 @@ void test_motor_relays_follow_supervisor(void) {
     ASSERT_EQ(MOTOR_RELAYS, relays(), "и реле моторов снова включены");
 }
 
+/* Разрешение запуска (ADR-0048): с включённой настройкой машина после
+   включения стоит без питания моторов, что бы ни делали педали, пока
+   пульт не разрешит запуск. Дальше — обычная блокировка старта. */
+void test_start_lock_keeps_motors_unpowered(void) {
+    printf("--- test_start_lock_keeps_motors_unpowered ---\n");
+    power_on(10, 10);
+    settle();                          /* датчики сказали «стоим»: SAVE можно */
+    set8((uint16_t)offsetof(settings_t, start_lock), 1);
+    tx_len = 0;
+    send(CMD_SAVE_SETTINGS, NULL, 0);
+    ticks(400);                        /* фоновая запись (ADR-0034) */
+    ASSERT_TRUE(acked(CMD_SAVE_SETTINGS), "настройка сохранена");
+    mcu_reset();                       /* включение с настройкой */
+    ticks(50);
+    ASSERT_EQ(SAFETY_START_LOCK, svc_safety_get_state(), "после включения запуск не разрешён");
+    adc[ANALOG_PEDAL_GAS] = 900; ticks(300);
+    ASSERT_EQ(0, pwm_out, "газ в полу 3 с — ШИМ ноль");
+    ASSERT_EQ(0, relays(), "питания моторов нет");
+    telemetry_packet_t t = tlm();
+    ASSERT_EQ(SAFETY_START_LOCK, safety_of(&t), "в телеметрии — «запуск не разрешён» (3)");
+
+    tx_len = 0;
+    send(CMD_UNLOCK, NULL, 0); ticks(1);
+    ASSERT_TRUE(acked(CMD_UNLOCK), "UNLOCK подтверждён");
+    ticks(100);
+    ASSERT_EQ(0, pwm_out, "газ всё ещё в полу — блокировка старта держит (ADR-0030)");
+    adc[ANALOG_PEDAL_GAS] = 10; ticks(50);
+    ASSERT_EQ(SAFETY_DRIVE, svc_safety_get_state(), "газ отпущен — можно ехать");
+    ASSERT_EQ(MOTOR_RELAYS, relays(), "питание моторов подано");
+
+    adc[ANALOG_PEDAL_GAS] = 900; enc_mode = ENC_MOVING; ticks(100);
+    tx_len = 0;
+    send(CMD_LOCK, NULL, 0); ticks(1);
+    ASSERT_EQ(ERR_NOT_STOPPED, last_nack(CMD_LOCK), "на ходу LOCK — отказ, машина едет");
+    ASSERT_TRUE(pwm_out > 0, "едем дальше");
+    adc[ANALOG_PEDAL_GAS] = 10; ticks(100); enc_mode = ENC_STOPPED; ticks(50);
+    tx_len = 0;
+    send(CMD_LOCK, NULL, 0); ticks(1);
+    ASSERT_TRUE(acked(CMD_LOCK), "на стоянке LOCK принят");
+    ticks(10);
+    ASSERT_EQ(0, relays(), "питание моторов снято");
+}
+
 /* ====================================================================
  *  Потеря связи с пультом (ADR-0006, решение владельца 06.12.2026)
  * ==================================================================== */
@@ -1323,6 +1366,7 @@ int main(void) {
     test_stop_only_fields_refused_while_moving();
     test_promises_hold_on_slow_loop();
     test_motor_relays_follow_supervisor();
+    test_start_lock_keeps_motors_unpowered();
     test_phone_gone_releases_virtual_gas_at_once();
     test_peer_silent_stop_policy_holds();
     test_link_status_needs_payload();

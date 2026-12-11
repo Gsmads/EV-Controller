@@ -169,7 +169,8 @@ void test_settings_size(void) {
     ASSERT_EQ(SETTINGS_SIZE_V5 + 2, SETTINGS_SIZE_V6, "v6 = v5 + два байта политик связи");
     ASSERT_EQ(SETTINGS_SIZE_V6 + 2, SETTINGS_SIZE_V7, "v7 = v6 + два байта профилей рычага");
     ASSERT_EQ(SETTINGS_SIZE_V7 + 12, SETTINGS_SIZE_V8, "v8 = v7 + шесть полей канала тока по два байта");
-    ASSERT_EQ(SETTINGS_SIZE_V8 + 2, sz, "v9 = v8 + порог фильтра энкодера");
+    ASSERT_EQ(SETTINGS_SIZE_V8 + 2, SETTINGS_SIZE_V9, "v9 = v8 + порог фильтра энкодера");
+    ASSERT_EQ(SETTINGS_SIZE_V9 + 1, sz, "v10 = v9 + разрешение запуска");
     printf("  INFO: settings_t size = %u bytes\n", sz);
     /* Must fit in EEPROM with header + CRC */
     ASSERT(sz + 4 + 2 <= 1024, "settings + header + crc fits in 1KB EEPROM");
@@ -637,6 +638,44 @@ void test_migration_from_v7(void) {
     ASSERT_EQ(0, cfg_settings_repaired_count(), "замен умолчаниями нет");
 }
 
+/* Блок версии 9 (до разрешения запуска, ADR-0048): настройки владельца
+   сохраняются, а блокировка при включении — выключена. Иначе обновление
+   прошивки оставило бы машину без ESP32 стоять. */
+void test_migration_from_v9(void) {
+    printf("--- test_migration_from_v9 ---\n");
+    memset(mock_eeprom, 0xFF, sizeof(mock_eeprom));
+    cfg_settings_init();
+    uint8_t v9[SETTINGS_SIZE_V9];
+    memcpy(v9, cfg_settings_get(), SETTINGS_SIZE_V9);
+    v9[0] = 66; v9[1] = 0;                                     /* pedal_gas_min = 66 */
+    v9[offsetof(settings_t, encoder_min_period_us)] = 0x2C;    /* 300 мкс */
+    v9[offsetof(settings_t, encoder_min_period_us) + 1] = 0x01;
+
+    const uint16_t DATA_OFF = 4;
+    memset(mock_eeprom, 0xFF, sizeof(mock_eeprom));
+    mock_eeprom[0] = SETTINGS_MAGIC & 0xFF;
+    mock_eeprom[1] = (SETTINGS_MAGIC >> 8) & 0xFF;
+    mock_eeprom[2] = 9;
+    mock_eeprom[3] = 0;
+    memcpy(mock_eeprom + DATA_OFF, v9, SETTINGS_SIZE_V9);
+    uint16_t crc = 0xFFFF;
+    crc = util_crc16_update(crc, (uint8_t)(SETTINGS_MAGIC & 0xFF));
+    crc = util_crc16_update(crc, (uint8_t)(SETTINGS_MAGIC >> 8));
+    crc = util_crc16_update(crc, 9);
+    crc = util_crc16_update(crc, 0);
+    for (uint16_t i = 0; i < SETTINGS_SIZE_V9; i++) crc = util_crc16_update(crc, v9[i]);
+    mock_eeprom[DATA_OFF + SETTINGS_SIZE_V9]     = (uint8_t)(crc & 0xFF);
+    mock_eeprom[DATA_OFF + SETTINGS_SIZE_V9 + 1] = (uint8_t)(crc >> 8);
+
+    cfg_settings_init();
+    const settings_t *s = cfg_settings_get();
+    ASSERT_EQ(SETTINGS_SRC_MIGRATED, cfg_settings_source(), "версия 9 перенесена");
+    ASSERT_EQ(66, s->pedal_gas_min, "калибровка педали сохранена");
+    ASSERT_EQ(300, s->encoder_min_period_us, "фильтр энкодера сохранён");
+    ASSERT_EQ(0, s->start_lock, "блокировка при включении — выключена");
+    ASSERT_EQ(0, cfg_settings_repaired_count(), "замен умолчаниями нет");
+}
+
 /* Блок версии 3: v2 плюс четыре байта параметров UART. Проверяем, что
    обобщённая миграция тянет и его, а не только версию 2. */
 void test_migration_from_v3(void) {
@@ -946,6 +985,7 @@ int main(void) {
     test_settings_size();
     test_current_channel_defaults();
     test_migration_from_v7();
+    test_migration_from_v9();
     test_uart_defaults();
     test_baud_table();
     test_migration_from_v2();

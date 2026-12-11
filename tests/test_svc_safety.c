@@ -219,6 +219,102 @@ void test_estop_latch_survives_mcu_reset(void) {
               "после подачи питания защёлки нет: ОЗУ случайно, проверка не проходит");
 }
 
+/* ====================================================================
+ *  Разрешение запуска (ADR-0048, ТЗ §3.3): после включения машина ждёт
+ *  разрешения от пульта; E-STOP главнее; блокировка старта (ADR-0030)
+ *  после разрешения остаётся
+ * ==================================================================== */
+
+static void enable_start_lock(void) {
+    uint8_t one = 1;
+    ASSERT_EQ(0, cfg_settings_set_field((uint16_t)offsetof(settings_t, start_lock), &one, 1),
+              "настройка start_lock записана");
+}
+
+void test_start_lock_off_by_default(void) {
+    printf("--- test_start_lock_off_by_default ---\n");
+    init_all();
+    ASSERT_EQ(0, cfg_settings_get()->start_lock, "по умолчанию блокировки при включении нет");
+    ASSERT_EQ(SAFETY_LOCKED, svc_safety_get_state(), "как раньше: только блокировка старта");
+    ASSERT_EQ(1, svc_safety_unlocked(), "запуск разрешён");
+    hold(0, 300);
+    ASSERT_EQ(SAFETY_DRIVE, svc_safety_get_state(), "газ отпущен — едем, как раньше");
+}
+
+void test_start_lock_at_power_up(void) {
+    printf("--- test_start_lock_at_power_up ---\n");
+    init_all();
+    enable_start_lock();
+    svc_safety_init();                          /* включение с настройкой */
+    ASSERT_EQ(SAFETY_START_LOCK, svc_safety_get_state(), "после включения запуск не разрешён");
+    ASSERT_EQ(0, svc_safety_unlocked(), "разрешения нет");
+    hold(0, 10000);
+    ASSERT_EQ(SAFETY_START_LOCK, svc_safety_get_state(), "газ отпущен 10 с — всё равно стоим");
+    ASSERT_EQ(0, svc_safety_faults(), "это не отказ и не ожидание газа");
+    hold(800, 100);
+    svc_safety_unlock();
+    ASSERT_EQ(1, svc_safety_unlocked(), "разрешение есть");
+    ASSERT_EQ(SAFETY_LOCKED, svc_safety_get_state(),
+              "разрешили при нажатом газе — сначала отпустить газ (ADR-0030)");
+    hold(800, 1000);
+    ASSERT_EQ(SAFETY_LOCKED, svc_safety_get_state(), "газ не отпущен — не едем");
+    hold(0, 300);
+    ASSERT_EQ(SAFETY_DRIVE, svc_safety_get_state(), "отпустили — едем");
+}
+
+void test_lock_and_unlock(void) {
+    printf("--- test_lock_and_unlock ---\n");
+    init_all();                                 /* настройка выключена */
+    hold(0, 300);
+    svc_safety_lock();
+    ASSERT_EQ(SAFETY_START_LOCK, svc_safety_get_state(), "LOCK работает и без настройки");
+    ASSERT_EQ(0, svc_safety_unlocked(), "разрешение снято");
+    svc_safety_rearm();
+    ASSERT_EQ(SAFETY_START_LOCK, svc_safety_get_state(), "смена настроек блокировку не снимает");
+    ASSERT_EQ(1, svc_safety_estop_release(0), "снимать E-STOP нечего");
+    ASSERT_EQ(SAFETY_START_LOCK, svc_safety_get_state(), "и снятие E-STOP её не снимает");
+    hold(0, 1000);
+    ASSERT_EQ(SAFETY_START_LOCK, svc_safety_get_state(), "газ отпущен — всё равно стоим");
+    svc_safety_unlock();
+    hold(0, 300);
+    ASSERT_EQ(SAFETY_DRIVE, svc_safety_get_state(), "UNLOCK, газ отпущен — едем");
+    svc_safety_unlock();
+    ASSERT_EQ(SAFETY_DRIVE, svc_safety_get_state(), "повторный UNLOCK ничего не меняет");
+}
+
+void test_estop_wins_over_start_lock(void) {
+    printf("--- test_estop_wins_over_start_lock ---\n");
+    init_all();
+    enable_start_lock();
+    svc_safety_init();
+    svc_safety_estop();
+    ASSERT_EQ(SAFETY_ESTOP, svc_safety_get_state(), "E-STOP главнее блокировки");
+    svc_safety_unlock();
+    ASSERT_EQ(SAFETY_ESTOP, svc_safety_get_state(), "разрешение запуска E-STOP не снимает");
+    ASSERT_EQ(1, svc_safety_estop_release(0), "E-STOP снят");
+    ASSERT_EQ(SAFETY_LOCKED, svc_safety_get_state(), "разрешение уже было — блокировка старта");
+    svc_safety_lock();
+    svc_safety_estop();
+    ASSERT_EQ(1, svc_safety_estop_release(0), "снова снят");
+    ASSERT_EQ(SAFETY_START_LOCK, svc_safety_get_state(),
+              "разрешение сняли до E-STOP — после снятия снова запрет");
+}
+
+void test_mcu_reset_drops_unlock(void) {
+    printf("--- test_mcu_reset_drops_unlock ---\n");
+    /* ADR-0048 п. 7: разрешение живёт, пока включена ESP32, — после сброса
+       Nano она повторяет UNLOCK. Nano разрешение не хранит. */
+    init_all();
+    enable_start_lock();
+    svc_safety_init();
+    svc_safety_unlock();
+    hold(0, 300);
+    ASSERT_EQ(SAFETY_DRIVE, svc_safety_get_state(), "разрешён, едем");
+    svc_safety_init();                          /* сброс MCU, ОЗУ уцелело */
+    ASSERT_EQ(SAFETY_START_LOCK, svc_safety_get_state(), "после сброса — снова запрет, ждём UNLOCK");
+    ASSERT_EQ(0, svc_safety_unlocked(), "разрешения нет");
+}
+
 int main(void) {
     printf("=========================================\n");
     printf("  svc_safety Unit Tests\n");
@@ -235,6 +331,11 @@ int main(void) {
     test_gas_gaps_shorter_than_watchdog_keep_lock();
     test_release_time_follows_pedal_watchdog();
     test_estop_latch_survives_mcu_reset();
+    test_start_lock_off_by_default();
+    test_start_lock_at_power_up();
+    test_lock_and_unlock();
+    test_estop_wins_over_start_lock();
+    test_mcu_reset_drops_unlock();
 
     printf("\n=========================================\n");
     printf("  Results: %d passed, %d failed\n", pass, fail);

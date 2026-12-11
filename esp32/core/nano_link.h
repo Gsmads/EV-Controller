@@ -38,6 +38,10 @@
 /** Отправить готовый кадр в линию. Вызывается изнутри модуля. */
 typedef void (*nano_send_fn)(const uint8_t *frame, uint16_t len, void *ctx);
 
+/** Бит защёлки E-STOP в поле faults телеметрии (svc_safety.h
+    SAFETY_FAULT_ESTOP, PROTOCOL.md). Совпадение проверяет test_nano_link. */
+#define NANO_FAULT_ESTOP  0x0001u
+
 /** Связь с Nano по факту приёма */
 typedef enum {
     NANO_LINK_NEVER = 0,   /**< с включения не пришло ни одного пакета */

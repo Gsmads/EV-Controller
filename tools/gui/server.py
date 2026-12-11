@@ -79,6 +79,8 @@ CMD_SET_MODE           = 0x03
 CMD_EMERGENCY_STOP     = 0x04
 CMD_RELEASE_CTRL       = 0x05
 CMD_ESTOP_RELEASE      = 0x06
+CMD_UNLOCK             = 0x08
+CMD_LOCK               = 0x09
 CMD_BENCH_OUTPUTS      = 0x30
 CMD_SET_PARAM          = 0x10
 CMD_SAVE_SETTINGS      = 0x11
@@ -126,7 +128,7 @@ CURRENT_NO_DATA = -32768
 # Команды, которые мост не пересылает, пока не может прочитать телеметрию
 # (прошивка другой версии протокола): вслепую нельзя ни ехать, ни снимать
 # E-STOP, ни писать настройки по смещениям, которые могли поменяться.
-BLIND_REFUSED_COMMANDS = {'setGasVirtual', 'benchOutputs', 'releaseEstop', 'setParam'}
+BLIND_REFUSED_COMMANDS = {'setGasVirtual', 'benchOutputs', 'releaseEstop', 'setParam', 'unlock'}
 
 # Один управляющий клиент (ADR-0041, ESP32_CONTRACT п. 4). Педали, стенд,
 # снятие E-STOP и запись настроек принимаются только от вкладки, которая
@@ -135,9 +137,11 @@ BLIND_REFUSED_COMMANDS = {'setGasVirtual', 'benchOutputs', 'releaseEstop', 'setP
 # чужая вкладка, отпуская свой тормоз, слала бы ноль и снимала бы тормоз
 # управляющей до её следующего повтора, а снятие тормоза — отказ в опасную
 # сторону (ADR-0006).
+# Разрешение и запрет запуска (ADR-0048) — тоже только от управляющей:
+# это решение о том, поедет ли машина.
 CONTROL_COMMANDS = {'setGasVirtual', 'setBrakeVirtual', 'benchOutputs', 'releaseEstop',
                     'releaseControl', 'setParam', 'saveSettings', 'resetDefaults',
-                    'resetOdometer', 'setMode', 'setTelemRate'}
+                    'resetOdometer', 'setMode', 'setTelemRate', 'unlock', 'lock'}
 ANYONE_COMMANDS = {'emergencyStop', 'ping', 'getTelemetry', 'getParam'}
 # Отказ моста, а не прошивки: коды 0xF0 и выше прошивка не выдаёт
 BRIDGE_ERR_NOT_CONTROLLER = 0xF1
@@ -153,6 +157,10 @@ COMMAND_MAP = {
     'emergencyStop':   CMD_EMERGENCY_STOP,
     'releaseControl':  CMD_RELEASE_CTRL,
     'releaseEstop':    CMD_ESTOP_RELEASE,
+    # Разрешение запуска (ADR-0048). Мост пароль не спрашивает: доступ
+    # к USB — уже доступ к машине. Пароль проверяет ESP32.
+    'unlock':          CMD_UNLOCK,
+    'lock':            CMD_LOCK,
     'benchOutputs':    CMD_BENCH_OUTPUTS,
     'setParam':        CMD_SET_PARAM,
     'saveSettings':    CMD_SAVE_SETTINGS,
@@ -341,7 +349,7 @@ def parse_telemetry(payload: bytes) -> dict:
         "faults":          faults,
         "uptimeMs":        uptime_ms,
         # state (TLM_STATE_*)
-        "safetyState":     state & 0x03,          # 0 LOCKED, 1 DRIVE, 2 ESTOP
+        "safetyState":     state & 0x03,          # 0 LOCKED, 1 DRIVE, 2 ESTOP, 3 START_LOCK
         "standstill":      bool(state & 0x04),
         "outputsOn":       bool(state & 0x08),
         "motorPower":      bool(state & 0x10),
@@ -701,6 +709,10 @@ class EVServer:
             if self.controller is not ws:
                 self.controller = ws
                 await self.broadcast_control()
+            return
+        if cmd_name == 'hello':
+            # Метку доверенного устройства читает только ESP32 (ADR-0048):
+            # мосту по USB пароль не нужен, а журнал от этого не засоряется
             return
         if not cmd_name or cmd_name not in COMMAND_MAP:
             self.log.warning(f"Unknown command: {cmd_name}")

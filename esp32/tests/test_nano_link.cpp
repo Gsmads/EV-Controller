@@ -163,10 +163,14 @@ void test_blind_commands_refused(void) {
     ASSERT_EQ(NANO_SEND_BLIND, nano_link_send(&L, CMD_BENCH_OUTPUTS, v, 1), "стенд — нет");
     ASSERT_EQ(NANO_SEND_BLIND, nano_link_send(&L, CMD_ESTOP_RELEASE, 0, 0), "снятие E-STOP — нет");
     ASSERT_EQ(NANO_SEND_BLIND, nano_link_send(&L, CMD_SET_PARAM, v, 2), "запись настроек — нет");
+    ASSERT_EQ(NANO_SEND_BLIND, nano_link_send(&L, CMD_UNLOCK, 0, 0),
+              "разрешение запуска — нет: состояние машины не видно (ADR-0048)");
     ASSERT_EQ(0, sent_n, "в линию ничего не ушло");
     ASSERT_EQ(NANO_SEND_OK, nano_link_send(&L, CMD_EMERGENCY_STOP, 0, 0), "E-STOP — всегда");
     ASSERT_EQ(NANO_SEND_OK, nano_link_send(&L, CMD_SET_BRAKE_VIRTUAL, v, 2), "тормоз — всегда");
     ASSERT_EQ(2, sent_n, "и они ушли");
+    ASSERT_EQ(NANO_SEND_OK, nano_link_send(&L, CMD_LOCK, 0, 0), "запрет запуска — можно");
+    ASSERT_EQ(3, sent_n, "и он ушёл");
     telemetry(PROTO_VERSION_MAJOR, 0, sizeof(telemetry_packet_t), 20);
     ASSERT_EQ(NANO_SEND_OK, nano_link_send(&L, CMD_SET_GAS_VIRTUAL, v, 2), "телеметрия читается — газ снова идёт");
     uint8_t big[PROTO_MAX_PAYLOAD + 1] = { 0 };
@@ -199,7 +203,7 @@ void test_estop_until_ack(void) {
 
 void test_estop_confirmed_by_telemetry(void) {
     printf("--- test_estop_confirmed_by_telemetry ---\n");
-    ASSERT_EQ(0x0001, SAFETY_FAULT_ESTOP, "бит защёлки в faults — 0x0001, как читает модуль");
+    ASSERT_EQ(NANO_FAULT_ESTOP, SAFETY_FAULT_ESTOP, "бит защёлки в faults — тот, что читает ESP32 (связь и стоп-сигнал)");
     fresh();
     nano_link_estop(&L, 0);
     telemetry(PROTO_VERSION_MAJOR, 0, sizeof(telemetry_packet_t), 50);

@@ -7,10 +7,6 @@
 
 #include <string.h>
 
-/* Бит защёлки E-STOP в поле faults телеметрии (svc_safety.h
-   SAFETY_FAULT_ESTOP, PROTOCOL.md). Совпадение проверяет тест. */
-#define NANO_FAULT_ESTOP  0x0001u
-
 static void send_frame(nano_link_t *l, uint8_t cmd, const uint8_t *payload, uint8_t len)
 {
     uint8_t frame[PROTO_MAX_FRAME];
@@ -40,7 +36,8 @@ static void send_estop(nano_link_t *l, uint32_t now_ms)
 static uint8_t blind_refused(uint8_t cmd)
 {
     return cmd == CMD_SET_GAS_VIRTUAL || cmd == CMD_BENCH_OUTPUTS ||
-           cmd == CMD_ESTOP_RELEASE   || cmd == CMD_SET_PARAM;
+           cmd == CMD_ESTOP_RELEASE   || cmd == CMD_SET_PARAM ||
+           cmd == CMD_UNLOCK;                       /* ADR-0048: разрешает ехать */
 }
 
 void nano_link_init(nano_link_t *l, nano_send_fn send, void *ctx)

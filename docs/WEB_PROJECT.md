@@ -184,6 +184,17 @@ python server.py --log-dir logs                  # каждый кадр — с�
 { cmd: 'getParam', index }  // поле реестра настроек по номеру (ADR-0042), ответ — 'param'
 { cmd: 'getTelemetry' }
 { cmd: 'setTelemRate', hz: 10 }
+
+// Разрешение запуска (ADR-0048). Мост по USB шлёт UNLOCK сразу, поля
+// pin, token, remember и label не читает. ESP32 — только после метки
+// или PIN; label — подпись нового доверенного устройства («Android Chrome»)
+{ cmd: 'unlock', pin: '4821', remember: true, label: 'Android Chrome', token: '…32 hex…' }
+{ cmd: 'lock' }                     // только на стоянке, на ходу — NACK 0x06
+{ cmd: 'hello', token: '…32 hex…' } // сразу после подключения; мост пропускает молча
+
+// Свет (ADR-0049), только ESP32: любые из полей. Неизвестное значение — отказ.
+// От любой вкладки, управление не берёт; ответ — новое состояние 'lights'
+{ cmd: 'lights', head: true, mode: 'max'|'low'|'blink', turn: 'off'|'left'|'right'|'hazard', park: false }
 ```
 
 ### 6.2 Сервер → Клиент
@@ -225,8 +236,22 @@ python server.py --log-dir logs                  # каждый кадр — с�
 { type: 'log', message: "..." }
 
 { type: 'ack',  cmd: 0x01 }                  // подтверждение
-{ type: 'nack', cmd: 0x01, err: 0x02 }       // отказ
+{ type: 'nack', cmd: 0x01, err: 0x02 }       // отказ; 0xF0 и выше — отказ моста или ESP32:
+// 0xF1 управляет другая вкладка; на unlock от ESP32 (ADR-0048): 0xF2 нужен
+// PIN, 0xF3 PIN неверный, 0xF4 пауза после пяти неверных, 0xF5 PIN не задан
 { type: 'pong' }
+
+// Только ESP32: метка доверенного устройства после верного PIN с
+// remember (ADR-0048). Браузер хранит её (localStorage, ключ evStartToken)
+// и шлёт в hello и unlock
+{ type: 'token', token: '…32 hex…' }
+
+// Только ESP32: свет (ADR-0049) — при переменах, новой вкладке и раз в 1 с.
+// lit — режим фонаря, который горит (0 — нет), busy — переключается;
+// stopWhy: 'none'|'brake'|'estop'|'unknown'; stalk — биты: вверх, вниз,
+// от себя, на себя; inputs и relays — биты входов и реле KC868; test — подбор фонаря
+{ type: 'lights', head, mode, lit, busy, turn, park, parkLit, stop, stopWhy,
+  stalk, stalkKnown, stalkError, inputs, inputsOk, relays, test }
 ```
 
 ### 6.3 Бинарный протокол Python ↔ Arduino

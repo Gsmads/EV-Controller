@@ -441,6 +441,161 @@ void test_debug_text(void) {
     ASSERT_EQ(0, msg_n, "пустая строка — не сообщение");
 }
 
+/* ====================================================================
+ *  Разрешение запуска (ADR-0048): PIN, доверенные устройства, «40 минут»
+ * ==================================================================== */
+
+static uint8_t rnd_counter;
+static void fake_random(uint8_t *buf, size_t n, void *ctx) {
+    (void)ctx;
+    for (size_t i = 0; i < n; i++) buf[i] = (uint8_t)(0xA0 + rnd_counter++);
+}
+
+static void auth_setup(uint8_t grace) {
+    auth_store_t s;
+    memset(&s, 0, sizeof(s));
+    strcpy(s.pin, "4821");
+    rnd_counter = 0;
+    web_bridge_auth_setup(&B, &s, grace, fake_random, 0);
+}
+
+/** Кадр телеметрии с состоянием супервизора и временем работы Nano */
+static void tlm_state(uint8_t st, uint32_t up, uint32_t now) {
+    memset(&T, 0, sizeof(T));
+    T.proto_major = PROTO_VERSION_MAJOR;
+    T.current_ma_l = TLM_CURRENT_NO_DATA;
+    T.current_ma_r = TLM_CURRENT_NO_DATA;
+    T.uptime_ms = up;
+    T.state = st;
+    nano_says(RSP_TELEMETRY, (const uint8_t *)&T, sizeof(T), now);
+}
+
+#define TOKEN_A "a0a1a2a3a4a5a6a7a8a9aaabacadaeaf"
+
+void test_unlock_needs_pin(void) {
+    printf("--- test_unlock_needs_pin ---\n");
+    reset(WEB_REMOTE_ANY_PAGE);
+    auth_setup(0);
+    web_bridge_client_open(&B, 0, 0);
+    tlm_state(3, 100, 0);
+    clear();
+    says(0, "{\"cmd\":\"unlock\"}", 10);
+    web_bridge_tick(&B, 20);
+    ASSERT_EQ(0, count_sent(CMD_UNLOCK), "без PIN UNLOCK не уходит");
+    expect_msg(1, 0, "{\"type\":\"nack\",\"cmd\":8,\"err\":242}", "вкладке — «нужен PIN» (0xF2)");
+    clear();
+    says(0, "{\"cmd\":\"unlock\",\"pin\":\"1111\"}", 30);
+    web_bridge_tick(&B, 40);
+    ASSERT_EQ(0, count_sent(CMD_UNLOCK), "неверный PIN — нет");
+    expect_msg(0, 0, "{\"type\":\"nack\",\"cmd\":8,\"err\":243}", "«неверный PIN» (0xF3)");
+    clear();
+    says(0, "{\"cmd\":\"unlock\",\"pin\":\"4821\"}", 50);
+    web_bridge_tick(&B, 60);
+    ASSERT_EQ(1, count_sent(CMD_UNLOCK), "верный PIN — UNLOCK ушёл");
+    ASSERT_EQ(0, msg_n, "метку не просили — ответ даст Nano своим ACK");
+    tlm_state(0, 200, 70);
+    clear();
+    for (uint32_t t = 80; t < 400; t += 10) web_bridge_tick(&B, t);
+    ASSERT_EQ(0, count_sent(CMD_UNLOCK), "Nano вышла из START_LOCK — повторов нет");
+
+    /* Пять неверных подряд — пауза */
+    reset(WEB_REMOTE_ANY_PAGE);
+    auth_setup(0);
+    web_bridge_client_open(&B, 0, 0);
+    tlm_state(3, 100, 0);
+    for (int i = 0; i < AUTH_TRIES_MAX; i++) says(0, "{\"cmd\":\"unlock\",\"pin\":\"0000\"}", 10);
+    clear();
+    says(0, "{\"cmd\":\"unlock\",\"pin\":\"4821\"}", 20);
+    expect_msg(0, 0, "{\"type\":\"nack\",\"cmd\":8,\"err\":244}", "«много попыток, подождите» (0xF4)");
+    web_bridge_tick(&B, 30);
+    ASSERT_EQ(0, count_sent(CMD_UNLOCK), "даже верный — не сейчас");
+}
+
+void test_trusted_device(void) {
+    printf("--- test_trusted_device ---\n");
+    reset(WEB_REMOTE_ANY_PAGE);
+    auth_setup(0);
+    web_bridge_client_open(&B, 0, 0);
+    tlm_state(3, 100, 0);
+    clear();
+    says(0, "{\"cmd\":\"unlock\",\"pin\":\"4821\",\"remember\":true,\"label\":\"Android Chrome\"}", 10);
+    expect_msg(1, 0, "{\"type\":\"token\",\"token\":\"" TOKEN_A "\"}", "метка устройства — этой вкладке");
+    ASSERT_EQ(1, B.auth.dirty, "оболочке — записать метку во флеш");
+    ASSERT_STR("Android Chrome", B.auth.store.labels[0], "с подписью от браузера");
+
+    /* ESP32 перезапустилась; страница подключается и предъявляет метку */
+    auth_store_t saved = B.auth.store;
+    reset(WEB_REMOTE_ANY_PAGE);
+    web_bridge_auth_setup(&B, &saved, 0, fake_random, 0);
+    web_bridge_client_open(&B, 0, 0);
+    tlm_state(3, 100, 0);
+    clear();
+    says(0, "{\"cmd\":\"hello\",\"token\":\"" TOKEN_A "\"}", 10);
+    web_bridge_tick(&B, 20);
+    ASSERT_EQ(1, count_sent(CMD_UNLOCK), "доверенное устройство подключилось — UNLOCK сам");
+    ASSERT_EQ(CTL_NOBODY, ctl_controller(&B.arb), "приветствие управление не берёт");
+
+    reset(WEB_REMOTE_ANY_PAGE);
+    web_bridge_auth_setup(&B, &saved, 0, fake_random, 0);
+    web_bridge_client_open(&B, 0, 0);
+    tlm_state(3, 100, 0);
+    clear();
+    says(0, "{\"cmd\":\"hello\",\"token\":\"00112233445566778899aabbccddeeff\"}", 10);
+    web_bridge_tick(&B, 20);
+    ASSERT_EQ(0, count_sent(CMD_UNLOCK), "чужая метка — нет");
+    says(0, "{\"cmd\":\"unlock\",\"token\":\"" TOKEN_A "\"}", 30);
+    web_bridge_tick(&B, 40);
+    ASSERT_EQ(1, count_sent(CMD_UNLOCK), "кнопка с меткой — разрешено без PIN");
+
+    /* Запретили с пульта; телефон переподключился — запрет держится */
+    tlm_state(0, 200, 50);
+    says(0, "{\"cmd\":\"lock\"}", 60);
+    uint8_t ack = CMD_LOCK;
+    nano_says(RSP_ACK, &ack, 1, 70);
+    tlm_state(3, 300, 80);
+    web_bridge_client_close(&B, 0, 90);
+    web_bridge_client_open(&B, 0, 100);
+    clear();
+    says(0, "{\"cmd\":\"hello\",\"token\":\"" TOKEN_A "\"}", 110);
+    for (uint32_t t = 120; t < 1200; t += 10) web_bridge_tick(&B, t);
+    ASSERT_EQ(0, count_sent(CMD_UNLOCK), "после «Запретить» переподключение запуск не разрешает");
+    says(0, "{\"cmd\":\"unlock\",\"token\":\"" TOKEN_A "\"}", 1200);
+    web_bridge_tick(&B, 1210);
+    ASSERT_EQ(1, count_sent(CMD_UNLOCK), "нажали «Разрешить» — разрешено");
+}
+
+void test_unlock_follows_the_car(void) {
+    printf("--- test_unlock_follows_the_car ---\n");
+    /* «40 минут»: оболочка решила по часам, что простой короткий */
+    reset(WEB_REMOTE_ANY_PAGE);
+    auth_setup(1);
+    tlm_state(3, 100, 0);
+    clear();
+    web_bridge_tick(&B, 10);
+    ASSERT_EQ(1, count_sent(CMD_UNLOCK), "простой короткий — UNLOCK без PIN");
+    tlm_state(1, 200, 20);
+
+    /* LOCK из веба, Nano подтвердила: разрешение кончилось */
+    web_bridge_client_open(&B, 0, 30);
+    says(0, "{\"cmd\":\"lock\"}", 40);
+    ASSERT_EQ(1, count_sent(CMD_LOCK), "LOCK переслан");
+    uint8_t ack = CMD_LOCK;
+    nano_says(RSP_ACK, &ack, 1, 50);
+    tlm_state(3, 300, 60);
+    clear();
+    for (uint32_t t = 70; t < 300; t += 10) web_bridge_tick(&B, t);
+    ASSERT_EQ(0, count_sent(CMD_UNLOCK), "после LOCK UNLOCK сам не уходит");
+
+    /* Сброс Nano при действующем разрешении — UNLOCK сам */
+    reset(WEB_REMOTE_ANY_PAGE);
+    auth_setup(1);
+    tlm_state(1, 5000, 0);                      /* едем, разрешение продолжается */
+    tlm_state(3, 40, 10);                       /* Nano сбросилась */
+    clear();
+    web_bridge_tick(&B, 20);
+    ASSERT_EQ(1, count_sent(CMD_UNLOCK), "Nano сбросилась — UNLOCK сам");
+}
+
 void test_bad_and_unknown(void) {
     printf("--- test_bad_and_unknown ---\n");
     reset(WEB_REMOTE_ANY_PAGE);
@@ -492,6 +647,49 @@ void test_worst_telemetry_fits(void) {
     ASSERT_EQ(1, worst + 256 < WEB_BRIDGE_JSON_MAX, "запас буфера — больше 256 байт на новые поля");
 }
 
+/* ==== Свет (ADR-0049): команды телефона — оболочке, рассылка — всем ==== */
+
+static int lights_calls;
+static uint8_t lights_client;
+static web_lights_cmd_t lights_got;
+
+static void on_lights(uint8_t client, const web_lights_cmd_t *cmd, void *ctx) {
+    (void)ctx;
+    lights_calls++;
+    lights_client = client;
+    lights_got = *cmd;
+}
+
+void test_lights_from_any_tab(void) {
+    printf("--- test_lights_from_any_tab ---\n");
+    reset(WEB_REMOTE_ANY_PAGE);
+    web_bridge_lights_setup(&B, on_lights, 0);
+    web_bridge_client_open(&B, 0, 0);
+    web_bridge_client_open(&B, 1, 0);
+    says(0, "{\"cmd\":\"setGasVirtual\",\"value\":10}", 10);      /* вкладка 0 берёт управление */
+    clear();
+    lights_calls = 0;
+    says(1, "{\"cmd\":\"lights\",\"turn\":\"hazard\"}", 20);
+    ASSERT_EQ(1, lights_calls, "свет — от любой вкладки, не только управляющей");
+    ASSERT_EQ(1, lights_client, "от вкладки 1");
+    ASSERT_EQ(TURN_HAZARD, lights_got.turn, "аварийка");
+    ASSERT_EQ(0, sent_n, "в Nano ничего не ушло");
+    ASSERT_EQ(0, msg_n, "отказа «не управляющий» нет");
+    ASSERT_EQ(0, ctl_controller(&B.arb), "управление у вкладки 0 осталось");
+    says(1, "{\"cmd\":\"lights\",\"mode\":\"high\"}", 30);
+    ASSERT_EQ(1, lights_calls, "неверные данные — оболочке не передаются");
+
+    clear();
+    web_bridge_broadcast(&B, "{\"type\":\"lights\"}", 17);
+    ASSERT_EQ(2, msg_n, "состояние света — обеим вкладкам");
+    expect_msg(0, 0, "{\"type\":\"lights\"}", "вкладке 0");
+    expect_msg(1, 1, "{\"type\":\"lights\"}", "вкладке 1");
+    web_bridge_client_close(&B, 1, 40);
+    clear();
+    web_bridge_broadcast(&B, "{\"type\":\"lights\"}", 17);
+    ASSERT_EQ(1, msg_n, "закрытой — нет");
+}
+
 int main(void) {
     test_open_gets_status_and_control();
     test_telemetry_to_all_and_replay();
@@ -503,7 +701,11 @@ int main(void) {
     test_responses_to_all();
     test_debug_text();
     test_bad_and_unknown();
+    test_unlock_needs_pin();
+    test_trusted_device();
+    test_unlock_follows_the_car();
     test_worst_telemetry_fits();
+    test_lights_from_any_tab();
     printf("\n  Results: %d passed, %d failed\n", pass, fail);
     return fail ? 1 : 0;
 }

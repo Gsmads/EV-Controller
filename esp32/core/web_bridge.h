@@ -26,7 +26,16 @@
  *     по правилу web_remote_rule_t, его выбирает владелец (развилка E8,
  *     docs/ESP32_FIRMWARE.md);
  *   - сообщение веба с неверными данными не берёт управление: мост берёт
- *     его раньше, чем разбирает данные.
+ *     его раньше, чем разбирает данные;
+ *   - разрешение запуска (unlock, ADR-0048) в Nano без проверки не уходит:
+ *     метка доверенного устройства или PIN (start_auth). Нет — NACK
+ *     WEB_ERR_*: нужен PIN, неверный PIN, пауза после неверных, PIN не
+ *     задан. UNLOCK уходит по такту, пока Nano не выйдет из START_LOCK;
+ *     после сброса Nano — сам, пока разрешение действует;
+ *   - свет ({"cmd":"lights"}, ADR-0049) — от любой вкладки, не только
+ *     управляющей: на движение он не влияет. Мост передаёт команду
+ *     оболочке (web_lights_fn), состояние света оболочка рассылает
+ *     сама — web_bridge_broadcast.
  *
  * Оболочка (WiFi, WebSocket, UART — этап 2) только передаёт байты и
  * сообщения. Номер клиента — место 0…CTL_MAX_CLIENTS−1, которое оболочка
@@ -40,10 +49,25 @@
 #include "nano_link.h"
 #include "nano_frame.h"
 #include "ctl_arbiter.h"
+#include "start_auth.h"
+#include "web_json.h"
 
 /** Буфер одного исходящего JSON. Самый длинный — телеметрия: её худший
     случай проверяет тест (test_worst_telemetry_fits). */
 #define WEB_BRIDGE_JSON_MAX  1536u
+
+/* Отказы ESP32 на разрешение запуска (ADR-0048). Коды 0xF0 и выше прошивка
+   Nano не выдаёт; 0xF1 — «не управляющий» (ADR-0041). */
+#define WEB_ERR_NEED_PIN   0xF2u   /**< разрешение: нужен PIN */
+#define WEB_ERR_WRONG_PIN  0xF3u   /**< PIN неверный */
+#define WEB_ERR_PIN_PAUSE  0xF4u   /**< много неверных подряд — подождать */
+#define WEB_ERR_NO_PIN     0xF5u   /**< PIN не задан: разрешить нечем */
+
+/** Случайные байты для меток доверенных устройств — даёт оболочка */
+typedef void (*web_random_fn)(uint8_t *buf, size_t n, void *ctx);
+
+/** Команда света с телефона — оболочке (ADR-0049) */
+typedef void (*web_lights_fn)(uint8_t client, const web_lights_cmd_t *cmd, void *ctx);
 
 /** Отправить JSON клиенту. Как — решает оболочка (кадр WebSocket). */
 typedef void (*web_send_fn)(uint8_t client, const char *json, size_t len, void *ctx);
@@ -82,6 +106,11 @@ typedef struct {
     uint32_t      bad_msgs;      /**< сообщений веба не JSON или с неверными данными */
     uint32_t      unknown_msgs;  /**< сообщений веба без имени или с неизвестным */
     uint32_t      json_overflow; /**< исходящих, не влезших в буфер: не посланы */
+    start_auth_t  auth;          /**< разрешение запуска (ADR-0048); хранилище пишет оболочка, когда auth.dirty */
+    web_random_fn rnd;
+    void         *rnd_ctx;
+    web_lights_fn lights_fn;     /**< свет: NULL — света нет, команды пропускаются */
+    void         *lights_ctx;
     char          buf[WEB_BRIDGE_JSON_MAX];
 } web_bridge_t;
 
@@ -116,6 +145,23 @@ void web_bridge_client_message(web_bridge_t *b, uint8_t client,
 
 /** @brief Клиент отключился: управление, если было у него, освобождается */
 void web_bridge_client_close(web_bridge_t *b, uint8_t client, uint32_t now_ms);
+
+/**
+ * @brief Разрешение запуска: PIN и метки из флеша, решение по часам
+ *
+ * Без вызова PIN не задан: разрешение с веба — отказ WEB_ERR_NO_PIN.
+ * @param store Хранилище из флеша
+ * @param grace 1 — машину выключали ненадолго (start_auth_grace)
+ * @param rnd   Случайные байты для новых меток
+ */
+void web_bridge_auth_setup(web_bridge_t *b, const auth_store_t *store, uint8_t grace,
+                           web_random_fn rnd, void *rnd_ctx);
+
+/** @brief Куда отдавать команды света с телефона (ADR-0049) */
+void web_bridge_lights_setup(web_bridge_t *b, web_lights_fn fn, void *ctx);
+
+/** @brief Разослать готовый JSON всем открытым вкладкам (состояние света) */
+void web_bridge_broadcast(web_bridge_t *b, const char *json, size_t len);
 
 /** @return Сколько страниц открыто */
 uint8_t web_bridge_pages_open(const web_bridge_t *b);

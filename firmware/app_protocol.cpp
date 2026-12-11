@@ -186,6 +186,27 @@ static void handle_estop_release(void)
     send_ack(CMD_ESTOP_RELEASE);
 }
 
+/* Разрешение запуска (ADR-0048). Пароль и доверенные устройства проверяет
+   пульт (ESP32), Nano исполняет. UNLOCK не обходит блокировку старта:
+   ехать — после отпускания газа (ADR-0030). */
+static void handle_unlock(void)
+{
+    svc_safety_unlock();
+    send_ack(CMD_UNLOCK);
+}
+
+static void handle_lock(void)
+{
+    /* На ходу — отказ: блокировка не останавливает машину, это делает
+       E-STOP (ADR-0048 п. 6). */
+    if (!svc_safety_is_standstill()) {
+        send_nack(CMD_LOCK, ERR_NOT_STOPPED);
+        return;
+    }
+    svc_safety_lock();
+    send_ack(CMD_LOCK);
+}
+
 static void handle_bench_outputs(const uint8_t *payload, uint8_t len)
 {
     if (len == 0) {                 /* выключить режим стенда */
@@ -376,6 +397,8 @@ static void dispatch_packet(const uint8_t *packet, uint8_t len)
         case CMD_RELEASE_CTRL:      handle_release_control();                        break;
         case CMD_ESTOP_RELEASE:     handle_estop_release();                          break;
         case CMD_LINK_STATUS:       handle_link_status(payload, payload_len);       break;
+        case CMD_UNLOCK:            handle_unlock();                                 break;
+        case CMD_LOCK:              handle_lock();                                   break;
         case CMD_BENCH_OUTPUTS:     handle_bench_outputs(payload, payload_len);     break;
         case CMD_SET_PARAM:         handle_set_param(payload, payload_len);         break;
         case CMD_GET_PARAM:         handle_get_param(payload, payload_len);         break;

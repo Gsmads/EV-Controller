@@ -251,6 +251,7 @@ static void fill_defaults(settings_t *s)
 
     /* --- Фильтр дребезга энкодера (v9), ADR-0045 --- */
     s->encoder_min_period_us  = ENCODER_MIN_PERIOD_US;
+    s->start_lock             = 0;      /* ADR-0048: включает владелец, когда пульт проверен */
 }
 
 uint8_t cfg_settings_validate_adc(const settings_t *s)
@@ -344,6 +345,7 @@ static uint16_t size_of_version(uint8_t version)
         case 6: return SETTINGS_SIZE_V6;
         case 7: return SETTINGS_SIZE_V7;
         case 8: return SETTINGS_SIZE_V8;
+        case 9: return SETTINGS_SIZE_V9;
         case SETTINGS_VERSION: return sizeof(settings_t);
         default: return 0;
     }

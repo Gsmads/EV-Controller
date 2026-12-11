@@ -24,6 +24,8 @@ static const web_name_t NAMES[] = {
     { "emergencyStop",   CMD_EMERGENCY_STOP },
     { "releaseControl",  CMD_RELEASE_CTRL },
     { "releaseEstop",    CMD_ESTOP_RELEASE },
+    { "unlock",          CMD_UNLOCK },
+    { "lock",            CMD_LOCK },
     { "benchOutputs",    CMD_BENCH_OUTPUTS },
     { "setParam",        CMD_SET_PARAM },
     { "saveSettings",    CMD_SAVE_SETTINGS },
@@ -245,6 +247,42 @@ size_t web_json_param(const uint8_t *payload, uint8_t len, char *out, size_t cap
     return jw_end(&w);
 }
 
+/* Имена — по номерам head_mode_t и turn_t */
+static const char *const HEAD_MODES[HEAD_MODE_COUNT] = { "max", "low", "blink" };
+static const char *const TURNS[] = { "off", "left", "right", "hazard" };
+static const char *const STOP_WHY[] = { "none", "brake", "estop", "unknown" };
+
+/** Строковое поле по номеру из таблицы; номер вне таблицы — dflt */
+static void jw_name(jw_t *w, const char *key, const char *const *names, unsigned count, unsigned i, unsigned dflt)
+{
+    const char *s = names[i < count ? i : dflt];
+    jw_key(w, key);
+    jw_quoted(w, s, strlen(s));
+}
+
+size_t web_json_lights(const lights_t *l, char *out, size_t cap)
+{
+    jw_t w;
+    jw_begin(&w, out, cap, "lights");
+    jw_bool(&w, "head", l->head_on);
+    jw_name(&w, "mode", HEAD_MODES, HEAD_MODE_COUNT, l->head_mode, HEAD_LOW);
+    jw_int(&w, "lit", flashlight_mode(&l->head));
+    jw_bool(&w, "busy", flashlight_busy(&l->head));
+    jw_name(&w, "turn", TURNS, 4, l->turn, TURN_OFF);
+    jw_bool(&w, "park", l->park);
+    jw_bool(&w, "parkLit", (l->out >> LIGHT_PARK) & 1u);
+    jw_bool(&w, "stop", (l->out >> LIGHT_STOP) & 1u);
+    jw_name(&w, "stopWhy", STOP_WHY, 4, l->stop_why, STOP_UNKNOWN);
+    jw_int(&w, "stalk", l->stalk_known ? l->stalk : 0);
+    jw_bool(&w, "stalkKnown", l->stalk_known);
+    jw_bool(&w, "stalkError", l->stalk_error);
+    jw_int(&w, "inputs", l->raw);
+    jw_bool(&w, "inputsOk", l->raw_ok);
+    jw_int(&w, "relays", lights_relays(l));
+    jw_bool(&w, "test", l->test);
+    return jw_end(&w);
+}
+
 size_t web_json_control(uint8_t you, uint8_t held, char *out, size_t cap)
 {
     jw_t w;
@@ -270,6 +308,22 @@ size_t web_json_status(uint8_t connected, const char *port, uint32_t baud,
     return jw_end(&w);
 }
 
+size_t web_json_token(const uint8_t *token, size_t token_len, char *out, size_t cap)
+{
+    static const char HEX[] = "0123456789abcdef";
+    char hex[2 * 32 + 1];
+    if (token_len > 32) token_len = 32;
+    for (size_t i = 0; i < token_len; i++) {
+        hex[2 * i] = HEX[token[i] >> 4];
+        hex[2 * i + 1] = HEX[token[i] & 0x0F];
+    }
+    jw_t w;
+    jw_begin(&w, out, cap, "token");
+    jw_key(&w, "token");
+    jw_quoted(&w, hex, 2 * token_len);
+    return jw_end(&w);
+}
+
 size_t web_json_log(const char *text, size_t len, char *out, size_t cap)
 {
     jw_t w;
@@ -288,7 +342,7 @@ typedef enum { JV_NONE = 0, JV_NULL, JV_BOOL, JV_NUM, JV_STR } jv_type_t;
 typedef struct {
     uint8_t   type;
     long long num;        /* JV_NUM — целая часть, к нулю, как int() моста; JV_BOOL — 0 или 1 */
-    char      str[32];    /* JV_STR, обрезанная строка помечена str_cut */
+    char      str[40];    /* JV_STR, обрезанная строка помечена str_cut; метка — 32 знака */
     uint8_t   str_cut;
 } jv_t;
 
@@ -422,8 +476,79 @@ static int jv_int(const jv_t *v, long long *out)
 }
 
 /* Ключи, которые читает мост */
-enum { K_CMD = 0, K_VALUE, K_MODE, K_OFFSET, K_SIZE, K_INDEX, K_HZ, K_BITS, K_COUNT };
-static const char *const KEYS[K_COUNT] = { "cmd", "value", "mode", "offset", "size", "index", "hz", "bits" };
+enum { K_CMD = 0, K_VALUE, K_MODE, K_OFFSET, K_SIZE, K_INDEX, K_HZ, K_BITS,
+       K_PIN, K_TOKEN, K_REMEMBER, K_LABEL, K_HEAD, K_TURN, K_PARK, K_COUNT };
+static const char *const KEYS[K_COUNT] = { "cmd", "value", "mode", "offset", "size", "index", "hz", "bits",
+                                           "pin", "token", "remember", "label", "head", "turn", "park" };
+
+/** Поля разрешения запуска (ADR-0048) — только ESP32 */
+static void auth_fields(const jv_t *vals, web_cmd_t *out)
+{
+    memset(out->pin, 0, sizeof(out->pin));
+    memset(out->token, 0, sizeof(out->token));
+    memset(out->label, 0, sizeof(out->label));
+    out->remember = 0;
+    const jv_t *p = &vals[K_PIN];
+    if (p->type != JV_NONE) {
+        /* Слишком длинный или не строкой — «?»: не совпадёт ни с каким PIN,
+           а попытку посчитают */
+        if (p->type == JV_STR && !p->str_cut && strlen(p->str) < sizeof(out->pin) - 1) strcpy(out->pin, p->str);
+        else strcpy(out->pin, "?");
+        if (!out->pin[0]) strcpy(out->pin, "?");
+    }
+    const jv_t *t = &vals[K_TOKEN];
+    if (t->type == JV_STR && !t->str_cut && strlen(t->str) == 32) {
+        uint8_t ok = 1;
+        for (int i = 0; i < 32 && ok; i++) {
+            char c = t->str[i];
+            if (c >= 'A' && c <= 'F') c = (char)(c - 'A' + 'a');
+            if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) ok = 0;
+            out->token[i] = c;
+        }
+        if (!ok) memset(out->token, 0, sizeof(out->token));
+    }
+    const jv_t *r = &vals[K_REMEMBER];
+    out->remember = ((r->type == JV_BOOL || r->type == JV_NUM) && r->num != 0) ? 1u : 0u;
+    const jv_t *l = &vals[K_LABEL];
+    if (l->type == JV_STR) {
+        size_t n = strlen(l->str);
+        if (n > sizeof(out->label) - 1) n = sizeof(out->label) - 1;
+        memcpy(out->label, l->str, n);
+        out->label[n] = 0;
+    }
+}
+
+/** Строка из списка → номер; нет ключа — −1; не строка или не из списка — 0 и отказ */
+static int8_t pick(const jv_t *v, const char *const *names, int count, uint8_t *ok)
+{
+    if (v->type == JV_NONE) return -1;
+    if (v->type == JV_STR && !v->str_cut) {
+        for (int i = 0; i < count; i++) {
+            if (strcmp(v->str, names[i]) == 0) return (int8_t)i;
+        }
+    }
+    *ok = 0;
+    return -1;
+}
+
+static int8_t flag(const jv_t *v, uint8_t *ok)
+{
+    if (v->type == JV_NONE) return -1;
+    if (v->type == JV_BOOL) return v->num ? 1 : 0;
+    *ok = 0;
+    return -1;
+}
+
+/** Свет с телефона (ADR-0049): неизвестное значение — отказ, а не догадка */
+static uint8_t lights_fields(const jv_t *vals, web_lights_cmd_t *out)
+{
+    uint8_t ok = 1;
+    out->head = flag(&vals[K_HEAD], &ok);
+    out->mode = pick(&vals[K_MODE], HEAD_MODES, HEAD_MODE_COUNT, &ok);
+    out->turn = pick(&vals[K_TURN], TURNS, 4, &ok);
+    out->park = flag(&vals[K_PARK], &ok);
+    return ok;
+}
 
 /** Целое по ключу; ключа нет — dflt, если он задан (has_dflt), иначе отказ */
 static int arg(const jv_t *vals, int k, int has_dflt, long long dflt, long long *out)
@@ -477,6 +602,9 @@ uint8_t web_json_parse(const char *json, size_t len, web_cmd_t *out)
     if (vals[K_CMD].type != JV_STR || vals[K_CMD].str_cut) return WEB_IN_UNKNOWN;
     const char *name = vals[K_CMD].str;
     if (strcmp(name, "takeControl") == 0) return WEB_IN_TAKE_CONTROL;
+    auth_fields(vals, out);
+    if (strcmp(name, "hello") == 0) return WEB_IN_HELLO;
+    if (strcmp(name, "lights") == 0) return lights_fields(vals, &out->lights) ? WEB_IN_LIGHTS : WEB_IN_BAD;
     const web_name_t *wn = 0;
     for (size_t i = 0; i < NAME_COUNT; i++) {
         if (strcmp(name, NAMES[i].name) == 0) wn = &NAMES[i];

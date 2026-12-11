@@ -66,6 +66,45 @@ void test_commands_like_bridge(void) {
     ASSERT_EQ(0, C.len, "без данных");
 }
 
+void test_unlock_and_lock_names(void) {
+    printf("--- test_unlock_and_lock_names ---\n");
+    ASSERT_EQ(WEB_IN_COMMAND, parse("{\"cmd\":\"unlock\"}"), "разрешить запуск (ADR-0048)");
+    ASSERT_EQ(CMD_UNLOCK, C.cmd, "код 0x08");
+    ASSERT_EQ(0, C.len, "без данных: пароль проверяет ESP32, в Nano он не уходит");
+    ASSERT_EQ(WEB_IN_COMMAND, parse("{\"cmd\":\"lock\"}"), "запретить запуск");
+    ASSERT_EQ(CMD_LOCK, C.cmd, "код 0x09");
+
+    /* Поля только для ESP32: мост их не читает, в Nano они не уходят */
+    ASSERT_EQ(WEB_IN_COMMAND, parse("{\"cmd\":\"unlock\",\"pin\":\"4821\",\"remember\":true}"), "с PIN");
+    ASSERT_STR("4821", C.pin, "PIN");
+    ASSERT_EQ(1, C.remember, "запомнить устройство");
+    ASSERT_EQ(0, C.len, "данных для Nano нет");
+    parse("{\"cmd\":\"unlock\",\"pin\":\"12345678901\"}");
+    ASSERT_STR("?", C.pin, "PIN длиннее шести — не совпадёт ни с каким, но попытку посчитают");
+    parse("{\"cmd\":\"unlock\",\"token\":\"a0a1a2a3a4a5a6a7a8a9aaabacadaeaf\"}");
+    ASSERT_STR("a0a1a2a3a4a5a6a7a8a9aaabacadaeaf", C.token, "метка");
+    ASSERT_STR("", C.pin, "PIN нет");
+    ASSERT_EQ(0, C.remember, "запоминать нечего");
+    parse("{\"cmd\":\"unlock\",\"token\":\"a0a1\"}");
+    ASSERT_STR("", C.token, "метка не той длины — нет метки");
+    ASSERT_EQ(WEB_IN_HELLO, parse("{\"cmd\":\"hello\",\"token\":\"00112233445566778899aabbccddeeff\"}"),
+              "приветствие вкладки с меткой");
+    ASSERT_STR("00112233445566778899aabbccddeeff", C.token, "метка");
+    ASSERT_EQ(WEB_IN_HELLO, parse("{\"cmd\":\"hello\"}"), "без метки — тоже приветствие");
+    ASSERT_STR("", C.token, "метки нет");
+
+    /* Подпись нового доверенного устройства: чистит её start_auth, здесь —
+       только не длиннее буфера */
+    parse("{\"cmd\":\"unlock\",\"pin\":\"4821\",\"remember\":true,\"label\":\"Android Chrome\"}");
+    ASSERT_STR("Android Chrome", C.label, "подпись");
+    parse("{\"cmd\":\"unlock\",\"label\":\"ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789abcdefgh\"}");
+    ASSERT_STR("ABCDEFGHIJKLMNOPQRSTUVW", C.label, "длинная — начало");
+    parse("{\"cmd\":\"unlock\",\"label\":5}");
+    ASSERT_STR("", C.label, "не строкой — нет подписи");
+    parse("{\"cmd\":\"unlock\"}");
+    ASSERT_STR("", C.label, "нет — пусто");
+}
+
 void test_special_and_bad(void) {
     printf("--- test_special_and_bad ---\n");
     ASSERT_EQ(WEB_IN_TAKE_CONTROL, parse("{\"cmd\":\"takeControl\"}"), "передача управления");
@@ -184,13 +223,69 @@ static int dump(void) {
     return 0;
 }
 
+/* Свет с телефона (ADR-0049): только ESP32, в Nano не уходит */
+void test_lights_messages(void) {
+    printf("--- test_lights_messages ---\n");
+    ASSERT_EQ(WEB_IN_LIGHTS, parse("{\"cmd\":\"lights\",\"head\":true}"), "фара с телефона");
+    ASSERT_EQ(1, C.lights.head, "включить");
+    ASSERT_EQ(-1, C.lights.mode, "режим не задан");
+    ASSERT_EQ(-1, C.lights.turn, "поворотник не задан");
+    ASSERT_EQ(-1, C.lights.park, "габариты не заданы");
+    ASSERT_EQ(WEB_IN_LIGHTS, parse("{\"cmd\":\"lights\",\"mode\":\"blink\",\"turn\":\"hazard\",\"park\":false}"),
+              "несколько полей сразу");
+    ASSERT_EQ(HEAD_BLINK, C.lights.mode, "мигание");
+    ASSERT_EQ(TURN_HAZARD, C.lights.turn, "аварийка");
+    ASSERT_EQ(0, C.lights.park, "габариты выключить");
+    ASSERT_EQ(-1, C.lights.head, "фара не задана");
+    parse("{\"cmd\":\"lights\",\"mode\":\"max\",\"turn\":\"left\"}");
+    ASSERT_EQ(HEAD_MAX, C.lights.mode, "максимум");
+    ASSERT_EQ(TURN_LEFT, C.lights.turn, "левый");
+    parse("{\"cmd\":\"lights\",\"mode\":\"low\",\"turn\":\"right\",\"head\":false}");
+    ASSERT_EQ(HEAD_LOW, C.lights.mode, "меньше");
+    ASSERT_EQ(TURN_RIGHT, C.lights.turn, "правый");
+    ASSERT_EQ(0, C.lights.head, "выключить");
+    parse("{\"cmd\":\"lights\",\"turn\":\"off\"}");
+    ASSERT_EQ(TURN_OFF, C.lights.turn, "поворотники выключить");
+    ASSERT_EQ(WEB_IN_BAD, parse("{\"cmd\":\"lights\",\"mode\":\"high\"}"), "неизвестный режим — отказ, а не догадка");
+    ASSERT_EQ(WEB_IN_BAD, parse("{\"cmd\":\"lights\",\"turn\":2}"), "поворотник числом — отказ");
+    ASSERT_EQ(WEB_IN_BAD, parse("{\"cmd\":\"lights\",\"head\":\"on\"}"), "фара строкой — отказ");
+    ASSERT_EQ(WEB_IN_BAD, parse("{\"cmd\":\"lights\",\"park\":1}"), "габариты числом — отказ");
+    ASSERT_EQ(WEB_IN_LIGHTS, parse("{\"cmd\":\"lights\"}"), "без полей — просто прислать состояние");
+    ASSERT_EQ(-1, C.lights.turn, "ничего не задано");
+}
+
+void test_lights_state(void) {
+    printf("--- test_lights_state ---\n");
+    lights_t l;
+    lights_cfg_t c;
+    lights_cfg_default(&c);
+    lights_init(&l, &c, 0);
+    lights_nano(&l, 1, 5, 0);
+    lights_turn(&l, TURN_LEFT, 0);
+    lights_park(&l, 1);
+    lights_inputs(&l, 1, 0x05, 0);
+    lights_tick(&l, 0);
+    char buf[512];
+    size_t n = web_json_lights(&l, buf, sizeof(buf));
+    /* Реле: левый — 2 (бит 1), стоп — 4 (бит 3), габариты — 5 (бит 4): 2 + 8 + 16 = 26 */
+    ASSERT_STR("{\"type\":\"lights\",\"head\":false,\"mode\":\"low\",\"lit\":0,\"busy\":false,"
+               "\"turn\":\"left\",\"park\":true,\"parkLit\":true,\"stop\":true,\"stopWhy\":\"brake\","
+               "\"stalk\":0,\"stalkKnown\":false,\"stalkError\":false,\"inputs\":5,\"inputsOk\":true,"
+               "\"relays\":26,\"test\":false}", buf, "состояние света");
+    ASSERT_EQ(strlen(buf), n, "длина");
+    ASSERT_EQ(0, web_json_lights(&l, buf, 40), "не влезло — 0, а не обрезанный JSON");
+}
+
 int main(int argc, char **argv) {
     if (argc > 1 && strcmp(argv[1], "--dump") == 0) return dump();
     printf("=== test_web_json ===\n");
     test_commands_like_bridge();
     test_special_and_bad();
+    test_unlock_and_lock_names();
     test_outgoing();
     test_telemetry_null_markers();
+    test_lights_messages();
+    test_lights_state();
     printf("\n  Results: %d passed, %d failed\n", pass, fail);
     return fail ? 1 : 0;
 }
