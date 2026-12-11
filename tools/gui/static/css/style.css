@@ -474,7 +474,9 @@ button.light-cell:disabled { cursor: default; opacity: 0.5; }
 }
 
 /* Action buttons */
-.action-buttons { display: flex; gap: 16px; align-items: stretch; }
+/* Блок кнопок — на всю высоту нижней панели: иначе сетка с выравниванием
+   по центру даёт ему высоту по содержимому, и E-STOP — в строку текста (W-11) */
+.action-buttons { display: flex; gap: 16px; align-items: stretch; align-self: stretch; }
 .btn-release {
   padding: 0 20px; height: 100%;
   background: var(--bg-elevated);
