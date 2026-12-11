@@ -5,8 +5,9 @@
 одним и тем же JSON. Здесь оба разбирают одни и те же данные, и результаты
 сравниваются:
 
-  * телеметрия: случайные кадры v5 и кадры с метками «нет данных» —
-    parse_telemetry моста против web_json_telemetry;
+  * телеметрия: случайные кадры v5 и кадры с метками «нет данных»,
+    в том числе кадры прошивки 5.0–5.2 на 57 байт без полей руля
+    (ADR-0053) — parse_telemetry моста против web_json_telemetry;
   * параметры: случайные ответы RSP_PARAM — parse_param против
     web_json_param;
   * команды: сообщения веба, включая значения по умолчанию, обрезку,
@@ -71,7 +72,7 @@ def bridge_namespace():
     except Exception as err:   # noqa: BLE001 — любой отказ здесь значит «проверить не удалось»
         broken("код моста не выполнился отдельно: %s" % err)
     for name in ("parse_telemetry", "parse_param", "build_payload", "COMMAND_MAP",
-                 "TELEMETRY_SIZE", "PROTO_VERSION_MAJOR", "PARAM_HEAD"):
+                 "TELEMETRY_SIZE", "TELEMETRY_MIN_SIZE", "PROTO_VERSION_MAJOR", "PARAM_HEAD"):
         if name not in ns:
             broken("в мосте не найдено %s" % name)
     return ns
@@ -103,6 +104,7 @@ class Dump:
 
 def telemetry_frames(ns, rnd):
     size = ns["TELEMETRY_SIZE"]
+    base = ns["TELEMETRY_MIN_SIZE"]
     major = ns["PROTO_VERSION_MAJOR"]
     frames = []
     for i in range(300):
@@ -114,6 +116,10 @@ def telemetry_frames(ns, rnd):
             b[28:30] = struct.pack("<h", -32768)        # и справа
         if i % 3 == 0:
             b[42:44] = b"\xff\xff"                       # замен настроек не было
+        if i % 4 == 0:
+            b[base:base + 2] = struct.pack("<h", -32768)  # усилие на руле — «нет данных»
+        if i % 6 == 0:
+            b = b[:base]                                 # прошивка 5.0–5.2: полей руля нет
         frames.append(bytes(b))
     return frames
 
@@ -175,7 +181,9 @@ def main():
     dump = Dump()
     problems = []
 
-    for frame in telemetry_frames(ns, rnd):
+    frames = telemetry_frames(ns, rnd)
+    short = sum(1 for f in frames if len(f) < ns["TELEMETRY_SIZE"])
+    for frame in frames:
         want = ns["parse_telemetry"](frame)
         got = json.loads(dump.ask("T " + frame.hex()))
         if want != got:
@@ -205,7 +213,8 @@ def main():
     if problems:
         return 1
     print("Сторож ADR-0012: JSON ESP32 совпадает с мостом "
-          "(300 кадров телеметрии, 100 параметров, %d команд, %d имён)." % (len(COMMANDS), len(names)))
+          "(%d кадров телеметрии, из них %d на %d байт, 100 параметров, %d команд, %d имён)."
+          % (len(frames), short, ns["TELEMETRY_MIN_SIZE"], len(COMMANDS), len(names)))
     return 0
 
 

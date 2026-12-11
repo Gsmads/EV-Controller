@@ -144,9 +144,49 @@ void test_telemetry_only_own_version(void) {
     ASSERT_EQ(NANO_TLM_OTHER_VERSION, nano_link_telemetry_state(&L), "кадр 3.x на 36 байт — тоже");
 
     telemetry(PROTO_VERSION_MAJOR, 0, PROTO_MAX_PAYLOAD, 40);
-    ASSERT_EQ(NANO_TLM_OK, nano_link_telemetry_state(&L), "длиннее, но нашей версии — можно: поля дописываются в конец");
-    telemetry(PROTO_VERSION_MAJOR, 0, sizeof(telemetry_packet_t) - 1, 50);
-    ASSERT_EQ(NANO_TLM_OTHER_VERSION, nano_link_telemetry_state(&L), "короче своего кадра — не разбирается");
+    ASSERT_EQ(NANO_TLM_OK, nano_link_telemetry_state(&L), "кадр во весь протокол нашей версии — разбирается");
+    telemetry(PROTO_VERSION_MAJOR, 0, TLM_V5_MIN_SIZE - 1, 50);
+    ASSERT_EQ(NANO_TLM_OTHER_VERSION, nano_link_telemetry_state(&L), "короче кадра 5.0 — не разбирается");
+}
+
+/** Кадр 5.3 с полями руля, обрезанный до len */
+static void telemetry_steer(int16_t force, uint8_t pos, uint8_t len, uint32_t now) {
+    uint8_t buf[PROTO_MAX_PAYLOAD];
+    memset(buf, 0, sizeof(buf));
+    telemetry_packet_t t;
+    memset(&t, 0, sizeof(t));
+    t.proto_major = PROTO_VERSION_MAJOR;
+    t.uptime_ms = now;
+    t.steer_force = force;
+    t.steer_pos = pos;
+    memcpy(buf, &t, sizeof(t));
+    from_nano(RSP_TELEMETRY, buf, len, now);
+}
+
+/* Прошивка Nano 5.0–5.2 шлёт 57 байт без полей руля (ADR-0053). Кадр
+   разбирается: прежние поля на своих местах. Место полей руля — метки
+   «нет в кадре», а не остаток прежнего кадра 5.3. */
+void test_telemetry_without_steer_fields(void) {
+    printf("--- test_telemetry_without_steer_fields ---\n");
+    fresh();
+    telemetry_steer(1234, 77, sizeof(telemetry_packet_t), 10);
+    ASSERT_EQ(NANO_TLM_OK, nano_link_telemetry_state(&L), "кадр 5.3 разобран");
+    ASSERT_EQ(sizeof(telemetry_packet_t), nano_link_telemetry_len(&L), "длина — 60");
+    ASSERT_EQ(1234, nano_link_telemetry(&L)->steer_force, "усилие на руле");
+    ASSERT_EQ(77, nano_link_telemetry(&L)->steer_pos, "положение руля");
+
+    telemetry_steer(1234, 77, TLM_V5_MIN_SIZE, 20);
+    ASSERT_EQ(NANO_TLM_OK, nano_link_telemetry_state(&L), "кадр 5.0–5.2 на 57 байт — тоже разобран");
+    ASSERT_EQ(TLM_V5_MIN_SIZE, nano_link_telemetry_len(&L), "длина — 57");
+    ASSERT_EQ(20, (long)nano_link_telemetry(&L)->uptime_ms, "прежние поля на своих местах");
+    ASSERT_EQ(TLM_STEER_NO_DATA, nano_link_telemetry(&L)->steer_force,
+              "усилия в кадре нет — метка, а не прежние 1234");
+    ASSERT_EQ(0, nano_link_telemetry(&L)->steer_pos, "положения нет — ноль, длина говорит, что поля нет");
+
+    telemetry_steer(1234, 77, TLM_V5_MIN_SIZE + 1, 30);
+    ASSERT_EQ(TLM_STEER_NO_DATA, nano_link_telemetry(&L)->steer_force,
+              "обрывок полей руля — не показание");
+    ASSERT_EQ(TLM_V5_MIN_SIZE + 1, nano_link_telemetry_len(&L), "длина как пришла");
 }
 
 /* Пока телеметрия не читается, команды, которые двигают машину, снимают
@@ -222,6 +262,7 @@ int main(void) {
     test_link_status_on_remote_change();
     test_link_lost_and_back();
     test_telemetry_only_own_version();
+    test_telemetry_without_steer_fields();
     test_blind_commands_refused();
     test_estop_until_ack();
     test_estop_confirmed_by_telemetry();

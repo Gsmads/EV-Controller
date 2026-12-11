@@ -86,12 +86,21 @@ void nano_link_on_packet(nano_link_t *l, const uint8_t *pkt, uint8_t len, uint32
 
     switch (pkt[0]) {
     case RSP_TELEMETRY:
-        /* Другая версия или длина — не разбирать: поля стоят на других
-           местах, и чужие числа выглядели бы правдой (§3.9). Длиннее —
-           можно: новые поля дописываются в конец. */
+        /* Другая версия или кадр короче 5.0 — не разбирать: поля стоят на
+           других местах, и чужие числа выглядели бы правдой (§3.9). Кадр
+           5.0–5.2 без полей руля — разбирать: новые поля дописаны в конец
+           (ADR-0053). Место полей, которых в кадре нет, — метки, а не
+           остаток прежнего кадра; что их нет, видно по длине. */
         l->tlm_major = (plen > 0) ? payload[0] : 0;
-        if (plen >= sizeof(telemetry_packet_t) && payload[0] == PROTO_VERSION_MAJOR) {
-            memcpy(&l->tlm, payload, sizeof(telemetry_packet_t));
+        if (plen >= TLM_V5_MIN_SIZE && payload[0] == PROTO_VERSION_MAJOR) {
+            uint8_t n = (plen < sizeof(telemetry_packet_t)) ? plen
+                                                              : (uint8_t)sizeof(telemetry_packet_t);
+            memcpy(&l->tlm, payload, n);
+            if (n < sizeof(telemetry_packet_t)) {
+                l->tlm.steer_force = TLM_STEER_NO_DATA;
+                l->tlm.steer_pos = 0;
+            }
+            l->tlm_len = n;
             l->tlm_state = NANO_TLM_OK;
             if (l->estop_pending && (l->tlm.faults & NANO_FAULT_ESTOP)) l->estop_pending = 0;
         } else {
@@ -126,6 +135,10 @@ uint8_t nano_link_send(nano_link_t *l, uint8_t cmd, const uint8_t *payload, uint
 uint8_t nano_link_state(const nano_link_t *l)            { return l->state; }
 uint8_t nano_link_telemetry_state(const nano_link_t *l)  { return l->tlm_state; }
 uint8_t nano_link_telemetry_major(const nano_link_t *l)  { return l->tlm_major; }
+uint8_t nano_link_telemetry_len(const nano_link_t *l)
+{
+    return (l->tlm_state == NANO_TLM_OK) ? l->tlm_len : 0;
+}
 uint8_t nano_link_estop_pending(const nano_link_t *l)    { return l->estop_pending; }
 
 const telemetry_packet_t *nano_link_telemetry(const nano_link_t *l)

@@ -60,12 +60,12 @@ Application   app_main (планировщик), app_control (такт 100 Гц)
               app_telemetry, app_debug
      ↓
 Services      svc_pedals, svc_ramp, svc_motor, svc_speed, svc_safety, svc_power,
-              svc_link, svc_mode, svc_current
+              svc_link, svc_mode, svc_current, svc_steer
      ↓
 Drivers       drv_hc595, drv_pca9535
      ↓
 HAL           hal_gpio, hal_adc, hal_pwm, hal_uart, hal_nvm,
-              hal_encoder, hal_system, hal_spi, hal_i2c
+              hal_encoder, hal_system, hal_spi, hal_i2c, hal_hx711
      ↓
 Hardware      ATmega328P
 ```
@@ -106,7 +106,7 @@ Cross-cutting (доступны с любого слоя): `cfg_board.h`, `cfg_s
 ## 4. Сборка, тесты, проверки
 
 ```bash
-cd tests && make run       # 1412 проверок, ~5 секунд, должно быть 0 failed
+cd tests && make run       # 1469 проверок, ~5 секунд, должно быть 0 failed
 cd tests && make clean     # убрать бинарники перед коммитом
 ```
 
@@ -121,7 +121,7 @@ cd firmware && make flash PORT=/dev/ttyUSB0
 тот же: из ядра не берётся ничего, потому что `main()` свой (AUDIT DOC-1).
 
 **Следить за ОЗУ.** Флеша 32 КБ и запас большой, а ОЗУ 2 КБ и занято уже
-54,7 % (из них 128 байт — кольцо передачи UART, `cfg_board.h`). `make size`
+55,3 % (из них 128 байт — кольцо передачи UART, `cfg_board.h`). `make size`
 печатает обе цифры, и смотреть надо на вторую.
 
 Веб:

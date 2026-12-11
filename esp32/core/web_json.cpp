@@ -137,7 +137,7 @@ static size_t jw_end(jw_t *w)
  *  Исходящие
  * ==================================================================== */
 
-size_t web_json_telemetry(const telemetry_packet_t *t, char *out, size_t cap)
+size_t web_json_telemetry(const telemetry_packet_t *t, uint8_t len, char *out, size_t cap)
 {
     jw_t w;
     jw_begin(&w, out, cap, "telemetry");
@@ -192,6 +192,14 @@ size_t web_json_telemetry(const telemetry_packet_t *t, char *out, size_t cap)
     jw_int(&w, "pulsesL", t->pulses_l);
     jw_int(&w, "pulsesR", t->pulses_r);
     jw_int(&w, "longestStepMs", t->longest_step_ms);
+    /* Датчики руля (ADR-0053) — в единицах датчиков: отсчёты HX711 (в кадре
+       шагом 256) и АЦП 0–1023 (шагом 4). null у усилия — нет данных или
+       поля нет в кадре; у положения — только второе. */
+    uint8_t steer = (len >= sizeof(telemetry_packet_t)) ? 1u : 0u;
+    if (!steer || t->steer_force == TLM_STEER_NO_DATA) jw_null(&w, "steerForceRaw");
+    else jw_int(&w, "steerForceRaw", (long long)t->steer_force * 256);
+    if (!steer) jw_null(&w, "steerPosAdc");
+    else jw_int(&w, "steerPosAdc", (long long)t->steer_pos * 4);
     return jw_end(&w);
 }
 

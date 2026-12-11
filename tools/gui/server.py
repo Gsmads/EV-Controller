@@ -104,7 +104,7 @@ PARAM_FMT = "<HHHHBBiiiB"
 PARAM_HEAD = struct.calcsize(PARAM_FMT)
 assert PARAM_HEAD == 23
 
-# Телеметрия v5 (протокол 5.0.0). Раскладка — telemetry_packet_t
+# Телеметрия v5 (протокол 5.3.0). Раскладка — telemetry_packet_t
 # в app_protocol.h и таблица docs/PROTOCOL.md; little-endian, без выравнивания:
 #   proto_major, drive_mode                       — 2 × uint8
 #   gas_phys, gas_uart, gas_eff,
@@ -118,12 +118,20 @@ assert PARAM_HEAD == 23
 #   settings_repaired, rx_bad_frames, tx_dropped,
 #   late_steps, pca9535_faults, pulses_l, pulses_r — 7 × uint16
 #   longest_step_ms                               — uint8
+#   steer_force (int16), steer_pos (uint8)        — с 5.3.0 (ADR-0053)
 PROTO_VERSION_MAJOR = 5
-TELEMETRY_FMT = "<BB12H2hHI6B7HB"
-TELEMETRY_SIZE = struct.calcsize(TELEMETRY_FMT)
-assert TELEMETRY_SIZE == 57, "telemetry_packet_t v5 — 57 байт"
+# Кадр прошивки 5.0–5.2 — 57 байт, без полей руля. Принимается: поля руля
+# дописаны в конец, остальные на прежних местах (TLM_V5_MIN_SIZE).
+TELEMETRY_BASE_FMT = "<BB12H2hHI6B7HB"
+TELEMETRY_STEER_FMT = "<hB"
+TELEMETRY_MIN_SIZE = struct.calcsize(TELEMETRY_BASE_FMT)
+TELEMETRY_SIZE = TELEMETRY_MIN_SIZE + struct.calcsize(TELEMETRY_STEER_FMT)
+assert TELEMETRY_MIN_SIZE == 57, "кадр 5.0–5.2 — 57 байт"
+assert TELEMETRY_SIZE == 60, "telemetry_packet_t 5.3 — 60 байт"
 # Ток неизвестен (TLM_CURRENT_NO_DATA): ноль датчика не замерен или вне окна
 CURRENT_NO_DATA = -32768
+# Усилие на руле неизвестно (TLM_STEER_NO_DATA): HX711 молчит или DOUT залип
+STEER_NO_DATA = -32768
 
 # Команды, которые мост не пересылает, пока не может прочитать телеметрию
 # (прошивка другой версии протокола): вслепую нельзя ни ехать, ни снимать
@@ -291,7 +299,7 @@ class TelemetryVersionError(ValueError):
 
 
 def parse_telemetry(payload: bytes) -> dict:
-    """Распарсить telemetry_packet_t v5 (57 байт) в JSON-словарь.
+    """Распарсить telemetry_packet_t v5 (57 или 60 байт) в JSON-словарь.
 
     Битовые поля раскладываются здесь: браузер о двоичном формате не знает.
     Перечисления (состояние супервизора, рычаг, колёса) остаются числами —
@@ -301,7 +309,7 @@ def parse_telemetry(payload: bytes) -> dict:
     веб показал бы чужие числа как правду. Вместо этого — исключение
     с объяснением для человека.
     """
-    if len(payload) < TELEMETRY_SIZE or payload[0] != PROTO_VERSION_MAJOR:
+    if len(payload) < TELEMETRY_MIN_SIZE or payload[0] != PROTO_VERSION_MAJOR:
         if len(payload) == 36:
             hint = "похоже на протокол 3.x: обновите прошивку"
         elif payload and payload[0] > PROTO_VERSION_MAJOR:
@@ -312,7 +320,7 @@ def parse_telemetry(payload: bytes) -> dict:
             hint = "кадр не той длины или версии"
         raise TelemetryVersionError(
             f"телеметрия {len(payload)} байт, мост ждёт протокол "
-            f"{PROTO_VERSION_MAJOR}.x ({TELEMETRY_SIZE} байт): {hint}")
+            f"{PROTO_VERSION_MAJOR}.x (от {TELEMETRY_MIN_SIZE} байт): {hint}")
 
     (proto_major, drive_mode,
      gas_phys, gas_uart, gas_eff, brake_phys, brake_uart, brake_eff,
@@ -321,7 +329,12 @@ def parse_telemetry(payload: bytes) -> dict:
      faults, uptime_ms,
      state, lever_link, sensors, panel_inputs, reset_cause, settings_source,
      settings_repaired, rx_bad, tx_dropped, late_steps, pca_faults,
-     pulses_l, pulses_r, longest_step) = struct.unpack(TELEMETRY_FMT, payload[:TELEMETRY_SIZE])
+     pulses_l, pulses_r, longest_step) = struct.unpack(TELEMETRY_BASE_FMT, payload[:TELEMETRY_MIN_SIZE])
+    # Поля руля (5.3.0): в кадре прошивки 5.0–5.2 их нет — None
+    steer_force = steer_pos = None
+    if len(payload) >= TELEMETRY_SIZE:
+        steer_force, steer_pos = struct.unpack(TELEMETRY_STEER_FMT,
+                                               payload[TELEMETRY_MIN_SIZE:TELEMETRY_SIZE])
 
     return {
         "type":            "telemetry",
@@ -376,6 +389,12 @@ def parse_telemetry(payload: bytes) -> dict:
         "pulsesL":         pulses_l,
         "pulsesR":         pulses_r,
         "longestStepMs":   longest_step,
+        # Датчики руля (ADR-0053), в единицах датчиков: отсчёты HX711 (в кадре
+        # — шагом 256) и АЦП 0–1023 (шагом 4). None у усилия — нет данных
+        # (HX711 молчит, DOUT залип) или поля нет в кадре; у положения —
+        # только второе: прошивка Nano старше 5.3.0.
+        "steerForceRaw":   None if steer_force in (None, STEER_NO_DATA) else steer_force * 256,
+        "steerPosAdc":     None if steer_pos is None else steer_pos * 4,
     }
 
 # ============================================================================

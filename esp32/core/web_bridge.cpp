@@ -104,8 +104,8 @@ static void tlm_error_text(uint8_t len, uint8_t major, char *out, size_t cap)
     } else {
         snprintf(hint, sizeof(hint), "кадр не той длины или версии");
     }
-    snprintf(out, cap, "телеметрия %u байт, ESP32 ждёт протокол %u.x (%u байт): %s",
-             (unsigned)len, (unsigned)PROTO_VERSION_MAJOR, (unsigned)sizeof(telemetry_packet_t), hint);
+    snprintf(out, cap, "телеметрия %u байт, ESP32 ждёт протокол %u.x (от %u байт): %s",
+             (unsigned)len, (unsigned)PROTO_VERSION_MAJOR, (unsigned)TLM_V5_MIN_SIZE, hint);
 }
 
 static size_t status_json(web_bridge_t *b, uint8_t view)
@@ -160,7 +160,9 @@ static void on_telemetry(web_bridge_t *b, const uint8_t *payload, uint8_t plen)
     }
     sync_status(b);
     const telemetry_packet_t *t = nano_link_telemetry(&b->link);
-    if (t && anyone(b)) to_all(b, web_json_telemetry(t, b->buf, sizeof(b->buf)));
+    if (t && anyone(b)) {
+        to_all(b, web_json_telemetry(t, nano_link_telemetry_len(&b->link), b->buf, sizeof(b->buf)));
+    }
 }
 
 static void on_packet(web_bridge_t *b, const uint8_t *pkt, uint8_t len, uint32_t now_ms)
@@ -266,7 +268,10 @@ void web_bridge_client_open(web_bridge_t *b, uint8_t client, uint32_t now_ms)
        версии. Иначе веб показал бы старые числа как свежие. */
     to_client(b, client, status_json(b, b->shown));
     const telemetry_packet_t *t = nano_link_telemetry(&b->link);
-    if (b->shown == WEB_LINK_OK && t) to_client(b, client, web_json_telemetry(t, b->buf, sizeof(b->buf)));
+    if (b->shown == WEB_LINK_OK && t) {
+        to_client(b, client, web_json_telemetry(t, nano_link_telemetry_len(&b->link),
+                                                b->buf, sizeof(b->buf)));
+    }
     uint8_t who = ctl_controller(&b->arb);
     to_client(b, client, web_json_control(who == client, who != CTL_NOBODY, b->buf, sizeof(b->buf)));
     update_remote(b, now_ms);

@@ -74,6 +74,7 @@ typedef struct {
     uint8_t      tlm_state;        /**< nano_tlm_state_t */
     uint8_t      tlm_major;        /**< первый байт последнего кадра телеметрии */
     telemetry_packet_t tlm;        /**< последний кадр нашей версии */
+    uint8_t      tlm_len;          /**< его длина: от TLM_V5_MIN_SIZE до sizeof(telemetry_packet_t) */
     uint8_t      estop_pending;    /**< E-STOP ESP32 ждёт подтверждения */
     uint16_t     estop_tries;      /**< сколько раз послан */
     uint32_t     estop_last_ms;    /**< когда послан последний раз */
@@ -135,6 +136,13 @@ uint8_t nano_link_telemetry_state(const nano_link_t *l);
 
 /** @return Последний кадр нашей версии; NULL — его нет или последний был другой версии */
 const telemetry_packet_t *nano_link_telemetry(const nano_link_t *l);
+
+/**
+ * @return Длина последнего кадра нашей версии. Короче sizeof(telemetry_packet_t) —
+ *         прошивка Nano 5.0–5.2 (57 байт): полей руля в кадре нет, на их
+ *         месте метки (ADR-0053). Без кадра — 0.
+ */
+uint8_t nano_link_telemetry_len(const nano_link_t *l);
 
 /** @return Старшая версия последнего кадра телеметрии — для подсказки «обновите прошивку или ESP32» */
 uint8_t nano_link_telemetry_major(const nano_link_t *l);
