@@ -395,6 +395,9 @@ button.light-cell:disabled { cursor: default; opacity: 0.5; }
 }
 
 .slider-group { display: flex; flex-direction: column; gap: 12px; }
+/* Подсказка про клавиатуру и страницу вождения (решение владельца 11.12.2026) */
+.drive-hint { font-size: 10px; color: var(--text-dim); }
+.drive-hint a { color: var(--accent-current); }
 .slider-row {
   display: grid; grid-template-columns: 50px 1fr 80px;
   align-items: center; gap: 16px;

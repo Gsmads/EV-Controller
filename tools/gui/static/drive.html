@@ -1,0 +1,25 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>EV — вождение</title>
+<link rel="stylesheet" href="css/style.css">
+<link rel="stylesheet" href="css/drive.css">
+</head>
+<body class="drive">
+  <!-- Страница вождения с телефона (решение владельца 11.12.2026): джойстик,
+       E-STOP с разрешением запуска, скорость, рычаг и кто управляет.
+       Полный пульт — index.html. -->
+  <header class="drive-top" data-region="drive-status"></header>
+  <main class="drive-main">
+    <section class="drive-joy" data-region="joystick"></section>
+    <section class="drive-side">
+      <div class="drive-estop" data-region="estop"></div>
+      <div class="drive-cap" data-region="cap"></div>
+      <a class="drive-link" href="index.html">полный пульт →</a>
+    </section>
+  </main>
+  <script type="module" src="js/drive.js"></script>
+</body>
+</html>

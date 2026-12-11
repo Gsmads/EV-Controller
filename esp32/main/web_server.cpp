@@ -190,6 +190,7 @@ static esp_err_t file_get(httpd_req_t *req)
     else if (n == 5 && memcmp(uri, "/wifi", 5) == 0) f = web_file_find("/wifi.html", 10);
     else if (n == 7 && memcmp(uri, "/lights", 7) == 0) f = web_file_find("/lights.html", 12);
     else if (n == 7 && memcmp(uri, "/update", 7) == 0) f = web_file_find("/update.html", 12);
+    else if (n == 6 && memcmp(uri, "/drive", 6) == 0) f = web_file_find("/drive.html", 11);
     else f = web_file_find(uri, n);
     if (!f) return httpd_resp_send_err(req, HTTPD_404_NOT_FOUND, "Нет такой страницы");
     httpd_resp_set_type(req, f->mime);
