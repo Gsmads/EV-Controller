@@ -203,7 +203,7 @@ void test_estop_until_ack(void) {
 
 void test_estop_confirmed_by_telemetry(void) {
     printf("--- test_estop_confirmed_by_telemetry ---\n");
-    ASSERT_EQ(0x0001, SAFETY_FAULT_ESTOP, "бит защёлки в faults — 0x0001, как читает модуль");
+    ASSERT_EQ(NANO_FAULT_ESTOP, SAFETY_FAULT_ESTOP, "бит защёлки в faults — тот, что читает ESP32 (связь и стоп-сигнал)");
     fresh();
     nano_link_estop(&L, 0);
     telemetry(PROTO_VERSION_MAJOR, 0, sizeof(telemetry_packet_t), 50);

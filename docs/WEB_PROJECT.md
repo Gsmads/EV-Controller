@@ -191,6 +191,10 @@ python server.py --log-dir logs                  # каждый кадр — с�
 { cmd: 'unlock', pin: '4821', remember: true, label: 'Android Chrome', token: '…32 hex…' }
 { cmd: 'lock' }                     // только на стоянке, на ходу — NACK 0x06
 { cmd: 'hello', token: '…32 hex…' } // сразу после подключения; мост пропускает молча
+
+// Свет (ADR-0049), только ESP32: любые из полей. Неизвестное значение — отказ.
+// От любой вкладки, управление не берёт; ответ — новое состояние 'lights'
+{ cmd: 'lights', head: true, mode: 'max'|'low'|'blink', turn: 'off'|'left'|'right'|'hazard', park: false }
 ```
 
 ### 6.2 Сервер → Клиент
@@ -241,6 +245,13 @@ python server.py --log-dir logs                  # каждый кадр — с�
 // remember (ADR-0048). Браузер хранит её (localStorage, ключ evStartToken)
 // и шлёт в hello и unlock
 { type: 'token', token: '…32 hex…' }
+
+// Только ESP32: свет (ADR-0049) — при переменах, новой вкладке и раз в 1 с.
+// lit — режим фонаря, который горит (0 — нет), busy — переключается;
+// stopWhy: 'none'|'brake'|'estop'|'unknown'; stalk — биты: вверх, вниз,
+// от себя, на себя; inputs и relays — биты входов и реле KC868; test — подбор фонаря
+{ type: 'lights', head, mode, lit, busy, turn, park, parkLit, stop, stopWhy,
+  stalk, stalkKnown, stalkError, inputs, inputsOk, relays, test }
 ```
 
 ### 6.3 Бинарный протокол Python ↔ Arduino

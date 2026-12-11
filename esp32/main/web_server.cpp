@@ -1,7 +1,7 @@
 /**
  * @file web_server.cpp
  * @brief Веб на порту 80, WebSocket на порту 8765, страница WiFi (ADR-0047)
- *        и разрешения запуска (ADR-0048)
+ *        и разрешения запуска (ADR-0048), страница света (ADR-0049)
  */
 #include "web_server.h"
 #include "web_files.h"
@@ -425,6 +425,147 @@ static esp_err_t api_auth_post(httpd_req_t *req)
 }
 
 /* ====================================================================
+ *  /api/lights — страница /lights.html (ADR-0049)
+ * ==================================================================== */
+
+/** Число из формы: 1 — есть и это целое 0…65535 */
+static int form_u16(const char *body, const char *key, uint16_t *out)
+{
+    char num[8];
+    char *end = NULL;
+    if (form_get(body, key, num, sizeof(num)) != 1 || !num[0]) return 0;
+    unsigned long v = strtoul(num, &end, 10);
+    if (*end || v > 65535ul) return 0;
+    *out = (uint16_t)v;
+    return 1;
+}
+
+static esp_err_t lights_json(httpd_req_t *req, const ev_lights_resp_t *r, int ok, const char *msg)
+{
+    const lights_cfg_t *c = &r->cfg;
+    char buf[900];
+    int n = snprintf(buf, sizeof(buf),
+        "{\"ok\":%s,\"msg\":\"%s\",\"cfg\":{\"relay\":[%u,%u,%u,%u,%u],\"input\":[%u,%u,%u,%u],"
+        "\"turnPerMin\":%u,\"stopUnknown\":%s,\"closures\":[%u,%u,%u],\"gapMs\":%u,\"onMs\":%u,"
+        "\"resetMs\":%u,\"modes\":%u,\"wraps\":%s},\"state\":%s}",
+        ok ? "true" : "false", msg,
+        c->relay[LIGHT_HEAD], c->relay[LIGHT_LEFT], c->relay[LIGHT_RIGHT], c->relay[LIGHT_STOP], c->relay[LIGHT_PARK],
+        c->input[STALK_UP], c->input[STALK_DOWN], c->input[STALK_PUSH], c->input[STALK_PULL],
+        c->turn_per_min, c->stop_unknown ? "true" : "false",
+        c->head_closures[HEAD_MAX], c->head_closures[HEAD_LOW], c->head_closures[HEAD_BLINK],
+        c->flash.gap_ms, c->flash.on_ms, c->flash.reset_ms, c->flash.modes, c->flash.wraps ? "true" : "false",
+        r->state_len ? r->state : "null");
+    if (n <= 0 || (size_t)n >= sizeof(buf)) return reply(req, 0, "Ответ не поместился");
+    httpd_resp_set_type(req, "application/json");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-cache");
+    return httpd_resp_send(req, buf, n);
+}
+
+static esp_err_t api_lights_get(httpd_req_t *req)
+{
+    static ev_lights_req_t q;            /* обработчики httpd идут по одному */
+    static ev_lights_resp_t r;
+    memset(&q, 0, sizeof(q));
+    q.op = EV_LIGHTS_GET;
+    ev_bridge_lights(&q, &r);
+    return lights_json(req, &r, 1, "");
+}
+
+/** Поля формы «сохранить» → настройки; 0 — не все поля */
+static int lights_form(const char *body, lights_cfg_t *c)
+{
+    static const char *const RELAY_KEYS[LIGHT_FN_COUNT] = { "r_head", "r_left", "r_right", "r_stop", "r_park" };
+    static const char *const INPUT_KEYS[STALK_COUNT] = { "i_up", "i_down", "i_push", "i_pull" };
+    static const char *const CLOSURE_KEYS[HEAD_MODE_COUNT] = { "c_max", "c_low", "c_blink" };
+    uint16_t v;
+    for (int i = 0; i < LIGHT_FN_COUNT; i++) {
+        if (!form_u16(body, RELAY_KEYS[i], &v) || v > 255) return 0;
+        c->relay[i] = (uint8_t)v;
+    }
+    for (int i = 0; i < STALK_COUNT; i++) {
+        if (!form_u16(body, INPUT_KEYS[i], &v) || v > 255) return 0;
+        c->input[i] = (uint8_t)v;
+    }
+    for (int i = 0; i < HEAD_MODE_COUNT; i++) {
+        if (!form_u16(body, CLOSURE_KEYS[i], &v) || v > 255) return 0;
+        c->head_closures[i] = (uint8_t)v;
+    }
+    if (!form_u16(body, "turn", &v) || v > 255) return 0;
+    c->turn_per_min = (uint8_t)v;
+    if (!form_u16(body, "stop_unknown", &v) || v > 255) return 0;
+    c->stop_unknown = (uint8_t)v;
+    if (!form_u16(body, "gap", &c->flash.gap_ms) || !form_u16(body, "on", &c->flash.on_ms) ||
+        !form_u16(body, "reset", &c->flash.reset_ms)) return 0;
+    if (!form_u16(body, "modes", &v) || v > 255) return 0;
+    c->flash.modes = (uint8_t)v;
+    if (!form_u16(body, "wraps", &v) || v > 255) return 0;
+    c->flash.wraps = (uint8_t)v;
+    return 1;
+}
+
+static esp_err_t api_lights_post(httpd_req_t *req)
+{
+    char body[600];
+    if (req->content_len >= sizeof(body)) return reply(req, 0, "Слишком длинный запрос");
+    size_t got = 0;
+    while (got < req->content_len) {
+        int r = httpd_req_recv(req, body + got, req->content_len - got);
+        if (r == HTTPD_SOCK_ERR_TIMEOUT) continue;
+        if (r <= 0) return ESP_FAIL;
+        got += (size_t)r;
+    }
+    body[got] = 0;
+
+    /* Запись во флеш на ходу останавливает кэш, а подбор фонаря на ходу
+       ни к чему — только на стоянке, как WiFi */
+    if (ev_bridge_moving()) return reply(req, 0, "Машина едет: свет настраивается только на стоянке");
+
+    static ev_lights_req_t q;
+    static ev_lights_resp_t r;
+    memset(&q, 0, sizeof(q));
+    char action[16];
+    if (form_get(body, "action", action, sizeof(action)) != 1) return reply(req, 0, "Не указано действие");
+    const char *done = "";
+    if (strcmp(action, "save") == 0) {
+        if (!lights_form(body, &q.cfg)) return reply(req, 0, "Не все поля заполнены числами");
+        q.op = EV_LIGHTS_SET;
+        done = "Сохранено";
+    } else if (strcmp(action, "defaults") == 0) {
+        q.op = EV_LIGHTS_DEFAULTS;
+        done = "Умолчания восстановлены";
+    } else if (strcmp(action, "test_on") == 0) {
+        q.op = EV_LIGHTS_TEST_ON;
+        done = "Подбор: реле фары замкнуто";
+    } else if (strcmp(action, "test_off") == 0) {
+        q.op = EV_LIGHTS_TEST_OFF;
+        done = "Подбор: реле фары разомкнуто";
+    } else if (strcmp(action, "test_gap") == 0) {
+        if (!form_u16(body, "ms", &q.gap_ms) || q.gap_ms < 10 || q.gap_ms > 10000)
+            return reply(req, 0, "Разрыв — от 10 до 10000 мс");
+        q.op = EV_LIGHTS_TEST_GAP;
+        done = "Подбор: разрыв сделан";
+    } else if (strcmp(action, "test_end") == 0) {
+        q.op = EV_LIGHTS_TEST_END;
+        done = "Подбор закончен: фара — как выбрано, через сброс фонаря";
+    } else {
+        return reply(req, 0, "Неизвестное действие");
+    }
+
+    ev_bridge_lights(&q, &r);
+    switch (r.result) {
+    case LIGHTS_CFG_OK:     return lights_json(req, &r, 1, done);
+    case LIGHTS_BAD_RELAY:  return lights_json(req, &r, 0, "Реле — от 0 до 6, у каждой функции своё");
+    case LIGHTS_BAD_INPUT:  return lights_json(req, &r, 0, "Входы — от 0 до 6, у каждого положения рычага свой");
+    case LIGHTS_BAD_RATE:   return lights_json(req, &r, 0, "Вспышек в минуту — от 60 до 120");
+    case LIGHTS_BAD_FLASH:  return lights_json(req, &r, 0, "Фонарь: разрыв 50–2000 мс, горение 50–5000 мс, "
+                                                          "сброс длиннее разрыва хотя бы на 100 мс и не больше 20000");
+    case LIGHTS_BAD_MODES:  return lights_json(req, &r, 0, "Режимов у фонаря 1–8, замыканий у режима — не больше, чем режимов");
+    case LIGHTS_BAD_FLAG:   return lights_json(req, &r, 0, "Флажки — да или нет");
+    default:                return lights_json(req, &r, 0, "Флеш не принял запись: не сохранено");
+    }
+}
+
+/* ====================================================================
  *  Запуск
  * ==================================================================== */
 
@@ -439,6 +580,7 @@ void web_server_start(void)
     hc.max_open_sockets = HTTP_SOCKETS;
     hc.lru_purge_enable = true;
     hc.uri_match_fn = httpd_uri_match_wildcard;
+    hc.max_uri_handlers = 12;           /* WiFi, PIN, свет — по два, файлы — один; с запасом */
     hc.stack_size = 6144;
     if (httpd_start(&s_http, &hc) == ESP_OK) {
         httpd_uri_t u;
@@ -456,6 +598,13 @@ void web_server_start(void)
         httpd_register_uri_handler(s_http, &u);
         u.method = HTTP_POST;
         u.handler = api_auth_post;
+        httpd_register_uri_handler(s_http, &u);
+        u.uri = "/api/lights";
+        u.method = HTTP_GET;
+        u.handler = api_lights_get;
+        httpd_register_uri_handler(s_http, &u);
+        u.method = HTTP_POST;
+        u.handler = api_lights_post;
         httpd_register_uri_handler(s_http, &u);
         u.uri = "/*";                       /* последним: остальное — файлы веба */
         u.method = HTTP_GET;

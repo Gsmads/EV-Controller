@@ -99,6 +99,15 @@ export class Protocol {
     return this.transport.send(m);
   }
 
+  /**
+   * Свет (ADR-0049): только ESP32. Поля — любые из head (true/false),
+   * mode ('max' | 'low' | 'blink'), turn ('off' | 'left' | 'right' |
+   * 'hazard'), park (true/false). Ответ — новое состояние {type:'lights'}.
+   */
+  lights(fields) {
+    return this.transport.send({ cmd: 'lights', ...fields });
+  }
+
   /** Запретить запуск (ADR-0048): только на стоянке, на ходу — отказ 0x06 */
   lock() {
     return this.transport.send({ cmd: 'lock' });

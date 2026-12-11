@@ -7,10 +7,6 @@
 
 #include <string.h>
 
-/* Бит защёлки E-STOP в поле faults телеметрии (svc_safety.h
-   SAFETY_FAULT_ESTOP, PROTOCOL.md). Совпадение проверяет тест. */
-#define NANO_FAULT_ESTOP  0x0001u
-
 static void send_frame(nano_link_t *l, uint8_t cmd, const uint8_t *payload, uint8_t len)
 {
     uint8_t frame[PROTO_MAX_FRAME];

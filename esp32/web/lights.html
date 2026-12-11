@@ -1,0 +1,219 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Свет машины</title>
+<style>
+  body { font-family: system-ui, sans-serif; margin: 0; padding: 16px; background: #f4f5f7; color: #1d2330; }
+  main { max-width: 520px; margin: 0 auto; }
+  h1 { font-size: 1.3em; margin: 0 0 12px; }
+  section { background: #fff; border-radius: 10px; padding: 14px 16px; margin-bottom: 14px; box-shadow: 0 1px 3px rgba(0,0,0,.08); }
+  h2 { font-size: 1.05em; margin: 0 0 10px; }
+  p.hint { font-size: .9em; color: #4a5263; margin: 0 0 8px; }
+  label { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin: 6px 0; font-size: .95em; }
+  label.check { justify-content: flex-start; }
+  input[type=number], select { width: 110px; box-sizing: border-box; padding: 7px; font-size: 1em; border: 1px solid #c8ccd4; border-radius: 6px; }
+  button { margin: 10px 8px 0 0; padding: 10px 14px; font-size: 1em; border: 0; border-radius: 6px; background: #2f6fde; color: #fff; }
+  button.danger { background: #c0392b; }
+  button.plain { background: #5b6475; }
+  dl { display: grid; grid-template-columns: max-content 1fr; gap: 4px 12px; margin: 0 0 8px; }
+  dt { color: #4a5263; }
+  dd { margin: 0; }
+  .io { display: grid; grid-template-columns: 70px repeat(6, 1fr); gap: 4px; align-items: center; font-size: .9em; margin-top: 4px; }
+  .io span.cell { text-align: center; padding: 4px 0; border-radius: 4px; background: #e3e6eb; }
+  .io span.cell.on { background: #f5b301; color: #1d2330; font-weight: 700; }
+  #msg, #smsg, #tmsg { min-height: 1.2em; font-weight: 600; }
+  ol { margin: 0 0 8px; padding-left: 20px; font-size: .9em; color: #4a5263; }
+  a { color: #2f6fde; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Свет машины</h1>
+  <p id="msg"></p>
+
+  <section>
+    <h2>Сейчас</h2>
+    <dl id="state"><dt>Состояние</dt><dd>…</dd></dl>
+    <div class="io" id="inputs"></div>
+    <div class="io" id="relays"></div>
+  </section>
+
+  <section>
+    <h2>Рычаг</h2>
+    <p class="hint">Двигайте рычаг и смотрите, какой вход загорается в «Сейчас». 0 — положение не подключено.</p>
+    <label>Вверх — правый поворотник <select id="i_up"></select></label>
+    <label>Вниз — левый поворотник <select id="i_down"></select></label>
+    <label>От себя — дальний <select id="i_push"></select></label>
+    <label>На себя — фара вкл/выкл <select id="i_pull"></select></label>
+  </section>
+
+  <section>
+    <h2>Реле</h2>
+    <p class="hint">Какое реле KC868 у какой лампы. 0 — не подключено.</p>
+    <label>Фара <select id="r_head"></select></label>
+    <label>Левый поворотник <select id="r_left"></select></label>
+    <label>Правый поворотник <select id="r_right"></select></label>
+    <label>Стоп-сигнал <select id="r_stop"></select></label>
+    <label>Габариты <select id="r_park"></select></label>
+  </section>
+
+  <section>
+    <h2>Поворотники и стоп-сигнал</h2>
+    <label>Вспышек в минуту (60–120) <input id="turn" type="number" min="60" max="120"></label>
+    <label class="check"><input id="stop_unknown" type="checkbox"> Нет связи с Nano — стоп-сигнал горит</label>
+  </section>
+
+  <section>
+    <h2>Фара-фонарь</h2>
+    <p class="hint">Режим выбирается разрывами питания. Умолчания выдуманы — подберите их ниже, в «Подборе фонаря».</p>
+    <label>Короткий разрыв, мс <input id="gap" type="number" min="50" max="2000"></label>
+    <label>Горение между разрывами, мс <input id="on" type="number" min="50" max="5000"></label>
+    <label>Сброс, мс <input id="reset" type="number" min="150" max="20000"></label>
+    <label>Режимов у фонаря <input id="modes" type="number" min="1" max="8"></label>
+    <label class="check"><input id="wraps" type="checkbox"> После последнего режима — снова первый</label>
+    <label>Максимум — замыканий <input id="c_max" type="number" min="1" max="8"></label>
+    <label>Меньше — замыканий <input id="c_low" type="number" min="1" max="8"></label>
+    <label>Мигание — замыканий <input id="c_blink" type="number" min="1" max="8"></label>
+  </section>
+
+  <button id="save">Сохранить</button>
+  <button id="defaults" class="danger">Вернуть умолчания</button>
+  <p id="smsg"></p>
+
+  <section style="margin-top:14px">
+    <h2>Подбор фонаря</h2>
+    <p class="hint">Пока идёт подбор, фара не слушает рычаг и телефон; две минуты без нажатий — подбор кончается сам.</p>
+    <ol>
+      <li>«Замкнуть» — фонарь горит на максимуме.</li>
+      <li>«Разрыв» на 300 мс: перешёл к следующему режиму? Попробуйте 100, 500, 1000 мс — запишите самый короткий и самый длинный, что ещё переключают.</li>
+      <li>«Разомкнуть», подождать несколько секунд, «Замкнуть»: максимум — фонарь сбросился. Самое короткое такое время — сброс.</li>
+      <li>Дойдите до мигания и сделайте ещё один разрыв: снова максимум — поставьте «снова первый».</li>
+    </ol>
+    <p class="hint">Короткий разрыв ставьте посередине между найденными границами, сброс — на секунду больше найденного.</p>
+    <button id="t_on" class="plain">Замкнуть</button>
+    <button id="t_off" class="plain">Разомкнуть</button>
+    <label>Разрыв, мс <input id="t_ms" type="number" min="10" max="10000" value="300"></label>
+    <button id="t_gap" class="plain">Разрыв</button>
+    <button id="t_end">Закончить подбор</button>
+    <p id="tmsg"></p>
+  </section>
+
+  <p><a href="/">Пульт</a> · <a href="/wifi">WiFi и запуск</a></p>
+</main>
+<script>
+  const msg = document.getElementById('msg');
+  const $ = (id) => document.getElementById(id);
+  const MODES = { max: 'максимум', low: 'меньше', blink: 'мигание' };
+  const TURNS = { off: 'выключены', left: 'левый', right: 'правый', hazard: 'аварийка' };
+  const STOPS = { none: 'не горит', brake: 'тормоз', estop: 'E-STOP', unknown: 'нет связи с Nano' };
+  const STALK = ['вверх', 'вниз', 'от себя', 'на себя'];
+
+  for (const id of ['i_up', 'i_down', 'i_push', 'i_pull', 'r_head', 'r_left', 'r_right', 'r_stop', 'r_park']) {
+    for (let n = 0; n <= 6; n++) {
+      const o = document.createElement('option');
+      o.value = String(n);
+      o.textContent = n ? String(n) : '0 — нет';
+      $(id).append(o);
+    }
+  }
+
+  function row(name, value) {
+    const dt = document.createElement('dt');
+    dt.textContent = name;
+    const dd = document.createElement('dd');
+    dd.textContent = value;
+    return [dt, dd];
+  }
+
+  function cells(el, title, bits) {
+    const head = document.createElement('span');
+    head.textContent = title;
+    const list = [head];
+    for (let i = 0; i < 6; i++) {
+      const c = document.createElement('span');
+      c.className = 'cell' + ((bits >> i) & 1 ? ' on' : '');
+      c.textContent = String(i + 1);
+      list.push(c);
+    }
+    el.replaceChildren(...list);
+  }
+
+  function showState(s) {
+    if (!s) return;
+    const stalk = s.stalkKnown ? STALK.filter((_, i) => (s.stalk >> i) & 1).join(', ') || 'середина' : 'ещё не прочитан';
+    $('state').replaceChildren(
+      ...row('Фара', s.test ? 'подбор: реле вручную' : (s.head ? 'включена, ' + MODES[s.mode] : 'выключена') +
+                     (s.busy ? ' (переключается)' : '')),
+      ...row('Поворотники', TURNS[s.turn] || s.turn),
+      ...row('Габариты', s.parkLit ? 'горят' : 'не горят'),
+      ...row('Стоп-сигнал', (s.stop ? 'горит: ' : '') + (STOPS[s.stopWhy] || s.stopWhy)),
+      ...row('Рычаг', stalk + (s.stalkError ? ' — вверх и вниз сразу: провода?' : '')),
+      ...row('Входы', s.inputsOk ? 'читаются' : 'не отвечают (PCF8574 0x22)'));
+    cells($('inputs'), 'Входы', s.inputs);
+    cells($('relays'), 'Реле', s.relays);
+  }
+
+  function fill(c) {
+    ['r_head', 'r_left', 'r_right', 'r_stop', 'r_park'].forEach((id, i) => { $(id).value = String(c.relay[i]); });
+    ['i_up', 'i_down', 'i_push', 'i_pull'].forEach((id, i) => { $(id).value = String(c.input[i]); });
+    $('turn').value = c.turnPerMin;
+    $('stop_unknown').checked = c.stopUnknown;
+    $('gap').value = c.gapMs;
+    $('on').value = c.onMs;
+    $('reset').value = c.resetMs;
+    $('modes').value = c.modes;
+    $('wraps').checked = c.wraps;
+    $('c_max').value = c.closures[0];
+    $('c_low').value = c.closures[1];
+    $('c_blink').value = c.closures[2];
+  }
+
+  let filled = false;
+  async function poll() {
+    try {
+      const r = await fetch('/api/lights');
+      const a = await r.json();
+      if (!filled) { fill(a.cfg); filled = true; }
+      showState(a.state);
+    } catch (e) {
+      msg.textContent = 'Состояние не получено: ' + e.message;
+    }
+  }
+
+  // Ответ — рядом с нажатой кнопкой: верх страницы на телефоне не виден
+  async function post(fields, refill, out) {
+    out.textContent = 'Отправляю…';
+    try {
+      const r = await fetch('/api/lights', { method: 'POST', body: new URLSearchParams(fields) });
+      const a = await r.json();
+      out.textContent = a.msg;
+      if (a.cfg && refill) fill(a.cfg);
+      if (a.state) showState(a.state);
+    } catch (e) {
+      out.textContent = 'Не отправлено: ' + e.message;
+    }
+  }
+
+  $('save').addEventListener('click', () => {
+    const f = { action: 'save' };
+    for (const id of ['r_head', 'r_left', 'r_right', 'r_stop', 'r_park', 'i_up', 'i_down', 'i_push', 'i_pull',
+                      'turn', 'gap', 'on', 'reset', 'modes', 'c_max', 'c_low', 'c_blink']) f[id] = $(id).value;
+    f.stop_unknown = $('stop_unknown').checked ? '1' : '0';
+    f.wraps = $('wraps').checked ? '1' : '0';
+    post(f, true, $('smsg'));
+  });
+  $('defaults').addEventListener('click', () => {
+    if (confirm('Вернуть умолчания света? Раскладка реле и входов, времена фонаря — как при первом включении.')) post({ action: 'defaults' }, true, $('smsg'));
+  });
+  $('t_on').addEventListener('click', () => post({ action: 'test_on' }, false, $('tmsg')));
+  $('t_off').addEventListener('click', () => post({ action: 'test_off' }, false, $('tmsg')));
+  $('t_gap').addEventListener('click', () => post({ action: 'test_gap', ms: $('t_ms').value }, false, $('tmsg')));
+  $('t_end').addEventListener('click', () => post({ action: 'test_end' }, false, $('tmsg')));
+
+  poll();
+  setInterval(poll, 700);
+</script>
+</body>
+</html>

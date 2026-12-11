@@ -3,7 +3,7 @@
  *
  * - SourceIndicator: показывает какие источники активны (physical/uart)
  * - ExternalInputs:  входы разъёмов панели (PCA9535, порт 1) из телеметрии
- * - Lights:          заглушка под ESP32-управление светом (MVP-2+)
+ * - Lights:          свет с ESP32: фара, поворотники, габариты, стоп, рычаг (ADR-0049)
  * - CommStats:       статистика связи
  */
 import { PANEL_INPUTS } from '../protocol.js';
@@ -92,28 +92,101 @@ export class ExternalInputsWidget {
 }
 
 
+/**
+ * Свет (ADR-0049): только с ESP32 — её состояние приходит сообщением
+ * {type:'lights'}. Мост по USB света не знает, и пока такого сообщения не
+ * было, кнопки выключены, а блок так и пишет. Кнопки — с телефона, рычаг
+ * машины работает сам; главнее последнее действие.
+ */
+const HEAD_NAMES = { max: 'ДАЛЬН', low: 'БЛИЖН', blink: 'МИГ' };
+const STOP_WHY = { none: '', brake: 'ТОРМОЗ', estop: 'E-STOP', unknown: 'НЕТ СВЯЗИ' };
+const STALK_NAMES = ['вверх', 'вниз', 'от себя', 'на себя'];
+
 export class LightsWidget {
-  constructor(container) {
+  constructor(container, protocol, transport) {
     this.container = container;
+    this.protocol = protocol;
+    this.state = null;        // последнее {type:'lights'}; null — света нет или связи нет
+    this.seen = false;        // хоть раз приходило: значит, это ESP32
     this._build();
+    transport.addEventListener('message', (e) => {
+      if (e.detail.type === 'lights') {
+        this.state = e.detail;
+        this.seen = true;
+        this.render();
+      }
+    });
+    transport.addEventListener('connection', (e) => {
+      if (!e.detail.connected) { this.state = null; this.render(); }
+    });
+    this.render();
   }
 
   _build() {
-    const lights = [
-      ['head',  'HEAD',   false, ''],
-      ['tail',  'TAIL',   false, ''],
-      ['brake', 'BRAKE',  false, 'brake-on'],
-      ['rev',   'REV',    false, ''],
-      ['turnL', 'TURN L', false, ''],
-      ['turnR', 'TURN R', false, ''],
-    ];
-    this.container.innerHTML = lights.map(([key, label, on, cls]) => `
-      <div class="light-cell ${on ? 'on ' + cls : ''}" data-light="${key}">
-        <div class="icon">${on ? '◉' : '◯'}</div>
-        <span>${label}</span>
-        <span class="state">${on ? 'ON' : 'OFF'}</span>
+    this.container.innerHTML = `
+      <button class="light-cell" data-l="head"><div class="icon">◯</div><span>ФАРА</span><span class="state">—</span></button>
+      <div class="light-cell light-modes">
+        <button data-mode="low">БЛИЖН</button><button data-mode="max">ДАЛЬН</button><button data-mode="blink">МИГ</button>
       </div>
-    `).join('');
+      <button class="light-cell" data-l="left"><div class="icon">◀</div><span>ЛЕВЫЙ</span><span class="state">—</span></button>
+      <button class="light-cell" data-l="right"><div class="icon">▶</div><span>ПРАВЫЙ</span><span class="state">—</span></button>
+      <button class="light-cell" data-l="hazard"><div class="icon">⚠</div><span>АВАРИЙКА</span><span class="state">—</span></button>
+      <button class="light-cell" data-l="park"><div class="icon">◯</div><span>ГАБАРИТЫ</span><span class="state">—</span></button>
+      <div class="light-cell" data-l="stop"><div class="icon">◯</div><span>СТОП</span><span class="state">—</span></div>
+      <div class="light-cell" data-l="stalk"><div class="icon">⇅</div><span>РЫЧАГ</span><span class="state">—</span></div>
+      <div class="lights-note" data-note></div>
+    `;
+    this.$ = (k) => this.container.querySelector(`[data-l="${k}"]`);
+    this.$note = this.container.querySelector('[data-note]');
+    this.$('head').addEventListener('click', () => this._send({ head: !(this.state && this.state.head) }));
+    this.container.querySelectorAll('[data-mode]').forEach((b) =>
+      b.addEventListener('click', () => this._send({ head: true, mode: b.dataset.mode })));
+    for (const t of ['left', 'right', 'hazard']) {
+      this.$(t).addEventListener('click', () => this._send({ turn: this.state && this.state.turn === t ? 'off' : t }));
+    }
+    this.$('park').addEventListener('click', () => this._send({ park: !(this.state && this.state.park) }));
+  }
+
+  _send(fields) {
+    if (this.state) this.protocol.lights(fields);
+  }
+
+  _cell(key, on, text, cls) {
+    const c = this.$(key);
+    c.classList.toggle('on', !!on);
+    if (cls) c.classList.toggle(cls, !!on);
+    c.querySelector('.icon').textContent = key === 'left' ? '◀' : key === 'right' ? '▶' : key === 'hazard' ? '⚠'
+                                         : key === 'stalk' ? '⇅' : (on ? '◉' : '◯');
+    c.querySelector('.state').textContent = text;
+  }
+
+  render() {
+    const s = this.state;
+    const live = !!s;
+    this.container.querySelectorAll('button').forEach((b) => { b.disabled = !live; });
+    if (!live) {
+      for (const k of ['head', 'left', 'right', 'hazard', 'park', 'stop', 'stalk']) this._cell(k, false, '—');
+      this.container.querySelectorAll('[data-mode]').forEach((b) => b.classList.remove('on'));
+      this.$note.textContent = this.seen ? 'нет связи с ESP32' : 'свет — только с ESP32 (ADR-0049)';
+      return;
+    }
+    const headText = s.test ? 'ПОДБОР' : s.head ? (HEAD_NAMES[s.mode] || s.mode) + (s.busy ? '…' : '') : 'ВЫКЛ';
+    this._cell('head', s.head || s.test, headText);
+    this.container.querySelectorAll('[data-mode]').forEach((b) => b.classList.toggle('on', s.head && s.mode === b.dataset.mode));
+    this._cell('left', s.turn === 'left', s.turn === 'left' ? 'ВКЛ' : 'ВЫКЛ', 'turn-on');
+    this._cell('right', s.turn === 'right', s.turn === 'right' ? 'ВКЛ' : 'ВЫКЛ', 'turn-on');
+    this._cell('hazard', s.turn === 'hazard', s.turn === 'hazard' ? 'ВКЛ' : 'ВЫКЛ', 'turn-on');
+    this._cell('park', s.parkLit, s.parkLit ? (s.park ? 'ВКЛ' : 'С ФАРОЙ') : 'ВЫКЛ');
+    this._cell('stop', s.stop, s.stop ? STOP_WHY[s.stopWhy] || 'ГОРИТ' : 'ВЫКЛ', 'brake-on');
+    const pos = !s.stalkKnown ? (s.inputsOk ? '…' : 'НЕТ ВХОДОВ')
+              : s.stalkError ? 'ОШИБКА'
+              : STALK_NAMES.filter((_, i) => (s.stalk >> i) & 1).join(' ') || 'середина';
+    this._cell('stalk', s.stalkKnown && s.stalk, pos);
+    this.$note.innerHTML = '';
+    const a = document.createElement('a');
+    a.href = '/lights.html';
+    a.textContent = 'настройка света →';
+    this.$note.append(a);
   }
 
   destroy() {}

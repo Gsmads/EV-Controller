@@ -11,6 +11,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include "start_auth.h"
+#include "lights.h"
 
 /** @brief Создать очередь и задачу моста, включить UART к Nano */
 void ev_bridge_start(void);
@@ -91,3 +92,33 @@ typedef struct {
  * Вызывает задача веб-сервера. Запросы идут по одному.
  */
 void ev_bridge_auth(const ev_auth_req_t *req, ev_auth_resp_t *resp);
+
+/* ---- Свет со страницы /lights (ADR-0049) ---- */
+
+typedef enum {
+    EV_LIGHTS_GET = 0,    /**< только прочитать */
+    EV_LIGHTS_SET,        /**< сохранить настройки cfg */
+    EV_LIGHTS_DEFAULTS,   /**< вернуть умолчания */
+    EV_LIGHTS_TEST_ON,    /**< подбор фонаря: замкнуть реле фары */
+    EV_LIGHTS_TEST_OFF,   /**< подбор: разомкнуть */
+    EV_LIGHTS_TEST_GAP,   /**< подбор: разрыв gap_ms */
+    EV_LIGHTS_TEST_END    /**< конец подбора */
+} ev_lights_op_t;
+
+#define EV_LIGHTS_NOT_SAVED  100u   /**< result: флеш не принял запись */
+
+typedef struct {
+    uint8_t      op;          /**< ev_lights_op_t */
+    lights_cfg_t cfg;         /**< EV_LIGHTS_SET */
+    uint16_t     gap_ms;      /**< EV_LIGHTS_TEST_GAP */
+} ev_lights_req_t;
+
+typedef struct {
+    uint8_t      result;      /**< lights_cfg_err_t или EV_LIGHTS_NOT_SAVED */
+    lights_cfg_t cfg;         /**< действующие настройки */
+    char         state[400];  /**< {"type":"lights",…} */
+    uint16_t     state_len;
+} ev_lights_resp_t;
+
+/** @brief Запрос страницы /lights. Ждёт задачу моста; вызывает задача веб-сервера. */
+void ev_bridge_lights(const ev_lights_req_t *req, ev_lights_resp_t *resp);
