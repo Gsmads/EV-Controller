@@ -247,6 +247,41 @@ size_t web_json_param(const uint8_t *payload, uint8_t len, char *out, size_t cap
     return jw_end(&w);
 }
 
+/* Имена — по номерам head_mode_t и turn_t */
+static const char *const HEAD_MODES[HEAD_MODE_COUNT] = { "max", "low", "blink" };
+static const char *const TURNS[] = { "off", "left", "right", "hazard" };
+static const char *const STOP_WHY[] = { "none", "brake", "estop", "unknown" };
+
+/** Строковое поле по номеру из таблицы; номер вне таблицы — dflt */
+static void jw_name(jw_t *w, const char *key, const char *const *names, unsigned count, unsigned i, unsigned dflt)
+{
+    const char *s = names[i < count ? i : dflt];
+    jw_key(w, key);
+    jw_quoted(w, s, strlen(s));
+}
+
+size_t web_json_lights(const lights_t *l, char *out, size_t cap)
+{
+    jw_t w;
+    jw_begin(&w, out, cap, "lights");
+    jw_bool(&w, "head", l->head_on);
+    jw_name(&w, "mode", HEAD_MODES, HEAD_MODE_COUNT, l->head_mode, HEAD_LOW);
+    jw_int(&w, "lit", flashlight_mode(&l->head));
+    jw_bool(&w, "busy", flashlight_busy(&l->head));
+    jw_name(&w, "turn", TURNS, 4, l->turn, TURN_OFF);
+    jw_bool(&w, "park", l->park);
+    jw_bool(&w, "parkLit", (l->out >> LIGHT_PARK) & 1u);
+    jw_bool(&w, "stop", (l->out >> LIGHT_STOP) & 1u);
+    jw_name(&w, "stopWhy", STOP_WHY, 4, l->stop_why, STOP_UNKNOWN);
+    jw_int(&w, "stalk", l->stalk_known ? l->stalk : 0);
+    jw_bool(&w, "stalkKnown", l->stalk_known);
+    jw_bool(&w, "stalkError", l->stalk_error);
+    jw_int(&w, "inputs", l->raw);
+    jw_bool(&w, "inputsOk", l->raw_ok);
+    jw_int(&w, "relays", lights_relays(l));
+    return jw_end(&w);
+}
+
 size_t web_json_control(uint8_t you, uint8_t held, char *out, size_t cap)
 {
     jw_t w;
@@ -441,9 +476,9 @@ static int jv_int(const jv_t *v, long long *out)
 
 /* Ключи, которые читает мост */
 enum { K_CMD = 0, K_VALUE, K_MODE, K_OFFSET, K_SIZE, K_INDEX, K_HZ, K_BITS,
-       K_PIN, K_TOKEN, K_REMEMBER, K_LABEL, K_COUNT };
+       K_PIN, K_TOKEN, K_REMEMBER, K_LABEL, K_HEAD, K_TURN, K_PARK, K_COUNT };
 static const char *const KEYS[K_COUNT] = { "cmd", "value", "mode", "offset", "size", "index", "hz", "bits",
-                                           "pin", "token", "remember", "label" };
+                                           "pin", "token", "remember", "label", "head", "turn", "park" };
 
 /** Поля разрешения запуска (ADR-0048) — только ESP32 */
 static void auth_fields(const jv_t *vals, web_cmd_t *out)
@@ -480,6 +515,38 @@ static void auth_fields(const jv_t *vals, web_cmd_t *out)
         memcpy(out->label, l->str, n);
         out->label[n] = 0;
     }
+}
+
+/** Строка из списка → номер; нет ключа — −1; не строка или не из списка — 0 и отказ */
+static int8_t pick(const jv_t *v, const char *const *names, int count, uint8_t *ok)
+{
+    if (v->type == JV_NONE) return -1;
+    if (v->type == JV_STR && !v->str_cut) {
+        for (int i = 0; i < count; i++) {
+            if (strcmp(v->str, names[i]) == 0) return (int8_t)i;
+        }
+    }
+    *ok = 0;
+    return -1;
+}
+
+static int8_t flag(const jv_t *v, uint8_t *ok)
+{
+    if (v->type == JV_NONE) return -1;
+    if (v->type == JV_BOOL) return v->num ? 1 : 0;
+    *ok = 0;
+    return -1;
+}
+
+/** Свет с телефона (ADR-0049): неизвестное значение — отказ, а не догадка */
+static uint8_t lights_fields(const jv_t *vals, web_lights_cmd_t *out)
+{
+    uint8_t ok = 1;
+    out->head = flag(&vals[K_HEAD], &ok);
+    out->mode = pick(&vals[K_MODE], HEAD_MODES, HEAD_MODE_COUNT, &ok);
+    out->turn = pick(&vals[K_TURN], TURNS, 4, &ok);
+    out->park = flag(&vals[K_PARK], &ok);
+    return ok;
 }
 
 /** Целое по ключу; ключа нет — dflt, если он задан (has_dflt), иначе отказ */
@@ -536,6 +603,7 @@ uint8_t web_json_parse(const char *json, size_t len, web_cmd_t *out)
     if (strcmp(name, "takeControl") == 0) return WEB_IN_TAKE_CONTROL;
     auth_fields(vals, out);
     if (strcmp(name, "hello") == 0) return WEB_IN_HELLO;
+    if (strcmp(name, "lights") == 0) return lights_fields(vals, &out->lights) ? WEB_IN_LIGHTS : WEB_IN_BAD;
     const web_name_t *wn = 0;
     for (size_t i = 0; i < NAME_COUNT; i++) {
         if (strcmp(name, NAMES[i].name) == 0) wn = &NAMES[i];

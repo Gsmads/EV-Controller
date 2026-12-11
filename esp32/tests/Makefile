@@ -15,7 +15,7 @@ CORE     := ../core
 FW       := ../../firmware
 INC      := -I$(CORE) -I$(FW)
 
-TESTS := test_nano_frame test_nano_link test_ctl_arbiter test_web_json test_web_bridge test_start_auth test_ds1307
+TESTS := test_nano_frame test_nano_link test_ctl_arbiter test_web_json test_web_bridge test_start_auth test_ds1307 test_flashlight test_lights
 
 .PHONY: all run clean
 
@@ -30,7 +30,7 @@ test_nano_link: test_nano_link.cpp $(CORE)/nano_link.cpp $(CORE)/nano_frame.cpp 
 test_ctl_arbiter: test_ctl_arbiter.cpp $(CORE)/ctl_arbiter.cpp
 	$(CXX) $(CXXFLAGS) $(INC) -o $@ $^
 
-test_web_json: test_web_json.cpp $(CORE)/web_json.cpp
+test_web_json: test_web_json.cpp $(CORE)/web_json.cpp $(CORE)/lights.cpp $(CORE)/flashlight.cpp
 	$(CXX) $(CXXFLAGS) $(INC) -o $@ $^
 
 test_ds1307: test_ds1307.cpp $(CORE)/ds1307.cpp
@@ -39,7 +39,14 @@ test_ds1307: test_ds1307.cpp $(CORE)/ds1307.cpp
 test_start_auth: test_start_auth.cpp $(CORE)/start_auth.cpp
 	$(CXX) $(CXXFLAGS) $(INC) -o $@ $^
 
+test_flashlight: test_flashlight.cpp $(CORE)/flashlight.cpp
+	$(CXX) $(CXXFLAGS) $(INC) -o $@ $^
+
+test_lights: test_lights.cpp $(CORE)/lights.cpp $(CORE)/flashlight.cpp
+	$(CXX) $(CXXFLAGS) $(INC) -o $@ $^
+
 test_web_bridge: test_web_bridge.cpp $(CORE)/web_bridge.cpp $(CORE)/web_json.cpp $(CORE)/nano_link.cpp $(CORE)/start_auth.cpp \
+                 $(CORE)/lights.cpp $(CORE)/flashlight.cpp \
                  $(CORE)/ctl_arbiter.cpp $(CORE)/nano_frame.cpp $(FW)/util_cobs.cpp $(FW)/util_crc.cpp
 	$(CXX) $(CXXFLAGS) $(INC) -o $@ $^
 

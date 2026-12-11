@@ -10,6 +10,9 @@
  *   - входящие: {"cmd": имя, ...} → код команды и данные, как build_payload
  *     моста; {"cmd": "takeControl"} — передача управления (ADR-0041).
  *
+ * Только у ESP32, у моста их нет: hello и поля разрешения запуска
+ * (ADR-0048), свет — {"cmd":"lights",…} и {"type":"lights",…} (ADR-0049).
+ *
  * Совпадение с мостом проверяет check_json_vs_bridge.py: телеметрия —
  * на случайных кадрах против parse_telemetry моста, имена команд — против
  * его COMMAND_MAP, данные команд — против build_payload.
@@ -25,6 +28,7 @@
 #include <stdint.h>
 #include <stddef.h>
 #include "app_protocol.h"
+#include "lights.h"
 
 /** Что пришло от веба */
 typedef enum {
@@ -32,8 +36,17 @@ typedef enum {
     WEB_IN_TAKE_CONTROL,   /**< {"cmd":"takeControl"} — передать управление этой вкладке */
     WEB_IN_COMMAND,        /**< команда Nano: web_cmd_t */
     WEB_IN_UNKNOWN,        /**< имя команды неизвестно: мост такие пропускает с записью в журнал */
-    WEB_IN_HELLO           /**< {"cmd":"hello","token":…} — вкладка предъявляет метку доверенного устройства (ADR-0048) */
+    WEB_IN_HELLO,          /**< {"cmd":"hello","token":…} — вкладка предъявляет метку доверенного устройства (ADR-0048) */
+    WEB_IN_LIGHTS          /**< {"cmd":"lights",…} — свет с телефона (ADR-0049): web_cmd_t.lights */
 } web_in_kind_t;
+
+/** Свет с телефона: −1 — поле не задано */
+typedef struct {
+    int8_t head;     /**< "head": true/false — фара */
+    int8_t mode;     /**< "mode": "max", "low", "blink" — head_mode_t */
+    int8_t turn;     /**< "turn": "off", "left", "right", "hazard" — turn_t */
+    int8_t park;     /**< "park": true/false — габариты */
+} web_lights_cmd_t;
 
 /** Команда Nano из сообщения веба */
 typedef struct {
@@ -45,6 +58,7 @@ typedef struct {
     char    token[33];                   /**< "token" у unlock и hello: 32 шестнадцатеричных знака; иначе пусто */
     uint8_t remember;                    /**< "remember": true — запомнить устройство */
     char    label[24];                   /**< "label": подпись устройства, начало строки; чистит start_auth */
+    web_lights_cmd_t lights;             /**< при WEB_IN_LIGHTS */
 } web_cmd_t;
 
 /**
@@ -80,6 +94,18 @@ size_t web_json_control(uint8_t you, uint8_t held, char *out, size_t cap);
 /** {"type":"status","state":…,"port":…,"baud":…,"error":…}; error NULL — null */
 size_t web_json_status(uint8_t connected, const char *port, uint32_t baud,
                        const char *error, char *out, size_t cap);
+
+/**
+ * @brief {"type":"lights",…} — что со светом (ADR-0049)
+ *
+ * head, mode — что выбрано; lit — режим фонаря, который горит (0 — не
+ * горит), busy — фонарь переключается; turn; park — габариты с телефона,
+ * parkLit — горят; stop и stopWhy ("none", "brake", "estop", "unknown");
+ * stalk — положения рычага битами (вверх, вниз, от себя, на себя),
+ * stalkKnown, stalkError; inputs — входы KC868 битами, inputsOk; relays —
+ * реле битами в этот миг.
+ */
+size_t web_json_lights(const lights_t *l, char *out, size_t cap);
 
 /** {"type":"token","token":…} — метка доверенного устройства для этой вкладки (ADR-0048) */
 size_t web_json_token(const uint8_t *token, size_t token_len, char *out, size_t cap);

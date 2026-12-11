@@ -38,6 +38,20 @@ static void to_all(web_bridge_t *b, size_t n)
     }
 }
 
+void web_bridge_broadcast(web_bridge_t *b, const char *json, size_t len)
+{
+    if (!len) return;
+    for (uint8_t c = 0; c < CTL_MAX_CLIENTS; c++) {
+        if (b->open[c] && b->web_send) b->web_send(c, json, len, b->web_ctx);
+    }
+}
+
+void web_bridge_lights_setup(web_bridge_t *b, web_lights_fn fn, void *ctx)
+{
+    b->lights_fn = fn;
+    b->lights_ctx = ctx;
+}
+
 static void log_all(web_bridge_t *b, const char *text)
 {
     if (anyone(b)) to_all(b, web_json_log(text, strlen(text), b->buf, sizeof(b->buf)));
@@ -325,6 +339,12 @@ void web_bridge_client_message(web_bridge_t *b, uint8_t client,
            приветствие не берёт. */
         uint8_t tok[AUTH_TOKEN_LEN];
         if (hex_token(cmd.token, tok)) (void)start_auth_hello(&b->auth, tok);
+        return;
+    }
+    if (kind == WEB_IN_LIGHTS) {
+        /* Свет — от любой вкладки и управление не берёт (ADR-0049) */
+        if (b->lights_fn) b->lights_fn(client, &cmd.lights, b->lights_ctx);
+        else b->unknown_msgs++;
         return;
     }
     if (kind == WEB_IN_TAKE_CONTROL) {

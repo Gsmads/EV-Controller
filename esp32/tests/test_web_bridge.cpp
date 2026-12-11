@@ -647,6 +647,49 @@ void test_worst_telemetry_fits(void) {
     ASSERT_EQ(1, worst + 256 < WEB_BRIDGE_JSON_MAX, "запас буфера — больше 256 байт на новые поля");
 }
 
+/* ==== Свет (ADR-0049): команды телефона — оболочке, рассылка — всем ==== */
+
+static int lights_calls;
+static uint8_t lights_client;
+static web_lights_cmd_t lights_got;
+
+static void on_lights(uint8_t client, const web_lights_cmd_t *cmd, void *ctx) {
+    (void)ctx;
+    lights_calls++;
+    lights_client = client;
+    lights_got = *cmd;
+}
+
+void test_lights_from_any_tab(void) {
+    printf("--- test_lights_from_any_tab ---\n");
+    reset(WEB_REMOTE_ANY_PAGE);
+    web_bridge_lights_setup(&B, on_lights, 0);
+    web_bridge_client_open(&B, 0, 0);
+    web_bridge_client_open(&B, 1, 0);
+    says(0, "{\"cmd\":\"setGasVirtual\",\"value\":10}", 10);      /* вкладка 0 берёт управление */
+    clear();
+    lights_calls = 0;
+    says(1, "{\"cmd\":\"lights\",\"turn\":\"hazard\"}", 20);
+    ASSERT_EQ(1, lights_calls, "свет — от любой вкладки, не только управляющей");
+    ASSERT_EQ(1, lights_client, "от вкладки 1");
+    ASSERT_EQ(TURN_HAZARD, lights_got.turn, "аварийка");
+    ASSERT_EQ(0, sent_n, "в Nano ничего не ушло");
+    ASSERT_EQ(0, msg_n, "отказа «не управляющий» нет");
+    ASSERT_EQ(0, ctl_controller(&B.arb), "управление у вкладки 0 осталось");
+    says(1, "{\"cmd\":\"lights\",\"mode\":\"high\"}", 30);
+    ASSERT_EQ(1, lights_calls, "неверные данные — оболочке не передаются");
+
+    clear();
+    web_bridge_broadcast(&B, "{\"type\":\"lights\"}", 17);
+    ASSERT_EQ(2, msg_n, "состояние света — обеим вкладкам");
+    expect_msg(0, 0, "{\"type\":\"lights\"}", "вкладке 0");
+    expect_msg(1, 1, "{\"type\":\"lights\"}", "вкладке 1");
+    web_bridge_client_close(&B, 1, 40);
+    clear();
+    web_bridge_broadcast(&B, "{\"type\":\"lights\"}", 17);
+    ASSERT_EQ(1, msg_n, "закрытой — нет");
+}
+
 int main(void) {
     test_open_gets_status_and_control();
     test_telemetry_to_all_and_replay();
@@ -662,6 +705,7 @@ int main(void) {
     test_trusted_device();
     test_unlock_follows_the_car();
     test_worst_telemetry_fits();
+    test_lights_from_any_tab();
     printf("\n  Results: %d passed, %d failed\n", pass, fail);
     return fail ? 1 : 0;
 }

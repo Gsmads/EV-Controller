@@ -223,6 +223,59 @@ static int dump(void) {
     return 0;
 }
 
+/* Свет с телефона (ADR-0049): только ESP32, в Nano не уходит */
+void test_lights_messages(void) {
+    printf("--- test_lights_messages ---\n");
+    ASSERT_EQ(WEB_IN_LIGHTS, parse("{\"cmd\":\"lights\",\"head\":true}"), "фара с телефона");
+    ASSERT_EQ(1, C.lights.head, "включить");
+    ASSERT_EQ(-1, C.lights.mode, "режим не задан");
+    ASSERT_EQ(-1, C.lights.turn, "поворотник не задан");
+    ASSERT_EQ(-1, C.lights.park, "габариты не заданы");
+    ASSERT_EQ(WEB_IN_LIGHTS, parse("{\"cmd\":\"lights\",\"mode\":\"blink\",\"turn\":\"hazard\",\"park\":false}"),
+              "несколько полей сразу");
+    ASSERT_EQ(HEAD_BLINK, C.lights.mode, "мигание");
+    ASSERT_EQ(TURN_HAZARD, C.lights.turn, "аварийка");
+    ASSERT_EQ(0, C.lights.park, "габариты выключить");
+    ASSERT_EQ(-1, C.lights.head, "фара не задана");
+    parse("{\"cmd\":\"lights\",\"mode\":\"max\",\"turn\":\"left\"}");
+    ASSERT_EQ(HEAD_MAX, C.lights.mode, "максимум");
+    ASSERT_EQ(TURN_LEFT, C.lights.turn, "левый");
+    parse("{\"cmd\":\"lights\",\"mode\":\"low\",\"turn\":\"right\",\"head\":false}");
+    ASSERT_EQ(HEAD_LOW, C.lights.mode, "меньше");
+    ASSERT_EQ(TURN_RIGHT, C.lights.turn, "правый");
+    ASSERT_EQ(0, C.lights.head, "выключить");
+    parse("{\"cmd\":\"lights\",\"turn\":\"off\"}");
+    ASSERT_EQ(TURN_OFF, C.lights.turn, "поворотники выключить");
+    ASSERT_EQ(WEB_IN_BAD, parse("{\"cmd\":\"lights\",\"mode\":\"high\"}"), "неизвестный режим — отказ, а не догадка");
+    ASSERT_EQ(WEB_IN_BAD, parse("{\"cmd\":\"lights\",\"turn\":2}"), "поворотник числом — отказ");
+    ASSERT_EQ(WEB_IN_BAD, parse("{\"cmd\":\"lights\",\"head\":\"on\"}"), "фара строкой — отказ");
+    ASSERT_EQ(WEB_IN_BAD, parse("{\"cmd\":\"lights\",\"park\":1}"), "габариты числом — отказ");
+    ASSERT_EQ(WEB_IN_LIGHTS, parse("{\"cmd\":\"lights\"}"), "без полей — просто прислать состояние");
+    ASSERT_EQ(-1, C.lights.turn, "ничего не задано");
+}
+
+void test_lights_state(void) {
+    printf("--- test_lights_state ---\n");
+    lights_t l;
+    lights_cfg_t c;
+    lights_cfg_default(&c);
+    lights_init(&l, &c, 0);
+    lights_nano(&l, 1, 5, 0);
+    lights_turn(&l, TURN_LEFT, 0);
+    lights_park(&l, 1);
+    lights_inputs(&l, 1, 0x05, 0);
+    lights_tick(&l, 0);
+    char buf[512];
+    size_t n = web_json_lights(&l, buf, sizeof(buf));
+    /* Реле: левый — 2 (бит 1), стоп — 4 (бит 3), габариты — 5 (бит 4): 2 + 8 + 16 = 26 */
+    ASSERT_STR("{\"type\":\"lights\",\"head\":false,\"mode\":\"low\",\"lit\":0,\"busy\":false,"
+               "\"turn\":\"left\",\"park\":true,\"parkLit\":true,\"stop\":true,\"stopWhy\":\"brake\","
+               "\"stalk\":0,\"stalkKnown\":false,\"stalkError\":false,\"inputs\":5,\"inputsOk\":true,"
+               "\"relays\":26}", buf, "состояние света");
+    ASSERT_EQ(strlen(buf), n, "длина");
+    ASSERT_EQ(0, web_json_lights(&l, buf, 40), "не влезло — 0, а не обрезанный JSON");
+}
+
 int main(int argc, char **argv) {
     if (argc > 1 && strcmp(argv[1], "--dump") == 0) return dump();
     printf("=== test_web_json ===\n");
@@ -231,6 +284,8 @@ int main(int argc, char **argv) {
     test_unlock_and_lock_names();
     test_outgoing();
     test_telemetry_null_markers();
+    test_lights_messages();
+    test_lights_state();
     printf("\n  Results: %d passed, %d failed\n", pass, fail);
     return fail ? 1 : 0;
 }
