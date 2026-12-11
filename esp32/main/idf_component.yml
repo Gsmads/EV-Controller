@@ -3,4 +3,4 @@
 dependencies:
   idf: ">=5.5"
   # Имя ev-car.local в точке доступа и в домашней сети (ADR-0051)
-  espressif/mdns: "^1.4.0"
+  espressif/mdns: "^1.15.1"   # проверена в CI 11.12.2026
