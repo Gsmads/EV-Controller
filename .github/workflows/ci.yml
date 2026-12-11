@@ -126,3 +126,18 @@ jobs:
         run: |
           . "$IDF_PATH/export.sh" > /dev/null
           idf.py size
+
+      # ev_block1.bin — для обновления по WiFi (страница /update, ADR-0050);
+      # остальное — для первой заливки по USB (esptool и flasher_args.json)
+      - name: Файлы прошивки
+        uses: actions/upload-artifact@v4
+        with:
+          name: esp32-firmware-${{ github.sha }}
+          path: |
+            esp32/build/ev_block1.bin
+            esp32/build/bootloader/bootloader.bin
+            esp32/build/partition_table/partition-table.bin
+            esp32/build/ota_data_initial.bin
+            esp32/build/flasher_args.json
+          if-no-files-found: error
+          retention-days: 30

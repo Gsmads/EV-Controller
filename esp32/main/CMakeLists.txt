@@ -13,6 +13,7 @@ idf_component_register(
          "auth_store.cpp"
          "kc868_io.cpp"
          "lights_store.cpp"
+         "ota.cpp"
     INCLUDE_DIRS ".")
 
 # Веб вшивается в прошивку: tools/gui/static (тот же, что раздаёт мост)

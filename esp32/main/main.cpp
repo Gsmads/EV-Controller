@@ -6,11 +6,14 @@
  *   1. NVS — в ней сети WiFi и пароль точки доступа;
  *   2. мост и линия к Nano — LINK_STATUS уходит, даже если WiFi не поднялся;
  *   3. WiFi — стек TCP/IP включается здесь, сам перебор сетей идёт в своей задаче;
- *   4. серверы — после стека TCP/IP.
+ *   4. серверы — после стека TCP/IP;
+ *   5. прошивка только что обновлена по WiFi — через 30 с без сбоя она
+ *      годная, иначе загрузчик вернёт прежнюю (ADR-0050).
  */
 #include "ev_bridge.h"
 #include "wifi_mgr.h"
 #include "web_server.h"
+#include "ota.h"
 
 #include "nvs_flash.h"
 #include "esp_log.h"
@@ -30,4 +33,5 @@ extern "C" void app_main(void)
     ev_bridge_start();
     wifi_mgr_start();
     web_server_start();
+    ota_confirm_later();
 }
