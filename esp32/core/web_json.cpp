@@ -474,7 +474,12 @@ static void auth_fields(const jv_t *vals, web_cmd_t *out)
     const jv_t *r = &vals[K_REMEMBER];
     out->remember = ((r->type == JV_BOOL || r->type == JV_NUM) && r->num != 0) ? 1u : 0u;
     const jv_t *l = &vals[K_LABEL];
-    if (l->type == JV_STR) strncpy(out->label, l->str, sizeof(out->label) - 1);
+    if (l->type == JV_STR) {
+        size_t n = strlen(l->str);
+        if (n > sizeof(out->label) - 1) n = sizeof(out->label) - 1;
+        memcpy(out->label, l->str, n);
+        out->label[n] = 0;
+    }
 }
 
 /** Целое по ключу; ключа нет — dflt, если он задан (has_dflt), иначе отказ */
