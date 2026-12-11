@@ -1,0 +1,6 @@
+## Компоненты из реестра Espressif (components.espressif.com).
+## Скачиваются при первой сборке в esp32/managed_components/.
+dependencies:
+  idf: ">=5.5"
+  # Имя ev-car.local в точке доступа и в домашней сети (ADR-0051)
+  espressif/mdns: "^1.15.1"   # проверена в CI 11.12.2026

@@ -73,8 +73,12 @@ uint8_t web_json_parse(const char *json, size_t len, web_cmd_t *out);
 /** Имя команды веба по коду; NULL — у веба такой команды нет */
 const char *web_json_command_name(uint8_t cmd);
 
-/** {"type":"telemetry",…} — поля как у parse_telemetry моста. Версию проверяет вызывающий. */
-size_t web_json_telemetry(const telemetry_packet_t *t, char *out, size_t cap);
+/**
+ * {"type":"telemetry",…} — поля как у parse_telemetry моста. Версию проверяет вызывающий.
+ * @param len Длина кадра, как пришёл: короче sizeof(telemetry_packet_t) — прошивка
+ *            Nano 5.0–5.2, полей руля в кадре нет, в JSON у них null (ADR-0053)
+ */
+size_t web_json_telemetry(const telemetry_packet_t *t, uint8_t len, char *out, size_t cap);
 
 /** {"type":"ack","cmd":N} */
 size_t web_json_ack(uint8_t cmd, char *out, size_t cap);

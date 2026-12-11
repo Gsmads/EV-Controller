@@ -32,6 +32,7 @@
 #include "hal_nvm.h"
 #include "hal_i2c.h"
 #include "hal_uart.h"
+#include "hal_hx711.h"
 #include "util_ring.h"
 #include "util_rom.h"
 
@@ -117,6 +118,69 @@ gpio_state_t hal_gpio_read(uint8_t pin)
     gpio_map_t m;
     if (!gpio_resolve(pin, &m)) return GPIO_LOW;
     return ((*m.pin_reg & (uint8_t)(1 << m.bit)) != 0) ? GPIO_HIGH : GPIO_LOW;
+}
+
+/* ====================================================================
+ *  hal_hx711 — тензодатчик усилия на руле (ADR-0053)
+ * ==================================================================== */
+
+/*
+ *  Порты выводов — по номерам из cfg_board.h, при сборке: ни байта ОЗУ,
+ *  а запись в порт — одна команда sbi/cbi (раскладка Dn → порт — в начале
+ *  раздела hal_gpio).
+ */
+static_assert(PIN_HX711_SCK <= 19 && PIN_HX711_DOUT <= 19,
+              "HX711: нужны цифровые выводы, A6 и A7 не годятся");
+#define HX_PORT(pin) (*((pin) <= 7 ? &PORTD : ((pin) <= 13 ? &PORTB : &PORTC)))
+#define HX_PINR(pin) (*((pin) <= 7 ? &PIND  : ((pin) <= 13 ? &PINB  : &PINC)))
+#define HX_MASK(pin) ((uint8_t)(1u << ((pin) <= 7 ? (pin) : ((pin) <= 13 ? (pin) - 8 : (pin) - 14))))
+
+void hal_hx711_init(void)
+{
+    /* Сначала ноль в регистр порта, потом выход: SCK ни на миг не
+       поднимается, иначе за 60 мкс единицы HX711 уснул бы */
+    hal_gpio_write(PIN_HX711_SCK, GPIO_LOW);
+    hal_gpio_mode(PIN_HX711_SCK, GPIO_OUTPUT);
+    /* Подтяжка: без модуля DOUT читается единицей — «не готов», а не
+       поток нулей */
+    hal_gpio_mode(PIN_HX711_DOUT, GPIO_INPUT_PULLUP);
+}
+
+/** Один импульс SCK; возвращает уровень DOUT после спада.
+    Единица на SCK — при запрещённых прерываниях, около 2 мкс (~30 тактов
+    вместе с вызовом задержки): паспорт требует от 0,2 до 50 мкс. Ноль —
+    не короче микросекунды при паспортном минимуме 0,2 мкс; бит,
+    выставленный по фронту, держится до следующего фронта, поэтому
+    читается после спада. */
+static uint8_t hx_pulse(void)
+{
+    uint8_t sreg = SREG;
+    cli();
+    HX_PORT(PIN_HX711_SCK) |= HX_MASK(PIN_HX711_SCK);
+    hal_system_delay_us(1);
+    HX_PORT(PIN_HX711_SCK) &= (uint8_t)~HX_MASK(PIN_HX711_SCK);
+    SREG = sreg;
+    hal_system_delay_us(1);
+    return (uint8_t)((HX_PINR(PIN_HX711_DOUT) & HX_MASK(PIN_HX711_DOUT)) ? 1u : 0u);
+}
+
+uint8_t hal_hx711_take(int32_t *raw)
+{
+    if (HX_PINR(PIN_HX711_DOUT) & HX_MASK(PIN_HX711_DOUT)) return HX711_NOT_READY;
+
+    uint32_t v = 0;
+    for (uint8_t i = 0; i < 24; i++) {
+        v = (v << 1) | hx_pulse();
+    }
+    /* 25-й импульс: канал A, усиление 128 для следующего преобразования.
+       После него HX711 обязан поднять DOUT; не поднял — отвечала не
+       микросхема (hal_hx711.h) */
+    if (!hx_pulse()) return HX711_STUCK;
+
+    /* 24 бита дополнительного кода в int32 без преобразования
+       беззнакового в знаковое: смещение на 2^23 и обратно */
+    *raw = (int32_t)(v ^ 0x800000UL) - 0x800000L;
+    return HX711_SAMPLE;
 }
 
 /* ====================================================================
@@ -852,7 +916,8 @@ uint8_t hal_uart_write_buf(const uint8_t *buf, uint8_t len)
            скоростью линии. У передатчика нет управления потоком, поэтому
            кольцо опустошается независимо ни от чего, и цикл конечен.
            Границы посчитаны в ADR-0016: на 250000 один байт — 40 мкс,
-           кадр телеметрии в полностью занятое кольцо — 1,64 мс. */
+           кадр телеметрии (66 байт в линии) в полностью занятое
+           кольцо — 2,64 мс. */
         for (uint8_t i = 0; i < len; i++) {
             while (util_ring_free(&uart_tx) == 0) {
                 UCSR0B |= (1 << UDRIE0);   /* передача точно идёт */

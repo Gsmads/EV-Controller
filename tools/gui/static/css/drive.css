@@ -1,0 +1,69 @@
+/* Страница вождения с телефона (drive.html): джойстик слева или сверху,
+   E-STOP справа или снизу. Переменные цветов — из style.css. */
+/* style.css держит полный пульт шириной не меньше 1440 пикселей; телефону — своя ширина */
+body.drive {
+  min-width: 0; overflow-x: hidden;
+  margin: 0; min-height: 100vh; display: flex; flex-direction: column;
+  background: var(--bg-base); color: var(--text-primary);
+  overscroll-behavior: none; user-select: none; -webkit-user-select: none;
+}
+.drive-top {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px;
+  padding: 10px 14px; font-size: 13px; color: var(--text-secondary);
+  border-bottom: 1px solid var(--border-emphasis);
+}
+.drive-conn { color: var(--accent-danger); font-weight: 600; }
+.drive-conn.ok { color: var(--accent-success); }
+.drive-take {
+  padding: 6px 10px; font-size: 12px; background: var(--bg-elevated);
+  color: var(--accent-warning); border: 1px solid var(--accent-warning);
+}
+.drive-lever { font-size: 22px; font-weight: 700; color: var(--text-primary); min-width: 1.2em; text-align: center; }
+.drive-lever.reverse { color: var(--accent-warning); }
+.drive-speed { margin-left: auto; }
+.drive-speed b { font-size: 20px; color: var(--text-primary); }
+
+.drive-main { flex: 1; display: flex; flex-direction: column; gap: 14px; padding: 14px; }
+@media (orientation: landscape) {
+  .drive-main { flex-direction: row; align-items: center; }
+  .drive-joy { flex: 1; }
+  .drive-side { width: 42%; }
+}
+
+.drive-joy { display: flex; flex-direction: column; align-items: center; gap: 10px; }
+.joy-pad {
+  position: relative; width: min(78vw, 56vh, 360px); aspect-ratio: 1; border-radius: 50%;
+  background: radial-gradient(circle, var(--bg-elevated) 0%, var(--bg-base) 70%);
+  border: 2px solid var(--border-emphasis); touch-action: none;
+}
+.joy-zone {
+  position: absolute; left: 0; right: 0; text-align: center; font-size: 11px;
+  letter-spacing: 0.2em; color: var(--text-dim); pointer-events: none;
+}
+.joy-gas { top: 10%; color: var(--accent-gas); }
+.joy-brake { bottom: 10%; color: var(--accent-brake); }
+.joy-knob {
+  position: absolute; left: 50%; top: 50%; width: 34%; aspect-ratio: 1;
+  margin-left: -17%; margin-top: -17%; border-radius: 50%;
+  background: var(--accent-current); opacity: 0.85; pointer-events: none;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.5);
+}
+.joy-info { display: flex; gap: 14px; font-size: 12px; color: var(--text-secondary); }
+.joy-info b { color: var(--text-primary); }
+.joy-reverse { color: var(--accent-warning); font-weight: 700; }
+
+.drive-side { display: flex; flex-direction: column; gap: 12px; }
+/* E-STOP на телефоне — крупно; виджет тот же, что на пульте */
+.drive-estop .estop-wrap { height: auto; }
+.drive-estop .btn-estop { width: 100%; height: 22vh; min-height: 110px; font-size: 28px; }
+.drive-estop .btn-release { display: none; }
+.drive-estop .btn-unlatch { padding: 10px; font-size: 12px; }
+.drive-estop .startpin { bottom: auto; top: calc(100% + 8px); left: 0; right: 0; width: auto; }
+
+.drive-cap { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--text-secondary); }
+.drive-cap button {
+  flex: 1; padding: 10px 0; font-size: 13px; background: var(--bg-elevated);
+  color: var(--text-dim); border: 1px solid var(--border-emphasis);
+}
+.drive-cap button.on { color: var(--accent-current); border-color: var(--accent-current); }
+.drive-link { font-size: 12px; color: var(--accent-current); text-align: right; }

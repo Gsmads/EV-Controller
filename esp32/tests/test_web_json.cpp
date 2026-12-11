@@ -153,13 +153,40 @@ void test_telemetry_null_markers(void) {
     t.sensors = TLM_SENSORS_CURRENT_L_AT_LEAST | TLM_SENSORS_CURRENT_R_AT_LEAST;
     t.settings_repaired = 0xFFFF;
     char b[1500];
-    size_t n = web_json_telemetry(&t, b, sizeof(b));
+    t.steer_force = TLM_STEER_NO_DATA;
+    size_t n = web_json_telemetry(&t, sizeof(t), b, sizeof(b));
     ASSERT_EQ(1, n > 0, "телеметрия влезла");
     ASSERT_EQ(1, strstr(b, "\"currentMaL\":null") != 0, "ток «нет данных» — null");
     ASSERT_EQ(1, strstr(b, "\"currentAtLeastL\":false") != 0, "у «нет данных» нет и «не меньше»");
     ASSERT_EQ(1, strstr(b, "\"currentMaR\":-977") != 0, "ток со знаком");
     ASSERT_EQ(1, strstr(b, "\"currentAtLeastR\":true") != 0, "«не меньше» справа");
     ASSERT_EQ(1, strstr(b, "\"settingsRepairedOffset\":null") != 0, "замен не было — null");
+    ASSERT_EQ(1, strstr(b, "\"steerForceRaw\":null") != 0, "HX711 молчит — null");
+    ASSERT_EQ(1, strstr(b, "\"steerPosAdc\":0") != 0, "положение есть всегда");
+}
+
+/* Датчики руля (ADR-0053): в JSON — единицы датчиков, как у моста */
+void test_telemetry_steer(void) {
+    printf("--- test_telemetry_steer ---\n");
+    telemetry_packet_t t;
+    memset(&t, 0, sizeof(t));
+    t.proto_major = PROTO_VERSION_MAJOR;
+    t.steer_force = -1;
+    t.steer_pos = 150;
+    char b[1500];
+    ASSERT_EQ(1, web_json_telemetry(&t, sizeof(t), b, sizeof(b)) > 0, "телеметрия влезла");
+    ASSERT_EQ(1, strstr(b, "\"steerForceRaw\":-256") != 0, "−1 в кадре — −256 отсчётов HX711");
+    ASSERT_EQ(1, strstr(b, "\"steerPosAdc\":600") != 0, "150 в кадре — АЦП 600");
+    t.steer_force = -32767;
+    t.steer_pos = 255;
+    (void)web_json_telemetry(&t, sizeof(t), b, sizeof(b));
+    ASSERT_EQ(1, strstr(b, "\"steerForceRaw\":-8388352") != 0, "край шкалы");
+    ASSERT_EQ(1, strstr(b, "\"steerPosAdc\":1020") != 0, "край АЦП");
+
+    /* Кадр прошивки 5.0–5.2 — полей нет: null у обоих */
+    ASSERT_EQ(1, web_json_telemetry(&t, TLM_V5_MIN_SIZE, b, sizeof(b)) > 0, "кадр 57 байт");
+    ASSERT_EQ(1, strstr(b, "\"steerForceRaw\":null") != 0, "усилия в кадре нет — null");
+    ASSERT_EQ(1, strstr(b, "\"steerPosAdc\":null") != 0, "положения в кадре нет — null");
 }
 
 /* ==== Режим сверки с мостом ==== */
@@ -196,7 +223,7 @@ static int dump(void) {
                 telemetry_packet_t t;
                 memset(&t, 0, sizeof(t));
                 memcpy(&t, buf, (size_t)n < sizeof(t) ? (size_t)n : sizeof(t));
-                m = web_json_telemetry(&t, out, sizeof(out));
+                m = web_json_telemetry(&t, (uint8_t)n, out, sizeof(out));
             } else {
                 m = web_json_param(buf, (uint8_t)n, out, sizeof(out));
             }
@@ -284,6 +311,7 @@ int main(int argc, char **argv) {
     test_unlock_and_lock_names();
     test_outgoing();
     test_telemetry_null_markers();
+    test_telemetry_steer();
     test_lights_messages();
     test_lights_state();
     printf("\n  Results: %d passed, %d failed\n", pass, fail);

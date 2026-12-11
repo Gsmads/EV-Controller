@@ -9,7 +9,8 @@
 #include <string.h>
 
 /* Единица не длиннее закодированного пакета пробуется как кадр, длиннее —
-   только как текст. Так же решает мост. */
+   только как текст. Так же решают мост и Nano. Кадр предельной длины —
+   ровно PROTO_MAX_ENCODED байт, и это кадр (AUDIT W-12). */
 #define UNIT_FRAME_MAX  PROTO_MAX_ENCODED
 
 uint16_t nano_frame_build(uint8_t cmd, const uint8_t *payload, uint8_t len,
@@ -56,7 +57,7 @@ nano_rx_kind_t nano_rx_feed(nano_rx_t *rx, uint8_t byte)
     rx->len = 0;
     if (n == 0) return NANO_RX_NOTHING;           /* два разделителя подряд */
 
-    if (n < UNIT_FRAME_MAX) {
+    if (n <= UNIT_FRAME_MAX) {
         uint8_t dec[UNIT_FRAME_MAX];
         int16_t d = util_cobs_decode(rx->unit, (uint8_t)n, dec, sizeof(dec));
         if (d >= 3) {

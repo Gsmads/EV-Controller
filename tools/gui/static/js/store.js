@@ -56,6 +56,8 @@ export class Store {
         pulsesL: 0,
         pulsesR: 0,
         longestStepMs: 0,
+        steerForceRaw: null,   // отсчёты HX711; null — нет данных (ADR-0053)
+        steerPosAdc: null,     // АЦП положения руля; null — нет в кадре
       },
 
       // Кто держит управление машиной через мост (ADR-0041): you — эта

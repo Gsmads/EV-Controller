@@ -187,6 +187,33 @@ void test_telemetry_frame_roundtrip(void) {
     ASSERT_EQ(0, memcmp(&rx.packet[1], &t, sizeof(t)), "данные байт в байт");
 }
 
+/* Кадр предельной длины: PROTO_MAX_PAYLOAD байт данных — 63 байта
+   пакета и ровно PROTO_MAX_ENCODED (64) байта COBS. Единица такой длины —
+   кадр, а не текст: так решают мост (server.py) и сама Nano
+   (app_protocol.cpp). Данные без нулей — худший случай COBS, с нулями —
+   обычный. */
+void test_max_payload_frame(void) {
+    printf("--- test_max_payload_frame ---\n");
+    static const uint8_t fills[] = { 0xFF, 0x00, 0x5A };
+    for (size_t f = 0; f < sizeof(fills); f++) {
+        uint8_t pl[PROTO_MAX_PAYLOAD];
+        memset(pl, fills[f], sizeof(pl));
+        pl[0] = PROTO_VERSION_MAJOR;
+        uint8_t frame[PROTO_MAX_FRAME];
+        uint16_t n = nano_frame_build(RSP_TELEMETRY, pl, sizeof(pl), frame, sizeof(frame));
+        ASSERT_EQ(PROTO_MAX_FRAME, n, "кадр предельной длины собран: 66 байт в линии");
+        nano_rx_t rx;
+        nano_rx_init(&rx);
+        int packets = 0, texts = 0;
+        feed_all(&rx, frame, n, &packets, &texts);
+        ASSERT_EQ(1, packets, "кадр предельной длины разобран");
+        ASSERT_EQ(0, texts, "и не принят за строку отладки");
+        ASSERT_EQ(0, (int)(rx.junk + rx.crc_errors), "и не посчитан мусором");
+        ASSERT_EQ(1 + PROTO_MAX_PAYLOAD, rx.packet_len, "пакет: код и все данные");
+        ASSERT_EQ(0, memcmp(&rx.packet[1], pl, sizeof(pl)), "данные байт в байт");
+    }
+}
+
 int main(void) {
     printf("=== test_nano_frame ===\n");
     test_crc_reference();
@@ -198,6 +225,7 @@ int main(void) {
     test_debug_text();
     test_junk_and_empty_units();
     test_telemetry_frame_roundtrip();
+    test_max_payload_frame();
     printf("\n  Results: %d passed, %d failed\n", pass, fail);
     return fail ? 1 : 0;
 }

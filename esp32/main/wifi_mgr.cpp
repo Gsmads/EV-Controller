@@ -13,6 +13,7 @@
 #include "esp_timer.h"
 #include "bootloader_random.h"
 #include "nvs.h"
+#include "mdns.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/event_groups.h"
 #include "freertos/task.h"
@@ -23,6 +24,7 @@
 static const char *TAG = "wifi";
 
 #define NVS_NS       "wifi"
+#define HOSTNAME     "ev-car"   /* имя для DHCP (http://ev-car у многих роутеров) и mDNS (http://ev-car.local) */
 #define BIT_STARTED  (1u << 0)
 #define BIT_GOT_IP   (1u << 1)
 #define BIT_FAILED   (1u << 2)
@@ -261,15 +263,29 @@ void wifi_mgr_start(void)
     ESP_ERROR_CHECK(esp_event_loop_create_default());
     s_sta_if = esp_netif_create_default_wifi_sta();
     s_ap_if = esp_netif_create_default_wifi_ap();
+    /* Имя уходит роутеру в запросе DHCP — до первого подключения */
+    esp_netif_set_hostname(s_sta_if, HOSTNAME);
     wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
     ESP_ERROR_CHECK(esp_wifi_init(&cfg));
     esp_wifi_set_storage(WIFI_STORAGE_RAM);   /* список сетей храним сами */
     esp_event_handler_instance_register(WIFI_EVENT, ESP_EVENT_ANY_ID, on_event, NULL, NULL);
     esp_event_handler_instance_register(IP_EVENT, IP_EVENT_STA_GOT_IP, on_event, NULL, NULL);
 
+    /* mDNS (ADR-0051): ev-car.local на обоих интерфейсах — в своей точке
+       доступа и в домашней сети. Одно имя — один адрес страницы, и метка
+       доверенного устройства одна на оба режима (ADR-0048). Не поднялся —
+       работают адреса */
+    if (mdns_init() == ESP_OK) {
+        mdns_hostname_set(HOSTNAME);
+        mdns_instance_name_set("EV Controller");
+        mdns_service_add(NULL, "_http", "_tcp", 80, NULL, 0);
+    } else {
+        ESP_LOGW(TAG, "mDNS не поднялся: имя %s.local не откроется, адреса работают", HOSTNAME);
+    }
+
     /* Пароль печатается при каждом запуске: без него к машине не подключиться */
-    ESP_LOGI(TAG, "Точка доступа машины: «%s», пароль «%s»; сохранённых сетей: %d",
-             s_ap_ssid, s_ap_pass, s_saved_n);
+    ESP_LOGI(TAG, "Точка доступа машины: «%s», пароль «%s»; сохранённых сетей: %d; имя — http://%s.local",
+             s_ap_ssid, s_ap_pass, s_saved_n, HOSTNAME);
     xTaskCreate(wifi_task, "wifi_mgr", 4096, NULL, 3, NULL);
 }
 

@@ -1,0 +1,123 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Обновление прошивки</title>
+<style>
+  body { font-family: system-ui, sans-serif; margin: 0; padding: 16px; background: #f4f5f7; color: #1d2330; }
+  main { max-width: 480px; margin: 0 auto; }
+  h1 { font-size: 1.3em; margin: 0 0 12px; }
+  section { background: #fff; border-radius: 10px; padding: 14px 16px; margin-bottom: 14px; box-shadow: 0 1px 3px rgba(0,0,0,.08); }
+  h2 { font-size: 1.05em; margin: 0 0 10px; }
+  p.hint { font-size: .9em; color: #4a5263; margin: 0 0 8px; }
+  label { display: block; margin: 8px 0 4px; font-size: .9em; color: #4a5263; }
+  input { width: 100%; box-sizing: border-box; padding: 9px; font-size: 1em; border: 1px solid #c8ccd4; border-radius: 6px; }
+  button { margin-top: 12px; padding: 10px 14px; font-size: 1em; border: 0; border-radius: 6px; background: #2f6fde; color: #fff; }
+  button:disabled { opacity: .5; }
+  progress { width: 100%; margin-top: 12px; }
+  dl { display: grid; grid-template-columns: max-content 1fr; gap: 4px 12px; margin: 0; }
+  dt { color: #4a5263; }
+  dd { margin: 0; word-break: break-all; }
+  #msg { min-height: 1.2em; font-weight: 600; }
+  a { color: #2f6fde; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Обновление прошивки</h1>
+
+  <section>
+    <h2>Сейчас</h2>
+    <dl id="cur"><dt>Прошивка</dt><dd>…</dd></dl>
+  </section>
+
+  <section>
+    <h2>Новая прошивка</h2>
+    <p class="hint">Файл <b>ev_block1.bin</b>: на GitHub — Actions, последняя сборка, раздел Artifacts;
+       или <code>esp32/build</code> после <code>idf.py build</code>. Только на стоянке.</p>
+    <p class="hint">Если новая прошивка не запустится или упадёт в первые 30 секунд, при
+       перезапуске вернётся прежняя.</p>
+    <label for="file">Файл прошивки</label>
+    <input id="file" type="file" accept=".bin">
+    <label for="pin">PIN разрешения запуска</label>
+    <input id="pin" type="password" inputmode="numeric" maxlength="6" autocomplete="off">
+    <button id="go">Обновить</button>
+    <progress id="bar" max="100" value="0" hidden></progress>
+    <p id="msg"></p>
+  </section>
+
+  <p><a href="/">Пульт</a> · <a href="/wifi">WiFi и запуск</a> · <a href="/lights">Свет</a></p>
+</main>
+<script>
+  const $ = (id) => document.getElementById(id);
+  const msg = $('msg');
+
+  function row(name, value) {
+    const dt = document.createElement('dt');
+    dt.textContent = name;
+    const dd = document.createElement('dd');
+    dd.textContent = value;
+    return [dt, dd];
+  }
+
+  async function load() {
+    const r = await fetch('/api/ota', { cache: 'no-store' });
+    const a = await r.json();
+    $('cur').replaceChildren(
+      ...row('Версия', a.version),
+      ...row('Собрана', a.date + ' ' + a.time),
+      ...row('ESP-IDF', a.idf),
+      ...row('Слот', a.partition + (a.pending ? ' — новая, ещё не проверена' : '')));
+    return a;
+  }
+
+  /** После перезапуска ESP32 отвечает не сразу: спрашиваем, пока не ответит */
+  async function waitBack(before) {
+    for (let i = 0; i < 40; i++) {
+      await new Promise((res) => setTimeout(res, 3000));
+      try {
+        const a = await load();
+        msg.textContent = a.version === before
+          ? 'Машина снова на связи, но версия прежняя: новая прошивка не запустилась, вернулась старая'
+          : 'Готово: работает новая прошивка ' + a.version;
+        return;
+      } catch (e) { /* ещё перезапускается */ }
+    }
+    msg.textContent = 'Машина не отвечает две минуты: проверьте питание и WiFi';
+  }
+
+  $('go').addEventListener('click', async () => {
+    const f = $('file').files[0];
+    if (!f) { msg.textContent = 'Выберите файл прошивки'; return; }
+    if (!$('pin').value) { msg.textContent = 'Введите PIN'; return; }
+    let before = '';
+    try { before = (await load()).version; } catch (e) { /* покажем ошибку отправки ниже */ }
+    $('go').disabled = true;
+    $('bar').hidden = false;
+    $('bar').value = 0;
+    msg.textContent = 'Отправляю…';
+    const x = new XMLHttpRequest();
+    x.open('POST', '/api/ota');
+    x.setRequestHeader('X-PIN', $('pin').value);
+    x.setRequestHeader('Content-Type', 'application/octet-stream');
+    x.upload.onprogress = (e) => { if (e.lengthComputable) $('bar').value = Math.round(100 * e.loaded / e.total); };
+    x.onload = () => {
+      $('go').disabled = false;
+      $('pin').value = '';
+      let a = { ok: false, msg: 'Ответ не разобран' };
+      try { a = JSON.parse(x.responseText); } catch (e) { /* ниже */ }
+      msg.textContent = a.msg;
+      if (a.ok) waitBack(before);
+    };
+    x.onerror = () => {
+      $('go').disabled = false;
+      msg.textContent = 'Не отправлено: связь с машиной оборвалась';
+    };
+    x.send(f);
+  });
+
+  load().catch((e) => { msg.textContent = 'Состояние не получено: ' + e.message; });
+</script>
+</body>
+</html>

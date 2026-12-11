@@ -108,7 +108,7 @@ static void tlm_good(uint32_t now) {
 
 static const char *tlm_json(void) {
     static char j[WEB_BRIDGE_JSON_MAX];
-    web_json_telemetry(&T, j, sizeof(j));
+    web_json_telemetry(&T, sizeof(T), j, sizeof(j));
     return j;
 }
 
@@ -129,7 +129,7 @@ static void says(uint8_t client, const char *json, uint32_t now) {
 #define ST_OK    "{\"type\":\"status\",\"state\":\"connected\",\"port\":\"RS485\",\"baud\":250000,\"error\":null}"
 #define ST_LOST  "{\"type\":\"status\",\"state\":\"disconnected\",\"port\":\"RS485\",\"baud\":250000," \
                  "\"error\":\"нет пакетов от Nano дольше 0,5 с\"}"
-#define ERR_V4   "телеметрия 57 байт, ESP32 ждёт протокол 5.x (57 байт): " \
+#define ERR_V4   "телеметрия 57 байт, ESP32 ждёт протокол 5.x (от 57 байт): " \
                  "прошивка говорит протоколом 4.x: обновите прошивку"
 #define ST_V4    "{\"type\":\"status\",\"state\":\"connected\",\"port\":\"RS485\",\"baud\":250000," \
                  "\"error\":\"" ERR_V4 "\"}"
@@ -171,6 +171,37 @@ void test_telemetry_to_all_and_replay(void) {
     ASSERT_EQ(2, msg_n, "кадр — обеим вкладкам, связь не менялась");
     expect_msg(0, 0, tlm_json(), "первой");
     expect_msg(1, 1, tlm_json(), "второй");
+}
+
+/* Прошивка Nano 5.0–5.2: кадр 57 байт без полей руля (ADR-0053). Это не
+   «другая версия»: кадр разбирается, у полей руля — null, и у новой
+   вкладки тоже. */
+void test_telemetry_from_nano_before_5_3(void) {
+    printf("--- test_telemetry_from_nano_before_5_3 ---\n");
+    reset(WEB_REMOTE_ANY_PAGE);
+    web_bridge_client_open(&B, 0, 0);
+    clear();
+    memset(&T, 0, sizeof(T));
+    T.proto_major = PROTO_VERSION_MAJOR;
+    T.current_ma_l = TLM_CURRENT_NO_DATA;
+    T.current_ma_r = TLM_CURRENT_NO_DATA;
+    T.uptime_ms = 10;
+    T.steer_force = 5;              /* за краем 57 байт: в линию не уйдёт */
+    T.steer_pos = 9;
+    nano_says(RSP_TELEMETRY, (const uint8_t *)&T, TLM_V5_MIN_SIZE, 10);
+    ASSERT_EQ(2, msg_n, "связь и кадр — как с прошивкой 5.3");
+    expect_msg(0, 0, ST_OK, "на связи, а не «другая версия»");
+    static char j[WEB_BRIDGE_JSON_MAX];
+    T.steer_force = TLM_STEER_NO_DATA;
+    T.steer_pos = 0;
+    web_json_telemetry(&T, TLM_V5_MIN_SIZE, j, sizeof(j));
+    expect_msg(1, 0, j, "кадр — с null у полей руля");
+    ASSERT_EQ(1, strstr(j, "\"steerPosAdc\":null") != 0, "положения в кадре нет — null");
+    ASSERT_EQ(1, strstr(j, "\"steerForceRaw\":null") != 0, "усилия в кадре нет — null");
+
+    clear();
+    web_bridge_client_open(&B, 1, 20);
+    expect_msg(1, 1, j, "новой вкладке — тот же кадр, тоже с null");
 }
 
 void test_link_lost_and_back(void) {
@@ -254,22 +285,22 @@ void test_other_version(void) {
     clear();
     tlm_other(57, 6, 10);
     expect_msg(1, 0, "{\"type\":\"status\",\"state\":\"connected\",\"port\":\"RS485\",\"baud\":250000,"
-                     "\"error\":\"телеметрия 57 байт, ESP32 ждёт протокол 5.x (57 байт): "
+                     "\"error\":\"телеметрия 57 байт, ESP32 ждёт протокол 5.x (от 57 байт): "
                      "прошивка говорит протоколом 6.x: обновите ESP32\"}", "новее — обновить ESP32");
     clear();
     tlm_other(36, 3, 20);
     expect_msg(1, 0, "{\"type\":\"status\",\"state\":\"connected\",\"port\":\"RS485\",\"baud\":250000,"
-                     "\"error\":\"телеметрия 36 байт, ESP32 ждёт протокол 5.x (57 байт): "
+                     "\"error\":\"телеметрия 36 байт, ESP32 ждёт протокол 5.x (от 57 байт): "
                      "похоже на протокол 3.x: обновите прошивку\"}", "36 байт — протокол 3.x");
     clear();
     tlm_other(40, PROTO_VERSION_MAJOR, 30);
     expect_msg(1, 0, "{\"type\":\"status\",\"state\":\"connected\",\"port\":\"RS485\",\"baud\":250000,"
-                     "\"error\":\"телеметрия 40 байт, ESP32 ждёт протокол 5.x (57 байт): "
+                     "\"error\":\"телеметрия 40 байт, ESP32 ждёт протокол 5.x (от 57 байт): "
                      "кадр не той длины или версии\"}", "своя версия, но короче");
     clear();
     tlm_other(0, 0, 40);
     expect_msg(1, 0, "{\"type\":\"status\",\"state\":\"connected\",\"port\":\"RS485\",\"baud\":250000,"
-                     "\"error\":\"телеметрия 0 байт, ESP32 ждёт протокол 5.x (57 байт): "
+                     "\"error\":\"телеметрия 0 байт, ESP32 ждёт протокол 5.x (от 57 байт): "
                      "кадр не той длины или версии\"}", "пустой кадр");
 }
 
@@ -639,7 +670,7 @@ void test_worst_telemetry_fits(void) {
         memset(&t, fill[i], sizeof(t));
         t.proto_major = PROTO_VERSION_MAJOR;
         char j[WEB_BRIDGE_JSON_MAX];
-        size_t n = web_json_telemetry(&t, j, sizeof(j));
+        size_t n = web_json_telemetry(&t, sizeof(t), j, sizeof(j));
         ASSERT_EQ(1, n > 0, "кадр влез в буфер моста");
         if (n > worst) worst = n;
     }
@@ -693,6 +724,7 @@ void test_lights_from_any_tab(void) {
 int main(void) {
     test_open_gets_status_and_control();
     test_telemetry_to_all_and_replay();
+    test_telemetry_from_nano_before_5_3();
     test_link_lost_and_back();
     test_other_version();
     test_one_controller();

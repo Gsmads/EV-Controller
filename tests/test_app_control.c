@@ -36,6 +36,8 @@
 #include "../firmware/app_telemetry.h"
 #include "../firmware/hal_system.h"
 #include "../firmware/svc_current.h"
+#include "../firmware/svc_steer.h"
+#include "../firmware/hal_hx711.h"
 
 static int pass = 0, fail = 0;
 #define ASSERT_EQ(a, b, msg) do { if ((a)==(b)) pass++; else { printf("  FAIL: %s (exp=%d got=%d)\n", msg, (int)(a), (int)(b)); fail++; } } while(0)
@@ -58,6 +60,17 @@ uint8_t hal_system_reset_cause(void) { return reset_cause_mock; }
 
 static uint16_t adc[ANALOG_SIGNAL_COUNT];
 uint16_t hal_adc_read_signal(analog_signal_t s) { return s < ANALOG_SIGNAL_COUNT ? adc[s] : 0; }
+
+/* HX711 (ADR-0053): что вернёт следующий опрос */
+static uint8_t hx_next = HX711_NOT_READY;
+static int32_t hx_raw = 0;
+void    hal_hx711_init(void) {}
+uint8_t hal_hx711_take(int32_t *raw) {
+    uint8_t r = hx_next;
+    if (r == HX711_SAMPLE) *raw = hx_raw;
+    hx_next = HX711_NOT_READY;
+    return r;
+}
 uint16_t hal_adc_read(uint8_t c) { (void)c; return 0; }
 void     hal_adc_init(void) {}
 
@@ -178,6 +191,8 @@ static void power_on(uint16_t gas_adc, uint16_t brake_adc) {
     adc[ANALOG_PEDAL_BRAKE] = brake_adc;
     adc[ANALOG_CURRENT_LEFT] = 0;     /* датчиков тока нет, пока тест */
     adc[ANALOG_CURRENT_RIGHT] = 0;    /* их не подключит */
+    adc[ANALOG_STEERING_POS] = 600;   /* руль где-то посередине */
+    hx_next = HX711_NOT_READY;        /* HX711 молчит */
     enc_mode = ENC_STOPPED;           /* датчики есть, машина стоит */
     memset(enc_pulses, 0, sizeof(enc_pulses));
     pca_dead = 0;
@@ -206,6 +221,8 @@ static void boot(void) {
     svc_ramp_init();
     app_protocol_init();
     app_control_init();
+    hal_hx711_init();
+    svc_steer_init();
 }
 
 /* Период такта управления. Планировщик обещает «не чаще 10 мс», а при
@@ -848,7 +865,9 @@ static int peer_of(const telemetry_packet_t *t) {
    сдвиг любого поля — несовместимость, и ловится здесь. */
 void test_telemetry_layout(void) {
     printf("--- test_telemetry_layout ---\n");
-    ASSERT_EQ(57, (int)sizeof(telemetry_packet_t), "кадр v5 — 57 байт");
+    ASSERT_EQ(60, (int)sizeof(telemetry_packet_t), "кадр 5.3 — 60 байт");
+    ASSERT_EQ(PROTO_MAX_PAYLOAD, (int)sizeof(telemetry_packet_t), "кадр заполнен до предела протокола");
+    ASSERT_EQ(57, TLM_V5_MIN_SIZE, "кадр 5.0–5.2 — 57 байт, его приёмники тоже принимают");
     ASSERT_EQ(0,  (int)offsetof(telemetry_packet_t, proto_major), "версия — первый байт");
     ASSERT_EQ(1,  (int)offsetof(telemetry_packet_t, drive_mode), "режим");
     ASSERT_EQ(2,  (int)offsetof(telemetry_packet_t, gas_physical), "педали с 2-го");
@@ -870,7 +889,10 @@ void test_telemetry_layout(void) {
     ASSERT_EQ(50, (int)offsetof(telemetry_packet_t, pca9535_faults), "отказы PCA9535");
     ASSERT_EQ(52, (int)offsetof(telemetry_packet_t, pulses_l), "импульсы левого");
     ASSERT_EQ(54, (int)offsetof(telemetry_packet_t, pulses_r), "импульсы правого");
-    ASSERT_EQ(56, (int)offsetof(telemetry_packet_t, longest_step_ms), "самый длинный такт — последний");
+    ASSERT_EQ(56, (int)offsetof(telemetry_packet_t, longest_step_ms), "самый длинный такт — на прежнем месте");
+    ASSERT_EQ(57, (int)offsetof(telemetry_packet_t, steer_force), "усилие на руле — сразу за прежним кадром");
+    ASSERT_EQ(TLM_V5_MIN_SIZE, (int)offsetof(telemetry_packet_t, steer_force), "новые поля — за кадром 5.0");
+    ASSERT_EQ(59, (int)offsetof(telemetry_packet_t, steer_pos), "положение руля — последнее");
 }
 
 /* Только что включили, газ отпущен, рычаг в 1: каждое поле — правда о
@@ -912,6 +934,9 @@ void test_telemetry_at_power_on(void) {
               "датчиков тока нет — «нет данных», а не ноль (AUDIT T-12)");
     ASSERT_EQ(TLM_CURRENT_NO_DATA, t.current_ma_r, "и справа");
     ASSERT_TRUE(t.uptime_ms == now_ms, "uptime — время MCU");
+    ASSERT_EQ(TLM_STEER_NO_DATA, t.steer_force,
+              "HX711 молчит — «нет данных», а не ноль (ADR-0053)");
+    ASSERT_EQ(150, t.steer_pos, "положение руля: АЦП 600 / 4");
 }
 
 /* Состояние следует за машиной: газ, E-STOP, остановка, рычаг R */
@@ -955,6 +980,63 @@ void test_telemetry_follows_the_car(void) {
 
 /* Ток моторов (ADR-0043): ноль меряется на стоянке, в кадре — среднее
    за период со знаком, край канала — бит в sensors */
+/** Отсчёт HX711 прочитан задачей руля — что ушло в кадр */
+static int16_t steer_force_of(int32_t raw) {
+    hx_next = HX711_SAMPLE; hx_raw = raw;
+    svc_steer_update();
+    return tlm().steer_force;
+}
+
+/* Датчики руля (ADR-0053). Усилие — отсчёт HX711 / 256 с округлением
+   вниз: у каждого значения кадра ровно 256 отсчётов, у нуля тоже.
+   Эталоны посчитаны вручную:
+     1000 / 256 = 3,906          → 3
+     −1 / 256 = −0,0039          → −1 (вниз, не к нулю)
+     −257 / 256 = −1,0039        → −2
+     8 388 607 / 256 = 32 767,996 → 32 767
+     −8 388 352 / 256 = −32 767   → −32 767
+     −8 388 353 / 256 = −32 767,004 → −32 768 — это метка «нет данных»,
+       прижимается к −32 767; −8 388 608 (нижний край HX711) — так же.
+   Положение — АЦП / 4: 1023 → 255, 4 → 1, 3 → 0. */
+void test_telemetry_steer(void) {
+    printf("--- test_telemetry_steer ---\n");
+    power_on(10, 10);
+    settle();
+    ASSERT_EQ(0, steer_force_of(0), "ноль");
+    ASSERT_EQ(0, steer_force_of(255), "255 — ещё ноль");
+    ASSERT_EQ(1, steer_force_of(256), "256 — единица");
+    ASSERT_EQ(3, steer_force_of(1000), "1000 → 3");
+    ASSERT_EQ(-1, steer_force_of(-1), "−1 → −1: вниз, а не к нулю");
+    ASSERT_EQ(-1, steer_force_of(-256), "−256 → −1");
+    ASSERT_EQ(-2, steer_force_of(-257), "−257 → −2");
+    ASSERT_EQ(32767, steer_force_of(8388607), "верхний край HX711");
+    ASSERT_EQ(-32767, steer_force_of(-8388352), "−32 767 ровно");
+    ASSERT_EQ(-32767, steer_force_of(-8388353), "−32 768 совпало бы с меткой — прижато");
+    ASSERT_EQ(-32767, steer_force_of(-8388608), "нижний край HX711 — не метка");
+
+    /* Отсчёт стареет: 500 мс без нового — «нет данных» */
+    (void)steer_force_of(5000);
+    now_ms += SVC_STEER_STALE_MS;
+    ASSERT_EQ(19, tlm().steer_force, "500 мс — ещё последний отсчёт");
+    now_ms += 1;
+    ASSERT_EQ(TLM_STEER_NO_DATA, tlm().steer_force, "501 мс — нет данных");
+
+    /* Линия DOUT залипла — сразу «нет данных» */
+    (void)steer_force_of(5000);
+    hx_next = HX711_STUCK; svc_steer_update();
+    ASSERT_EQ(TLM_STEER_NO_DATA, tlm().steer_force, "DOUT не поднялся — нет данных");
+
+    /* Положение */
+    adc[ANALOG_STEERING_POS] = 1023; svc_steer_update();
+    ASSERT_EQ(255, tlm().steer_pos, "1023 → 255");
+    adc[ANALOG_STEERING_POS] = 4; svc_steer_update();
+    ASSERT_EQ(1, tlm().steer_pos, "4 → 1");
+    adc[ANALOG_STEERING_POS] = 3; svc_steer_update();
+    ASSERT_EQ(0, tlm().steer_pos, "3 → 0");
+    adc[ANALOG_STEERING_POS] = 512; svc_steer_update();
+    ASSERT_EQ(128, tlm().steer_pos, "512 → 128");
+}
+
 void test_telemetry_current(void) {
     printf("--- test_telemetry_current ---\n");
     power_on(10, 10);
@@ -1379,6 +1461,7 @@ int main(void) {
     test_telemetry_follows_the_car();
     test_telemetry_link_save_and_counters();
     test_telemetry_current();
+    test_telemetry_steer();
     test_bench_does_not_zero_current();
     test_telemetry_settings_source();
 

@@ -2,6 +2,7 @@
  * @file app_telemetry.cpp
  * @brief Сборка кадра телеметрии v5
  */
+#include <stddef.h>          /* offsetof */
 #include "app_telemetry.h"
 #include "app_control.h"
 #include "svc_pedals.h"
@@ -13,6 +14,7 @@
 #include "svc_link.h"
 #include "svc_mode.h"
 #include "svc_current.h"
+#include "svc_steer.h"
 #include "cfg_settings.h"
 #include "drv_pca9535.h"
 #include "hal_system.h"
@@ -20,7 +22,9 @@
 /* Значения перечислений уходят в кадр как есть, и мост разбирает их по
    таблице PROTOCOL.md. Сменилась нумерация или не влезает в своё поле —
    сборка падает здесь, а не веб показывает чужое состояние. */
-static_assert(sizeof(telemetry_packet_t) == 57, "телеметрия v5: 57 байт (PROTOCOL.md)");
+static_assert(sizeof(telemetry_packet_t) == 60, "телеметрия 5.3: 60 байт (PROTOCOL.md)");
+static_assert(offsetof(telemetry_packet_t, steer_force) == TLM_V5_MIN_SIZE,
+              "поля руля дописаны за кадром 5.0–5.2 (ADR-0053)");
 static_assert(sizeof(telemetry_packet_t) <= PROTO_MAX_PAYLOAD, "кадр не влезает в протокол");
 static_assert(SAFETY_LOCKED == 0 && SAFETY_DRIVE == 1 && SAFETY_ESTOP == 2 &&
               SAFETY_START_LOCK == 3,
@@ -86,6 +90,33 @@ static uint8_t pack_settings_source(void)
                      (uint8_t)(fixed << TLM_SETTINGS_FIXED_SHIFT));
 }
 
+/** Усилие на руле в кадр (ADR-0053): отсчёт HX711 / 256 с округлением
+    вниз — у каждого значения ровно 256 отсчётов, у нуля тоже; при
+    округлении к нулю нулю досталось бы 511. 16 бит покрывают всю шкалу
+    HX711, а шаг 256 отсчётов — около 0,1 г на датчике 1 кг и 1,2 г на
+    10 кг: для усилия на руле (сотни граммов и килограммы) это ничто.
+    «Нет данных» — метка.
+    −32768 совпало бы с меткой и прижимается к −32767: это и так край. */
+static int16_t pack_steer_force(void)
+{
+    int32_t raw;
+    if (svc_steer_force(&raw) != STEER_OK) return TLM_STEER_NO_DATA;
+    /* Деление вниз без сдвига отрицательного числа: сдвиг вправо
+       отрицательного по стандарту C++11 зависит от компилятора */
+    int32_t v = (raw >= 0) ? (raw / 256) : -((-raw + 255) / 256);
+    if (v < -32767) v = -32767;
+    if (v > 32767)  v = 32767;
+    return (int16_t)v;
+}
+
+/** Положение руля в кадр: АЦП / 4. Полный отсчёт в кадр уже не входит. */
+static uint8_t pack_steer_pos(void)
+{
+    uint16_t a = svc_steer_pos_adc();
+    if (a > 1023) a = 1023;
+    return (uint8_t)(a >> 2);
+}
+
 void app_telemetry_fill(telemetry_packet_t *t)
 {
     t->proto_major = PROTO_VERSION_MAJOR;
@@ -136,4 +167,8 @@ void app_telemetry_fill(telemetry_packet_t *t)
     t->pulses_l        = svc_speed_get_pulses(SPEED_WHEEL_LEFT);
     t->pulses_r        = svc_speed_get_pulses(SPEED_WHEEL_RIGHT);
     t->longest_step_ms = app_control_longest_step_ms();
+
+    /* Датчики руля (ADR-0053) */
+    t->steer_force = pack_steer_force();
+    t->steer_pos   = pack_steer_pos();
 }

@@ -20,6 +20,7 @@
  *
  * Задачи планировщика:
  *   10  мс (100 Гц): app_control_step — протокол, педали, супервизор, рампа, выходы
+ *   10  мс (100 Гц): датчики руля — отсчёт HX711 и АЦП положения (ADR-0053)
  *   100 мс (10 Гц):  скорость колёс + бинарная телеметрия
  *   200 мс (5 Гц):   текстовая телеметрия (Serial Monitor)
  *
@@ -46,6 +47,8 @@
 #include "svc_ramp.h"
 #include "svc_motor.h"
 #include "svc_speed.h"
+#include "svc_steer.h"
+#include "hal_hx711.h"
 #include "app_main.h"
 #include "app_debug.h"
 #include "app_protocol.h"
@@ -69,6 +72,10 @@
 /* Опрос рычага P / R / 1 / 2: позиция принимается после двух совпавших
    отсчётов, то есть за 50–100 мс (ADR-0040) */
 #define LEVER_INTERVAL_MS   50
+/* Датчики руля (ADR-0053): HX711 выдаёт 10 отсчётов в секунду, после
+   перепайки RATE — 80. Опрос каждые 10 мс забирает каждый отсчёт и в
+   быстром режиме. */
+#define STEER_INTERVAL_MS   10
 
 /* ====================================================================
  *  Задача: скорость + бинарная телеметрия (10 Гц)
@@ -123,6 +130,18 @@ static void task_lever(void)
     uint8_t bits = 0xFF;
     uint8_t ok = (drv_pca9535_read_inputs(&bits) == HAL_I2C_OK) ? 1 : 0;
     svc_mode_lever_sample(bits, ok);
+}
+
+/* ====================================================================
+ *  Задача: датчики руля (100 Гц)
+ *
+ *  Только измерение: усилие и положение идут в телеметрию, машина по
+ *  ним ничего не решает (ADR-0053).
+ * ==================================================================== */
+
+static void task_steer(void)
+{
+    svc_steer_update();
 }
 
 /* ====================================================================
@@ -184,6 +203,12 @@ void setup()
     hal_adc_bind(ANALOG_CURRENT_LEFT,   cfg->adc_ch_current_left);
     hal_adc_bind(ANALOG_STEERING_POS,   cfg->adc_ch_steering_pos);
 
+    /* Тензодатчик руля: SCK в ноль. После сброса MCU вывод висел в
+       воздухе, и HX711 мог уснуть; с нулём на SCK он просыпается, и
+       первый отсчёт приходит через время установления — около 400 мс
+       при 10 отсчётах в секунду (hal_hx711.h) */
+    hal_hx711_init();
+
     /* Расширитель портов: сначала нули в регистр выходов, потом
        направление — ни одно реле не щёлкает при настройке. Если
        микросхемы нет, вызов вернёт отказ за доли миллисекунды: ожидания
@@ -195,6 +220,7 @@ void setup()
     svc_pedals_init();
     svc_speed_init();  /* инициализирует hal_encoder ISR */
     svc_ramp_init();
+    svc_steer_init();           /* после привязки сигналов АЦП */
     app_protocol_init();
     app_protocol_set_telemetry_source(app_telemetry_fill);
     app_control_init();         /* супервизор: LOCKED до отпускания газа */
@@ -205,6 +231,7 @@ void setup()
     app_scheduler_add(task_debug,           DEBUG_INTERVAL_MS);
     app_scheduler_add(task_pca9535,         PCA9535_INTERVAL_MS);
     app_scheduler_add(task_lever,           LEVER_INTERVAL_MS);
+    app_scheduler_add(task_steer,           STEER_INTERVAL_MS);
 
 #if WATCHDOG_ENABLED
     /* Watchdog включается ПОСЛЕ всей инициализации: EEPROM, АЦП и порт

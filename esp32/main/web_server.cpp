@@ -8,6 +8,7 @@
 #include "ev_bridge.h"
 #include "wifi_mgr.h"
 #include "web_bridge.h"         /* WEB_BRIDGE_JSON_MAX, CTL_MAX_CLIENTS */
+#include "ota.h"
 
 #include "esp_http_server.h"
 #include "esp_log.h"
@@ -187,6 +188,9 @@ static esp_err_t file_get(httpd_req_t *req)
     const web_file_t *f;
     if (n == 1) f = web_file_find("/index.html", 11);
     else if (n == 5 && memcmp(uri, "/wifi", 5) == 0) f = web_file_find("/wifi.html", 10);
+    else if (n == 7 && memcmp(uri, "/lights", 7) == 0) f = web_file_find("/lights.html", 12);
+    else if (n == 7 && memcmp(uri, "/update", 7) == 0) f = web_file_find("/update.html", 12);
+    else if (n == 6 && memcmp(uri, "/drive", 6) == 0) f = web_file_find("/drive.html", 11);
     else f = web_file_find(uri, n);
     if (!f) return httpd_resp_send_err(req, HTTPD_404_NOT_FOUND, "Нет такой страницы");
     httpd_resp_set_type(req, f->mime);
@@ -605,6 +609,13 @@ void web_server_start(void)
         httpd_register_uri_handler(s_http, &u);
         u.method = HTTP_POST;
         u.handler = api_lights_post;
+        httpd_register_uri_handler(s_http, &u);
+        u.uri = "/api/ota";              /* обновление прошивки (ADR-0050) */
+        u.method = HTTP_GET;
+        u.handler = ota_http_get;
+        httpd_register_uri_handler(s_http, &u);
+        u.method = HTTP_POST;
+        u.handler = ota_http_post;
         httpd_register_uri_handler(s_http, &u);
         u.uri = "/*";                       /* последним: остальное — файлы веба */
         u.method = HTTP_GET;

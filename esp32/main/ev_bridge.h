@@ -43,7 +43,8 @@ typedef enum {
     EV_AUTH_SET_PIN,      /**< сменить PIN на new_pin */
     EV_AUTH_FORGET,       /**< забыть все доверенные устройства */
     EV_AUTH_REVOKE,       /**< отозвать одно: slot */
-    EV_AUTH_GRACE         /**< минуты после выключения без нового разрешения */
+    EV_AUTH_GRACE,        /**< минуты после выключения без нового разрешения */
+    EV_AUTH_CHECK         /**< только проверить PIN: обновление прошивки (ADR-0050) */
 } ev_auth_op_t;
 
 typedef enum {
