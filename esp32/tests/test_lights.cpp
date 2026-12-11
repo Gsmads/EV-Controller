@@ -311,6 +311,51 @@ void test_inputs_fail_keep_state(void) {
     ASSERT_EQ(0, L.raw_ok, "и это видно");
 }
 
+/* Подбор фонаря со страницы ESP32 (вопрос 1 §6): реле фары — вручную */
+void test_flashlight_tuning(void) {
+    printf("--- test_flashlight_tuning ---\n");
+    setup();
+    lights_test_relay(&L, 1, now);
+    lights_tick(&L, now);
+    ASSERT_EQ(1, relay(R_HEAD), "замкнуть — горит, хотя фара не включена");
+    ASSERT_EQ(1, L.test, "идёт подбор");
+    at(now + 1000);
+    uint32_t t0 = now;
+    lights_test_gap(&L, 500, now);
+    lights_tick(&L, now);
+    ASSERT_EQ(0, relay(R_HEAD), "разрыв — разомкнуто");
+    at(t0 + 490);
+    ASSERT_EQ(0, relay(R_HEAD), "490 мс — ещё разомкнуто");
+    at(t0 + 500);
+    ASSERT_EQ(1, relay(R_HEAD), "500 мс — замкнуто снова");
+    lights_test_relay(&L, 0, now);
+    lights_tick(&L, now);
+    ASSERT_EQ(0, relay(R_HEAD), "разомкнуть");
+    lights_test_gap(&L, 5, now);
+    ASSERT_EQ(0, L.test_gap, "разрыв короче 10 мс не принят");
+
+    /* Конец подбора: что горит, неизвестно — фара через сброс */
+    lights_head(&L, 1);
+    lights_head_mode(&L, HEAD_MAX);
+    uint32_t t1 = now;
+    lights_test_end(&L, now);
+    at(t1 + 2990);
+    ASSERT_EQ(0, relay(R_HEAD), "после подбора фара ждёт сброс фонаря");
+    at(t1 + 3000);
+    ASSERT_EQ(1, relay(R_HEAD), "через 3 с — включена");
+    ASSERT_EQ(0, L.test, "подбор кончился");
+
+    /* Забыли закончить — через 2 минуты без команд подбор кончается сам */
+    lights_head(&L, 0);
+    lights_test_relay(&L, 1, now);
+    uint32_t t2 = now;
+    at(t2 + LIGHTS_TEST_IDLE_MS - 10);
+    ASSERT_EQ(1, L.test, "1:59,99 — ещё подбор");
+    at(t2 + LIGHTS_TEST_IDLE_MS);
+    ASSERT_EQ(0, L.test, "2 минуты без команд — конец");
+    ASSERT_EQ(0, relay(R_HEAD), "фара выключена — реле разомкнуто");
+}
+
 int main(void) {
     test_cfg_check();
     test_turn_blink();
@@ -323,6 +368,7 @@ int main(void) {
     test_stop();
     test_mapping();
     test_inputs_fail_keep_state();
+    test_flashlight_tuning();
     printf("\n  Results: %d passed, %d failed\n", pass, fail);
     return fail ? 1 : 0;
 }

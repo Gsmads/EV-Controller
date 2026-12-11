@@ -271,7 +271,7 @@ void test_lights_state(void) {
     ASSERT_STR("{\"type\":\"lights\",\"head\":false,\"mode\":\"low\",\"lit\":0,\"busy\":false,"
                "\"turn\":\"left\",\"park\":true,\"parkLit\":true,\"stop\":true,\"stopWhy\":\"brake\","
                "\"stalk\":0,\"stalkKnown\":false,\"stalkError\":false,\"inputs\":5,\"inputsOk\":true,"
-               "\"relays\":26}", buf, "состояние света");
+               "\"relays\":26,\"test\":false}", buf, "состояние света");
     ASSERT_EQ(strlen(buf), n, "длина");
     ASSERT_EQ(0, web_json_lights(&l, buf, 40), "не влезло — 0, а не обрезанный JSON");
 }

@@ -19,6 +19,12 @@
  * перебивает. После включения ESP32 положение рычага применяется сразу
  * (вверх — горит правый), кроме «на себя»: оно действует только нажатием.
  *
+ * Подбор фонаря (вопрос 1 в docs/ESP32_FIRMWARE.md §6): реле фары
+ * вручную — замкнуть, разомкнуть, разрыв N мс. Пока идёт подбор, фара
+ * не слушает ни рычаг, ни телефон; после него — заново через сброс
+ * фонаря: что он показывает, ESP32 уже не знает. Две минуты без команд
+ * подбора — конец сам.
+ *
  * Какой вход и какое реле у какой функции — настройки (провода могут лечь
  * иначе, рычаг ещё не прозвонён). Модуль без часов и без I2C: входы и
  * телеметрию даёт оболочка, реле она же и переключает.
@@ -32,6 +38,7 @@
 #define LIGHTS_DEBOUNCE_MS  50u     /**< положение рычага держится столько — принято */
 #define LIGHTS_TURN_MIN     60      /**< вспышек в минуту: правила ЕЭК ООН — 60…120 */
 #define LIGHTS_TURN_MAX     120
+#define LIGHTS_TEST_IDLE_MS 120000u /**< подбор фонаря без команд — кончается сам */
 
 typedef enum { LIGHT_HEAD = 0, LIGHT_LEFT, LIGHT_RIGHT, LIGHT_STOP, LIGHT_PARK, LIGHT_FN_COUNT } light_fn_t;
 typedef enum { STALK_UP = 0, STALK_DOWN, STALK_PUSH, STALK_PULL, STALK_COUNT } stalk_pos_t;
@@ -79,6 +86,12 @@ typedef struct {
     uint8_t  estop;
     uint8_t  out;              /**< что горит: биты LIGHT_* */
     uint8_t  stop_why;         /**< stop_why_t */
+    uint8_t  test;             /**< подбор фонаря: реле фары вручную */
+    uint8_t  test_on;          /**< подбор: замкнуто */
+    uint8_t  test_gap;         /**< подбор: идёт разрыв */
+    uint32_t test_gap_since;
+    uint16_t test_gap_ms;
+    uint32_t test_last;        /**< последняя команда подбора */
 } lights_t;
 
 /** @brief Умолчания: реле 1–5 — фара, левый, правый, стоп, габариты; входы 1–4 — вверх, вниз, от себя, на себя */
@@ -117,6 +130,15 @@ void lights_turn(lights_t *l, uint8_t turn, uint32_t now_ms);
 
 /** @brief Телефон: габариты вкл/выкл */
 void lights_park(lights_t *l, uint8_t on);
+
+/** @brief Подбор фонаря: замкнуть (1) или разомкнуть (0) реле фары */
+void lights_test_relay(lights_t *l, uint8_t on, uint32_t now_ms);
+
+/** @brief Подбор фонаря: разомкнуть на ms (10…10000) и замкнуть */
+void lights_test_gap(lights_t *l, uint16_t ms, uint32_t now_ms);
+
+/** @brief Конец подбора: фара — как выбрано, через сброс фонаря */
+void lights_test_end(lights_t *l, uint32_t now_ms);
 
 /** @brief Время идёт: мигание, фонарь, реле. Частота вызова: не реже раза в 10 мс. */
 void lights_tick(lights_t *l, uint32_t now_ms);

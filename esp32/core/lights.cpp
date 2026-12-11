@@ -167,11 +167,45 @@ void lights_park(lights_t *l, uint8_t on)
     l->park = on ? 1u : 0u;
 }
 
+void lights_test_relay(lights_t *l, uint8_t on, uint32_t now_ms)
+{
+    l->test = 1;
+    l->test_on = on ? 1u : 0u;
+    l->test_gap = 0;
+    l->test_last = now_ms;
+}
+
+void lights_test_gap(lights_t *l, uint16_t ms, uint32_t now_ms)
+{
+    if (ms < 10 || ms > 10000) return;
+    l->test = 1;
+    l->test_gap = 1;
+    l->test_gap_since = now_ms;
+    l->test_gap_ms = ms;
+    l->test_last = now_ms;
+}
+
+void lights_test_end(lights_t *l, uint32_t now_ms)
+{
+    if (!l->test) return;
+    l->test = 0;
+    l->test_gap = 0;
+    /* Что фонарь показывает после ручных разрывов, ESP32 не знает: заново */
+    flashlight_init(&l->head, &l->cfg.flash, now_ms);
+}
+
 void lights_tick(lights_t *l, uint32_t now_ms)
 {
+    if (l->test && (uint32_t)(now_ms - l->test_last) >= LIGHTS_TEST_IDLE_MS) lights_test_end(l, now_ms);
+    if (l->test && l->test_gap && (uint32_t)(now_ms - l->test_gap_since) >= l->test_gap_ms) {
+        l->test_gap = 0;                 /* разрыв кончился — замкнуть */
+        l->test_on = 1;
+    }
+
     /* Фара */
     flashlight_set(&l->head, l->head_on ? l->cfg.head_closures[l->head_mode] : 0u);
     flashlight_tick(&l->head, now_ms);
+    uint8_t head_relay = l->test ? (uint8_t)(l->test_on && !l->test_gap) : flashlight_relay(&l->head);
 
     /* Поворотники: период 60000 / частота, горит первую половину */
     uint32_t period = 60000u / (l->cfg.turn_per_min ? l->cfg.turn_per_min : 90u);
@@ -185,7 +219,7 @@ void lights_tick(lights_t *l, uint32_t now_ms)
     uint8_t stop = (l->stop_why == STOP_UNKNOWN) ? l->cfg.stop_unknown : (l->stop_why != STOP_NONE);
 
     uint8_t out = 0;
-    if (flashlight_relay(&l->head)) out |= 1u << LIGHT_HEAD;
+    if (head_relay) out |= 1u << LIGHT_HEAD;
     if (flash && (l->turn == TURN_LEFT || l->turn == TURN_HAZARD)) out |= 1u << LIGHT_LEFT;
     if (flash && (l->turn == TURN_RIGHT || l->turn == TURN_HAZARD)) out |= 1u << LIGHT_RIGHT;
     if (stop) out |= 1u << LIGHT_STOP;

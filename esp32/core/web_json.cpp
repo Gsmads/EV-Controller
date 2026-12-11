@@ -279,6 +279,7 @@ size_t web_json_lights(const lights_t *l, char *out, size_t cap)
     jw_int(&w, "inputs", l->raw);
     jw_bool(&w, "inputsOk", l->raw_ok);
     jw_int(&w, "relays", lights_relays(l));
+    jw_bool(&w, "test", l->test);
     return jw_end(&w);
 }
 

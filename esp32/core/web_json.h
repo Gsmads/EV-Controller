@@ -103,7 +103,7 @@ size_t web_json_status(uint8_t connected, const char *port, uint32_t baud,
  * parkLit — горят; stop и stopWhy ("none", "brake", "estop", "unknown");
  * stalk — положения рычага битами (вверх, вниз, от себя, на себя),
  * stalkKnown, stalkError; inputs — входы KC868 битами, inputsOk; relays —
- * реле битами в этот миг.
+ * реле битами в этот миг; test — идёт подбор фонаря.
  */
 size_t web_json_lights(const lights_t *l, char *out, size_t cap);
 
