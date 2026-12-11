@@ -65,6 +65,7 @@ tools/gui/
             ├── pedals.js          ← Слайдеры с плавным decay при отпускании
             ├── modes.js           ← Кнопки выбора режима
             ├── estop.js           ← Кнопки RELEASE и E-STOP
+            ├── steer.js           ← Датчики руля: усилие HX711, ноль, график 10 с, положение (ADR-0053)
             └── panels.js          ← Левая колонка: sources, inputs, lights, stats
 ```
 

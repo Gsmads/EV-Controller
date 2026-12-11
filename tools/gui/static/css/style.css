@@ -220,6 +220,15 @@ button.light-cell:disabled { cursor: default; opacity: 0.5; }
 .lights-note { grid-column: span 2; padding: 6px 8px; font-size: 10px; color: var(--text-dim); background: var(--bg-base); }
 .lights-note a { color: var(--accent-current); }
 
+/* Руль (ADR-0053): график усилия и полоса положения */
+.steer-tare { display: flex; gap: 8px; padding: 4px 0; }
+.steer-tare .tab { padding: 2px 0; font-size: 11px; }
+.steer-tare .tab:disabled { opacity: 0.4; cursor: default; }
+.steer-spark { display: block; width: 100%; height: 48px; margin: 4px 0; background: var(--bg-base); }
+.steer-bar { height: 6px; background: var(--bg-base); margin: 2px 0 6px; }
+.steer-bar-fill { height: 100%; width: 0; background: var(--accent-target); }
+.steer-note { font-size: 10px; color: var(--text-dim); padding: 2px 0; }
+
 /* Stats */
 .stat-row {
   display: flex; justify-content: space-between; align-items: baseline;

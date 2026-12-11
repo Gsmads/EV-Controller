@@ -14,6 +14,7 @@ import { EStopWidget }        from './widgets/estop.js';
 import { BenchWidget }        from './widgets/bench.js';
 import { DiagWidget }         from './widgets/diag.js';
 import { SettingsWidget }     from './widgets/settings.js';
+import { SteeringWidget }     from './widgets/steer.js';
 import {
   SourceIndicatorWidget,
   ExternalInputsWidget,
@@ -62,6 +63,7 @@ mount('Sources', 'source',  (c) => new SourceIndicatorWidget(c, store));
 mount('Inputs',  'inputs',  (c) => new ExternalInputsWidget(c, store));
 mount('Lights',  'lights',  (c) => new LightsWidget(c, protocol, transport));
 mount('Comm',    'comm',    (c) => new CommStatsWidget(c, store));
+mount('Steer',   'steer',   (c) => new SteeringWidget(c, store));
 mount('Diag',    'diag',    (c) => new DiagWidget(c, store));
 mount('Settings', 'settings', (c) => new SettingsWidget(c, store, protocol, transport));
 mount('Battery', 'battery', (c) => new BatteryWidget(c, store));
