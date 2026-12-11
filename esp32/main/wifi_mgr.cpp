@@ -23,6 +23,7 @@
 static const char *TAG = "wifi";
 
 #define NVS_NS       "wifi"
+#define HOSTNAME     "ev-car"   /* имя для DHCP: многие роутеры открывают http://ev-car */
 #define BIT_STARTED  (1u << 0)
 #define BIT_GOT_IP   (1u << 1)
 #define BIT_FAILED   (1u << 2)
@@ -261,6 +262,8 @@ void wifi_mgr_start(void)
     ESP_ERROR_CHECK(esp_event_loop_create_default());
     s_sta_if = esp_netif_create_default_wifi_sta();
     s_ap_if = esp_netif_create_default_wifi_ap();
+    /* Имя уходит роутеру в запросе DHCP — до первого подключения */
+    esp_netif_set_hostname(s_sta_if, HOSTNAME);
     wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
     ESP_ERROR_CHECK(esp_wifi_init(&cfg));
     esp_wifi_set_storage(WIFI_STORAGE_RAM);   /* список сетей храним сами */
@@ -268,8 +271,8 @@ void wifi_mgr_start(void)
     esp_event_handler_instance_register(IP_EVENT, IP_EVENT_STA_GOT_IP, on_event, NULL, NULL);
 
     /* Пароль печатается при каждом запуске: без него к машине не подключиться */
-    ESP_LOGI(TAG, "Точка доступа машины: «%s», пароль «%s»; сохранённых сетей: %d",
-             s_ap_ssid, s_ap_pass, s_saved_n);
+    ESP_LOGI(TAG, "Точка доступа машины: «%s», пароль «%s»; сохранённых сетей: %d; имя в домашней сети — %s",
+             s_ap_ssid, s_ap_pass, s_saved_n, HOSTNAME);
     xTaskCreate(wifi_task, "wifi_mgr", 4096, NULL, 3, NULL);
 }
 
