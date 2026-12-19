@@ -1,6 +1,7 @@
 # Оболочка вокруг ядра: UART к Nano, задача моста, WiFi, веб и WebSocket,
 # разрешение запуска: PIN во флеше, часы DS1307 на I2C (ADR-0048);
-# свет: входы и реле KC868 на I2C, настройки во флеше (ADR-0049).
+# свет: входы и реле KC868 на I2C, настройки во флеше (ADR-0049);
+# круглый дисплей GC9A01 на LVGL, шрифты — готовые массивы (ADR-0054).
 idf_component_register(
     SRCS "main.cpp"
          "ev_bridge.cpp"
@@ -14,6 +15,15 @@ idf_component_register(
          "kc868_io.cpp"
          "lights_store.cpp"
          "ota.cpp"
+         "display.cpp"
+         "fonts/ev_font_speed74.c"
+         "fonts/ev_font_frac36.c"
+         "fonts/ev_font_big46.c"
+         "fonts/ev_font_title22.c"
+         "fonts/ev_font_gear17.c"
+         "fonts/ev_font_chip14.c"
+         "fonts/ev_font_text14.c"
+         "fonts/ev_font_small12.c"
     INCLUDE_DIRS ".")
 
 # Веб вшивается в прошивку: tools/gui/static (тот же, что раздаёт мост)

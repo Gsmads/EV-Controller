@@ -12,6 +12,7 @@
 #include <stdint.h>
 #include "start_auth.h"
 #include "lights.h"
+#include "dash.h"
 
 /** @brief Создать очередь и задачу моста, включить UART к Nano */
 void ev_bridge_start(void);
@@ -33,6 +34,14 @@ int ev_bridge_client_text(uint8_t client, const char *text, size_t len);
 
 /** @brief Машина едет: свежая телеметрия, и в ней нет признака стоянки */
 int ev_bridge_moving(void);
+
+/**
+ * @brief Снимок для дисплея (ADR-0054): связь, телеметрия, свет, телефон
+ *
+ * Задача моста обновляет снимок каждый оборот (не реже раза в 10 мс), задача
+ * дисплея забирает копию. Поля WiFi (wifi, ip) мост не заполняет.
+ */
+void ev_bridge_dash(dash_input_t *out);
 
 /* ---- Разрешение запуска со страницы /wifi (ADR-0048) ----
    Хранилище PIN и меток живёт в задаче моста, как и всё ядро: страница

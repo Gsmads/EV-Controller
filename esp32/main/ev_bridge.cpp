@@ -52,6 +52,10 @@ static web_bridge_t  s_bridge;        /* только задача моста т
 static volatile int  s_moving;
 static volatile uint32_t s_dropped;   /* событий, не влезших в очередь */
 
+/* Снимок для дисплея (ADR-0054): пишет задача моста, читает задача дисплея */
+static portMUX_TYPE  s_dash_mux = portMUX_INITIALIZER_UNLOCKED;
+static dash_input_t  s_dash;
+
 /* Запросы страниц (/wifi, /lights) к задаче моста: по одному, с ответом */
 static StaticSemaphore_t s_req_lock_buf, s_req_done_buf;
 static SemaphoreHandle_t s_req_lock;    /* запросы — по одному */
@@ -135,6 +139,39 @@ int ev_bridge_client_text(uint8_t client, const char *text, size_t len)
 }
 
 int ev_bridge_moving(void) { return s_moving; }
+
+void ev_bridge_dash(dash_input_t *out)
+{
+    taskENTER_CRITICAL(&s_dash_mux);
+    *out = s_dash;
+    taskEXIT_CRITICAL(&s_dash_mux);
+}
+
+/** Собрать снимок для дисплея из ядра моста и света */
+static void dash_publish(void)
+{
+    dash_input_t d;
+    memset(&d, 0, sizeof(d));
+    d.link = nano_link_state(&s_bridge.link);
+    d.tlm = nano_link_telemetry_state(&s_bridge.link);
+    d.tlm_major = nano_link_telemetry_major(&s_bridge.link);
+    const telemetry_packet_t *t = nano_link_telemetry(&s_bridge.link);
+    if (t) {
+        d.drive_mode = t->drive_mode;
+        d.state = t->state;
+        d.lever_link = t->lever_link;
+        d.sensors = t->sensors;
+        d.faults = t->faults;
+        d.speed_kmh_x10 = t->speed_kmh_x10;
+        d.gas_effective = t->gas_effective;
+    }
+    d.lamps = s_lights.out;
+    d.head_on = s_lights.head_on;
+    d.remote = s_bridge.link.remote;
+    taskENTER_CRITICAL(&s_dash_mux);
+    s_dash = d;
+    taskEXIT_CRITICAL(&s_dash_mux);
+}
 
 static void update_moving(void)
 {
@@ -362,6 +399,7 @@ static void bridge_task(void *arg)
         }
         rtc_mark(t);
         lights_step(t);
+        dash_publish();
         if ((uint32_t)(t - last_log) >= LOG_EVERY_MS) {
             last_log = t;
             log_summary();
