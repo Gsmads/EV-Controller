@@ -21,6 +21,10 @@ const CMD_SET_PARAM = 0x10, CMD_SAVE = 0x11, CMD_RESET = 0x12;
 const FLAG_READONLY = 0x01, FLAG_ALLOW_FF = 0x02, FLAG_STOP_ONLY = 0x08, FLAG_UNUSED = 0x10;
 const TYPE_SIZE = { 0: 1, 1: 2, 2: 2 };          // param_type_t: U8, U16, I16
 const REPLY_TIMEOUT_MS = 600;
+// Настройки живут в Nano: без связи с ней читать не у кого (ESP32 и мост
+// только пересылают запрос). Раньше вкладка всё равно спрашивала и через
+// секунды писала «нет ответа на поле 0» — непонятно почему.
+const NO_LINK_TEXT = 'нет связи с Nano: настройки хранятся в ней — прочитаю, как только связь появится';
 const RETRIES = 3;
 
 /** Группа по старшему байту id; у профилей — по режиму из имени */
@@ -100,11 +104,28 @@ export class SettingsWidget {
     this.rowNote = new Map();     // index → текст под полем (отказ, «записано»)
     this.dirty = false;           // есть записанное, но не сохранённое в EEPROM
     this.status = 'не прочитано';
+    this.wantRead = false;        // чтение ждёт связи с Nano
     this._build();
     transport.addEventListener('message', (e) => this._onMessage(e.detail));
     // Первое открытие вкладки — прочитать всё
     window.addEventListener('view', (e) => {
       if (e.detail === 'settings' && this.count === null && !this.waiting) this.readAll();
+    });
+    // Связь появилась, а чтение её ждало, — читаем; пропала посреди чтения —
+    // ждём снова, а не копим «нет ответа»
+    this.linked = store.getConnection().connected;
+    store.subscribe(() => {
+      const linked = store.getConnection().connected;
+      if (linked === this.linked) return;
+      this.linked = linked;
+      if (linked && this.wantRead) this.readAll();
+      else if (!linked && this.waiting) {
+        clearTimeout(this.waiting.timer);
+        this.waiting = null;
+        this.wantRead = true;
+        this.status = NO_LINK_TEXT;
+        this._renderStatus();
+      }
     });
   }
 
@@ -140,6 +161,13 @@ export class SettingsWidget {
     this.params.clear();
     this.count = null;
     this.rowNote.clear();
+    if (!this.store.getConnection().connected) {
+      this.wantRead = true;
+      this.status = NO_LINK_TEXT;
+      this._render();
+      return;
+    }
+    this.wantRead = false;
     this.status = 'читаю…';
     this._request(0);
     this._render();
@@ -149,7 +177,14 @@ export class SettingsWidget {
     clearTimeout(this.waiting?.timer);
     const timer = setTimeout(() => {
       if (tries + 1 < RETRIES) this._request(index, tries + 1);
-      else { this.waiting = null; this.status = `нет ответа на поле ${index}`; this._renderStatus(); }
+      else {
+        // Связь с Nano есть (телеметрия идёт), а на запрос она молчит: команды
+        // до неё не доходят. Строка «Пульт» в «Диагностике» это подтвердит
+        this.waiting = null;
+        this.status = `нет ответа на поле ${index}: Nano не слышит команды — ` +
+                      'смотрите строку «Пульт» в блоке «Диагностика»';
+        this._renderStatus();
+      }
     }, REPLY_TIMEOUT_MS);
     this.waiting = { index, tries, timer };
     this.protocol.getParam(index);
