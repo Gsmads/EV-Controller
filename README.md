@@ -517,7 +517,7 @@ python server.py                    # ищет порт сам; или --port CO
 Нужны `g++`, `make` и Python 3 (сверка с мостом), больше ничего:
 
 ```bash
-cd tests && make run           # прошивка Nano: 1469 проверок, ~5 секунд
+cd tests && make run           # прошивка Nano: 1476 проверок, ~5 секунд
 cd esp32/tests && make run     # ядро ESP32: 957 проверок и сверка JSON с мостом
 ```
 
