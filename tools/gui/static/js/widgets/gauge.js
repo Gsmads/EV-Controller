@@ -2,7 +2,8 @@
  * gauge.js — центральный циферблат с двумя дугами
  *
  * Внешняя толстая АМБЕР-дуга = текущая скорость (км/ч, от энкодеров).
- *   До MVP-2 без энкодеров будет 0 — это нормально, дуга останется пустой.
+ *   Скорость неизвестна (оба колеса без данных или кадр устарел) — в центре
+ *   «—» и дуга пустая, а не измеренный ноль (AUDIT W-13).
  *
  * Внутренняя тонкая ГОЛУБАЯ дуга = текущий PWM.
  *
@@ -13,7 +14,10 @@
  *
  * Центральная цифра переключается PWM ↔ SPEED.
  * Под цифрой — мелкие индикаторы L/R для двух колёс (RPM или PWM раздельно).
+ * Режим — из телеметрии, как у кнопок режимов (AUDIT W-14).
  */
+
+import { DRIVE_MODE_NAMES, speedKnown, wheelKnown } from '../protocol.js';
 
 // 270° дуга от 135° до 405°. Длина = 2π × r × 0.75
 const ARC_LEN_OUTER = 754;  // r=160 → 2π·160·0.75 ≈ 754
@@ -65,7 +69,7 @@ export class GaugeWidget {
             <span class="gauge-value" data-value>0</span>
           </div>
           <div class="gauge-unit" data-unit>KM / H</div>
-          <div class="gauge-mode" data-mode>ECO</div>
+          <div class="gauge-mode" data-mode>—</div>
           <div class="gauge-wheels">
             <span class="wheel-l">L <span class="mono" data-wheel-l>0</span></span>
             <span class="wheel-r">R <span class="mono" data-wheel-r>0</span></span>
@@ -163,8 +167,12 @@ export class GaugeWidget {
     const t = this.store.getTelemetry();
     const ui = this.store.getUi();
 
+    // Неизвестное — «—» и пустая дуга, а не ноль и не последнее число
+    const known = speedKnown(t);
+    const fresh = !!t.fresh;
+
     // Speed внешняя дуга, %% от MAX_SPEED
-    const speedKmh = t.speedKmhX10 / 10;
+    const speedKmh = known ? t.speedKmhX10 / 10 : 0;
     const speedPct = Math.min(100, (speedKmh / MAX_SPEED_KMH) * 100);
     this.$arcSpeed.setAttribute(
       'stroke-dashoffset',
@@ -172,7 +180,7 @@ export class GaugeWidget {
     );
 
     // PWM внутренняя дуга
-    const pwmPct = Math.min(100, (t.currentPwm / MAX_PWM) * 100);
+    const pwmPct = fresh ? Math.min(100, (t.currentPwm / MAX_PWM) * 100) : 0;
     this.$arcPwm.setAttribute(
       'stroke-dashoffset',
       ARC_LEN_INNER - (ARC_LEN_INNER * pwmPct / 100)
@@ -180,25 +188,26 @@ export class GaugeWidget {
 
     // Центральное значение
     if (ui.gaugeMode === 'speed') {
-      this.$value.textContent = speedKmh.toFixed(1);
+      this.$value.textContent = known ? speedKmh.toFixed(1) : '—';
       this.$unit.textContent = 'KM / H';
     } else {
-      this.$value.textContent = String(Math.round(t.currentPwm));
+      this.$value.textContent = fresh ? String(Math.round(t.currentPwm)) : '—';
       this.$unit.textContent = 'PWM ‰';
     }
 
-    // Режим
-    this.$mode.textContent = ui.activeMode || 'ECO';
+    // Режим — из телеметрии; кадр устарел — неизвестен
+    this.$mode.textContent = fresh ? (DRIVE_MODE_NAMES[t.driveMode] ?? '?') : '—';
 
     // L/R значения под цифрой
     if (ui.gaugeMode === 'speed') {
-      this.$wheelL.textContent = t.speedRpmL;
-      this.$wheelR.textContent = t.speedRpmR;
+      this.$wheelL.textContent = wheelKnown(t, 'L') ? t.speedRpmL : '—';
+      this.$wheelR.textContent = wheelKnown(t, 'R') ? t.speedRpmR : '—';
     } else {
       // В режиме PWM пока показываем общий PWM (одинаковый для обоих колёс
       // до MVP-8 с электронным дифференциалом)
-      this.$wheelL.textContent = Math.round(t.currentPwm);
-      this.$wheelR.textContent = Math.round(t.currentPwm);
+      const pwm = fresh ? Math.round(t.currentPwm) : '—';
+      this.$wheelL.textContent = pwm;
+      this.$wheelR.textContent = pwm;
     }
   }
 

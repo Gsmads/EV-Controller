@@ -179,6 +179,22 @@ export const DRIVE_MODE = {
   FAILSAFE:  8,
 };
 
+// Состояние колеса в телеметрии (speed_state_t, svc_speed.h): 0 — данных не
+// было, 1 — стоит, 2 — едет. У колеса без данных Nano шлёт скорость 0 —
+// «стоим или датчика нет, различить нельзя».
+export const WHEEL_NO_DATA = 0;
+
+/** Колесо 'L' или 'R' давало измерения, и кадр свежий */
+export function wheelKnown(t, side) {
+  return !!t.fresh && (side === 'L' ? t.wheelStateL : t.wheelStateR) !== WHEEL_NO_DATA;
+}
+
+/** Скорость известна: кадр свежий и хоть одно колесо давало измерения.
+    Иначе показывать «—», а не ноль (CLAUDE.md §7, AUDIT W-13) */
+export function speedKnown(t) {
+  return wheelKnown(t, 'L') || wheelKnown(t, 'R');
+}
+
 export const DRIVE_MODE_NAMES = {
   0: 'LOCKED',
   1: 'NEUTRAL',
