@@ -15,7 +15,7 @@ CORE     := ../core
 FW       := ../../firmware
 INC      := -I$(CORE) -I$(FW)
 
-TESTS := test_nano_frame test_nano_link test_ctl_arbiter test_web_json test_web_bridge test_start_auth test_ds1307 test_flashlight test_lights
+TESTS := test_nano_frame test_nano_link test_ctl_arbiter test_web_json test_web_bridge test_start_auth test_ds1307 test_flashlight test_lights test_dash
 
 .PHONY: all run clean
 
@@ -43,6 +43,9 @@ test_flashlight: test_flashlight.cpp $(CORE)/flashlight.cpp
 	$(CXX) $(CXXFLAGS) $(INC) -o $@ $^
 
 test_lights: test_lights.cpp $(CORE)/lights.cpp $(CORE)/flashlight.cpp
+	$(CXX) $(CXXFLAGS) $(INC) -o $@ $^
+
+test_dash: test_dash.cpp $(CORE)/dash.cpp
 	$(CXX) $(CXXFLAGS) $(INC) -o $@ $^
 
 test_web_bridge: test_web_bridge.cpp $(CORE)/web_bridge.cpp $(CORE)/web_json.cpp $(CORE)/nano_link.cpp $(CORE)/start_auth.cpp \
