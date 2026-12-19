@@ -316,6 +316,18 @@ static void put_raw(char *out, size_t cap, size_t *n, const char *s)
     out[*n] = 0;
 }
 
+int wifi_mgr_addr(char *ip, size_t cap)
+{
+    if (cap == 0) return 0;
+    ip[0] = 0;
+    int mode = s_mode;
+    esp_netif_ip_info_t info;
+    esp_netif_t *nif = (mode == MODE_AP) ? s_ap_if : s_sta_if;
+    if (mode != MODE_NONE && nif && esp_netif_get_ip_info(nif, &info) == ESP_OK && info.ip.addr)
+        snprintf(ip, cap, IPSTR, IP2STR(&info.ip));
+    return mode == MODE_STA ? 1 : mode == MODE_AP ? 2 : 0;
+}
+
 size_t wifi_mgr_status_json(char *out, size_t cap)
 {
     if (cap == 0) return 0;

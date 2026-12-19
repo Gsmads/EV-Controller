@@ -27,6 +27,14 @@ void wifi_mgr_start(void);
 /** @brief Состояние для страницы /wifi: JSON с режимом, адресом и сохранёнными сетями */
 size_t wifi_mgr_status_json(char *out, size_t cap);
 
+/**
+ * @brief Режим и адрес — для дисплея (ADR-0054)
+ * @param ip  Адрес «192.168.4.1»; нет адреса — пустая строка
+ * @param cap Размер ip: хватает 16
+ * @return 0 — сети нет, 1 — домашняя сеть, 2 — своя точка доступа
+ */
+int wifi_mgr_addr(char *ip, size_t cap);
+
 /** @brief Запомнить сеть первой в списке; применится после перезапуска */
 esp_err_t wifi_mgr_save_network(const char *ssid, const char *pass);
 

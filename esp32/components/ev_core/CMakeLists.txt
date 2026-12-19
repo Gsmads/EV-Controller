@@ -10,6 +10,7 @@ idf_component_register(
          "../../core/ds1307.cpp"
          "../../core/flashlight.cpp"
          "../../core/lights.cpp"
+         "../../core/dash.cpp"
          "../../../firmware/util_cobs.cpp"
          "../../../firmware/util_crc.cpp"
     INCLUDE_DIRS "../../core" "../../../firmware")

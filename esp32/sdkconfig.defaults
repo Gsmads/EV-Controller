@@ -21,3 +21,11 @@ CONFIG_HTTPD_MAX_REQ_HDR_LEN=1024
 # Два сервера (веб на 80, WebSocket на 8765): 4 + 6 соединений и по два
 # служебных сокета у каждого
 CONFIG_LWIP_MAX_SOCKETS=16
+
+# Дисплей (ADR-0054): LVGL 9 берёт память у кучи ESP-IDF, а не держит свой
+# запас 64 КБ в ОЗУ с самого включения; примеры LVGL не собираются
+CONFIG_LV_COLOR_DEPTH_16=y
+CONFIG_LV_USE_CLIB_MALLOC=y
+CONFIG_LV_USE_CLIB_STRING=y
+CONFIG_LV_USE_CLIB_SPRINTF=y
+# CONFIG_LV_BUILD_EXAMPLES is not set
