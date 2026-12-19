@@ -9,7 +9,7 @@ import { createCore } from './core.js';
 import { EStopWidget } from './widgets/estop.js';
 import { JoystickWidget } from './widgets/joystick.js';
 import { KeyboardDrive, GAS_CAPS, loadGasCap, saveGasCap } from './drive_input.js';
-import { LEVER_NAMES } from './protocol.js';
+import { LEVER_NAMES, speedKnown } from './protocol.js';
 
 const { store, transport, protocol } = createCore();
 const region = (name) => document.querySelector(`[data-region="${name}"]`);
@@ -58,7 +58,7 @@ function render() {
   $('[data-take]').hidden = you || !held;
   $('[data-lever]').textContent = t.fresh ? (LEVER_NAMES[t.lever] ?? '?') : '—';
   $('[data-lever]').classList.toggle('reverse', t.fresh && t.lever === 1);
-  $('[data-speed]').textContent = t.fresh ? (t.speedKmhX10 / 10).toFixed(1) : '—';
+  $('[data-speed]').textContent = speedKnown(t) ? (t.speedKmhX10 / 10).toFixed(1) : '—';   // AUDIT W-13
 }
 store.subscribe(render);
 render();
