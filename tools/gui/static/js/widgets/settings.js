@@ -82,7 +82,7 @@ const OPTIONS = {
   gas_combinator: COMBINERS, brake_combinator: COMBINERS,
   pedal_gas_curve: CURVES, pedal_brake_curve: CURVES, pedal_curve: CURVES,
   uart_tx_policy: { 0: 'выбросить кадр', 1: 'ждать места' },
-  uart_baud_code: { 0: '9600', 1: '19200', 2: '38400', 3: '57600', 4: '115200', 5: '250000', 6: '500000' },
+  uart_baud_code: { 0: '9600', 1: '19200', 2: '38400', 3: '57600', 4: '115200', 5: '250000', 6: '500000', 7: '100000' },
   motor_fwd_dir_high: { 0: 'низкий', 1: 'высокий' }, diff_enabled: { 0: 'нет', 1: 'да' },
   start_lock: { 0: 'нет', 1: 'да' },
 };
