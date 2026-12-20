@@ -40,7 +40,7 @@ static char lever_gear(uint8_t lever)
     case DASH_LEVER_R:  return 'R';
     case DASH_LEVER_F1: return '1';
     case DASH_LEVER_F2: return '2';
-    default:            return 0;      /* в пути, ошибка монтажа, не прочитан */
+    default:            return 0;      /* в пути, ошибка монтажа, не прочитан, неверная настройка */
     }
 }
 
@@ -122,6 +122,7 @@ void dash_update(dash_t *d, const dash_input_t *in, uint32_t now_ms, dash_view_t
     mode_chip(in->drive_mode, &chip, &color);
     if (lever == DASH_LEVER_MULTI) { chip = "СБОЙ РЫЧАГА"; color = DASH_COLOR_ALARM; }
     else if (lever == DASH_LEVER_UNKNOWN) { chip = "РЫЧАГ ?"; color = DASH_COLOR_WARN; }
+    else if (lever == DASH_LEVER_CONFIG) { chip = "НАСТРОЙКА РЫЧАГА"; color = DASH_COLOR_ALARM; }
     out->accent = color;
     put(out->chip, chip);
     out->chip_color = color;
