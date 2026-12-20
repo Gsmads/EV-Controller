@@ -30,7 +30,8 @@ static_assert(SAFETY_LOCKED == 0 && SAFETY_DRIVE == 1 && SAFETY_ESTOP == 2 &&
               SAFETY_START_LOCK == 3,
               "state: номера состояний супервизора закреплены протоколом");
 static_assert(LEVER_P == 0 && LEVER_R == 1 && LEVER_F1 == 2 && LEVER_F2 == 3 &&
-              LEVER_NONE == 4 && LEVER_MULTI == 5 && LEVER_UNKNOWN == 6,
+              LEVER_NONE == 4 && LEVER_MULTI == 5 && LEVER_UNKNOWN == 6 &&
+              LEVER_CONFIG == 7,
               "lever_link: номера положений рычага закреплены протоколом");
 static_assert(LINK_PEER_NEVER == 0 && LINK_PEER_ALIVE == 1 && LINK_PEER_LOST == 2,
               "lever_link: номера состояний пульта закреплены протоколом");

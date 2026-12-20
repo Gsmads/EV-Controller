@@ -262,6 +262,20 @@ static const param_rom_t UTIL_ROM scalar_params[] = {
        это как переключить позицию рычага --- */
     { { 0x0D01, S(lever_f1_profile), PARAM_U8, PARAM_FLAG_NONE, DRIVE_MODE_ECO, DRIVE_MODE_SPORT }, "lever_f1_profile" },
     { { 0x0D02, S(lever_f2_profile), PARAM_U8, PARAM_FLAG_NONE, DRIVE_MODE_ECO, DRIVE_MODE_SPORT }, "lever_f2_profile" },
+    /* Входы рычага и их полярность (v12), ADR-0057. Номер — бит порта 1
+       PCA9535, 0xFF — положение не назначено. Связку (два положения на
+       одном входе, разная полярность) здесь не проверяем: поля меняются по
+       одному и в любом порядке, а промежуточная связка неизбежно бывает
+       неверной. Её проверяет svc_mode при каждом чтении и держит рычаг в P
+       (LEVER_CONFIG). Менять — только на стоянке: на ходу перестановка
+       входов — то же, что дёрнуть рычаг. */
+    { { 0x0D03, S(din_lever_p),  PARAM_U8, STOP_ONLY | PARAM_FLAG_ALLOW_FF, 0, DIN_COUNT - 1 }, "din_lever_p" },
+    { { 0x0D04, S(din_lever_r),  PARAM_U8, STOP_ONLY | PARAM_FLAG_ALLOW_FF, 0, DIN_COUNT - 1 }, "din_lever_r" },
+    { { 0x0D05, S(din_lever_f1), PARAM_U8, STOP_ONLY | PARAM_FLAG_ALLOW_FF, 0, DIN_COUNT - 1 }, "din_lever_f1" },
+    { { 0x0D06, S(din_lever_f2), PARAM_U8, STOP_ONLY | PARAM_FLAG_ALLOW_FF, 0, DIN_COUNT - 1 }, "din_lever_f2" },
+    /* Бит N = 1 — вход N включён единицей. Маска на все восемь входов,
+       поэтому любое значение байта допустимо. */
+    { { 0x0D07, S(din_active_high), PARAM_U8, STOP_ONLY, 0, 255 }, "din_active_high" },
 };
 
 #define SCALAR_PARAM_COUNT ((uint8_t)(sizeof(scalar_params) / sizeof(scalar_params[0])))

@@ -252,6 +252,15 @@ static void fill_defaults(settings_t *s)
     /* --- Фильтр дребезга энкодера (v9), ADR-0045 --- */
     s->encoder_min_period_us  = ENCODER_MIN_PERIOD_US;
     s->start_lock             = 0;      /* ADR-0048: включает владелец, когда пульт проверен */
+
+    /* --- Входы рычага (v12), ADR-0057: раскладка, которая была зашита
+       в cfg_board.h до v12; все входы включаются нулём (подтяжка к плюсу,
+       замыкание на минус) --- */
+    s->din_lever_p     = PANEL_BIT_P;
+    s->din_lever_r     = PANEL_BIT_R;
+    s->din_lever_f1    = PANEL_BIT_F1;
+    s->din_lever_f2    = PANEL_BIT_F2;
+    s->din_active_high = 0;
 }
 
 uint8_t cfg_settings_validate_adc(const settings_t *s)
@@ -351,6 +360,7 @@ static uint16_t size_of_version(uint8_t version)
         case 8: return SETTINGS_SIZE_V8;
         case 9: return SETTINGS_SIZE_V9;
         case 10: return SETTINGS_SIZE_V10;
+        case 11: return SETTINGS_SIZE_V11;
         case SETTINGS_VERSION: return sizeof(settings_t);
         default: return 0;
     }

@@ -26,8 +26,24 @@ uint8_t hal_nvm_read_byte(uint16_t a) { return a < sizeof(nvm) ? nvm[a] : 0xFF; 
 void hal_nvm_write_byte(uint16_t a, uint8_t d) { if (a < sizeof(nvm)) nvm[a] = d; }
 uint8_t hal_nvm_ready(void) { return 1; }
 
-/** Регистр входов: выбранная позиция читается как 0 (PANEL_ACTIVE_LOW) */
+/** Регистр входов по настройкам din_* (ADR-0057): у каждого входа свой
+    уровень покоя, у выбранной позиции — уровень «включён» */
+static uint8_t cfg_port = 0;
+static uint8_t port_by_settings(lever_pos_t p) {
+    const settings_t *s = cfg_settings_get();
+    uint8_t port = (uint8_t)~s->din_active_high;          /* все входы в покое */
+    uint8_t in = DIN_NONE;
+    if (p == LEVER_P)  in = s->din_lever_p;
+    if (p == LEVER_R)  in = s->din_lever_r;
+    if (p == LEVER_F1) in = s->din_lever_f1;
+    if (p == LEVER_F2) in = s->din_lever_f2;
+    if (in < DIN_COUNT) port ^= (uint8_t)(1u << in);      /* выбранный — в уровень «включён» */
+    return port;
+}
+
+/** Регистр входов: выбранная позиция читается как 0 (умолчание — включены нулём) */
 static uint8_t port_of(lever_pos_t p) {
+    if (cfg_port) return port_by_settings(p);
     uint8_t sel = 0;
     if (p == LEVER_P)  sel = (uint8_t)(1u << PANEL_BIT_P);
     if (p == LEVER_R)  sel = (uint8_t)(1u << PANEL_BIT_R);
@@ -56,7 +72,113 @@ static void fresh(void) {
     cfg_settings_init();
     now_ms = 1000;
     rearms = 0;
+    cfg_port = 0;
     svc_mode_init();
+}
+
+/* ==== Входы рычага из настроек (ADR-0057) ==== */
+
+/* Запаяна только половина входов (DD1: H7, H8, H9 — биты 4, 3, 2).
+   Рычаг переназначен на них: P — H7, R — H8, «1» — H9, «2» не назначена. */
+void test_lever_inputs_remapped(void) {
+    printf("--- test_lever_inputs_remapped ---\n");
+    fresh();
+    settings_t *s = cfg_settings_get_mutable();
+    ASSERT_EQ(PANEL_BIT_P,  s->din_lever_p,  "умолчание P — прежний вход H9");
+    ASSERT_EQ(PANEL_BIT_R,  s->din_lever_r,  "умолчание R — прежний вход H14");
+    ASSERT_EQ(PANEL_BIT_F1, s->din_lever_f1, "умолчание «1» — H8");
+    ASSERT_EQ(PANEL_BIT_F2, s->din_lever_f2, "умолчание «2» — H7");
+    ASSERT_EQ(0, s->din_active_high, "умолчание — все входы включены нулём, как раньше");
+    s->din_lever_p = 4; s->din_lever_r = 3; s->din_lever_f1 = 2; s->din_lever_f2 = DIN_NONE;
+    cfg_port = 1;
+
+    mode_decision_t d = run(LEVER_P, 20, 1, 0);
+    ASSERT_EQ(1, d.park, "P на новом входе");
+    d = run(LEVER_F1, 20, 1, 0);
+    ASSERT_EQ(0, d.park, "«1» на новом входе — едем");
+    ASSERT_EQ(0, d.reverse, "вперёд");
+    d = run(LEVER_R, 40, 1, 0);
+    ASSERT_EQ(1, d.reverse, "R на новом входе — назад после остановки");
+    ASSERT_EQ(LEVER_R, svc_mode_lever(), "позиция R");
+
+    /* Прежний вход R (бит 5) больше ни при чём: замкнут вместе с P — всё равно P */
+    cfg_port = 0;
+    for (int i = 0; i < 20; i++) {
+        now_ms += 10;
+        if (now_ms % 50 == 0) svc_mode_lever_sample((uint8_t)~((1u << 4) | (1u << PANEL_BIT_R)), 1);
+        d = svc_mode_update(1, 0);
+    }
+    ASSERT_EQ(LEVER_P, svc_mode_lever(), "чужой вход не делает «замкнуто несколько»");
+    ASSERT_EQ(1, d.park, "и машина в P");
+
+    /* «2» не назначена: такого положения нет — рычаг в пути, через 0,3 с P */
+    cfg_port = 1;
+    d = run(LEVER_F2, 40, 1, 0);
+    ASSERT_EQ(LEVER_NONE, svc_mode_lever(), "неназначенная позиция не читается");
+    ASSERT_EQ(1, d.park, "и машина в P");
+}
+
+void test_lever_inputs_active_high(void) {
+    printf("--- test_lever_inputs_active_high ---\n");
+    fresh();
+    settings_t *s = cfg_settings_get_mutable();
+    s->din_active_high = (uint8_t)((1u << PANEL_BIT_P) | (1u << PANEL_BIT_R) |
+                                   (1u << PANEL_BIT_F1) | (1u << PANEL_BIT_F2));
+    cfg_port = 1;
+    mode_decision_t d = run(LEVER_F2, 20, 1, 0);
+    ASSERT_EQ(LEVER_F2, svc_mode_lever(), "включён единицей — позиция читается");
+    ASSERT_EQ(0, d.park, "едем");
+
+    /* Рычаг на самом деле замыкает на минус, а в настройке — «единицей»:
+       в покое все четыре читаются включёнными — «замкнуто несколько», P */
+    cfg_port = 0;
+    d = run(LEVER_NONE, 40, 1, 0);
+    ASSERT_EQ(LEVER_MULTI, svc_mode_lever(), "ошибка полярности видна");
+    ASSERT_EQ(1, d.park, "и машина стоит в P");
+}
+
+void test_lever_inputs_bad_config_is_park(void) {
+    printf("--- test_lever_inputs_bad_config_is_park ---\n");
+    settings_t *s;
+    mode_decision_t d;
+
+    /* Два положения на одном входе */
+    fresh();
+    s = cfg_settings_get_mutable();
+    s->din_lever_r = s->din_lever_f1;
+    cfg_port = 1;
+    d = run(LEVER_F1, 40, 1, 0);
+    ASSERT_EQ(LEVER_CONFIG, svc_mode_lever(), "два положения на одном входе — неверная настройка");
+    ASSERT_EQ(1, d.park, "и машина в P");
+
+    /* Разная полярность у входов R и «1»: при такой настройке рычаг в «1»
+       читался бы как R. Не читается — неверная настройка */
+    fresh();
+    s = cfg_settings_get_mutable();
+    s->din_active_high = (uint8_t)((1u << PANEL_BIT_R) | (1u << PANEL_BIT_F1));
+    cfg_port = 0;
+    d = run(LEVER_F1, 40, 1, 0);
+    ASSERT_EQ(LEVER_CONFIG, svc_mode_lever(), "разная полярность входов рычага — неверная настройка");
+    ASSERT_EQ(0, d.reverse, "и назад машина не поехала");
+    ASSERT_EQ(1, d.park, "стоит в P");
+
+    /* Полярность неназначенного входа рычагу не мешает */
+    fresh();
+    s = cfg_settings_get_mutable();
+    s->din_lever_p = DIN_NONE;
+    s->din_active_high = (uint8_t)(1u << PANEL_BIT_P);
+    cfg_port = 1;
+    d = run(LEVER_F1, 20, 1, 0);
+    ASSERT_EQ(LEVER_F1, svc_mode_lever(), "вход без положения в проверку не входит");
+
+    /* Ни одно положение не назначено */
+    fresh();
+    s = cfg_settings_get_mutable();
+    s->din_lever_p = s->din_lever_r = s->din_lever_f1 = s->din_lever_f2 = DIN_NONE;
+    d = run(LEVER_NONE, 40, 1, 0);
+    ASSERT_EQ(LEVER_CONFIG, svc_mode_lever(), "без единого входа рычага — неверная настройка");
+    ASSERT_EQ(1, d.park, "и машина в P");
+    ASSERT_EQ(7, LEVER_CONFIG, "код 7 в телеметрии");
 }
 
 void test_boot_is_park(void) {
@@ -160,6 +282,9 @@ int main(void) {
     test_forward_positions_and_profiles();
     test_transit_holds_last_position();
     test_bad_inputs_are_park();
+    test_lever_inputs_remapped();
+    test_lever_inputs_active_high();
+    test_lever_inputs_bad_config_is_park();
     test_glitch_filtered();
     test_reverse_only_through_stop();
     printf("\n=========================================\n");

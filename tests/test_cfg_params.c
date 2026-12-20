@@ -114,6 +114,40 @@ void test_enum_bounds(void) {
               "кода скорости за пределом таблицы не существует");
 }
 
+/* Входы рычага и полярность (ADR-0057): номер входа 0…7 или 0xFF — «не
+   назначен»; менять — только на стоянке. Неверную связку запись не
+   отвергает: поля меняются по одному в любом порядке, а рычаг при неверной
+   связке стоит в P (test_svc_mode). */
+void test_din_params(void) {
+    printf("--- test_din_params ---\n");
+    fresh();
+    static const struct { uint16_t id; uint16_t off; } F[] = {
+        { 0x0D03, offsetof(settings_t, din_lever_p) },
+        { 0x0D04, offsetof(settings_t, din_lever_r) },
+        { 0x0D05, offsetof(settings_t, din_lever_f1) },
+        { 0x0D06, offsetof(settings_t, din_lever_f2) },
+    };
+    for (unsigned i = 0; i < sizeof(F) / sizeof(F[0]); i++) {
+        param_desc_t d;
+        ASSERT_EQ(1, cfg_params_find_by_id(F[i].id, &d), "вход рычага описан в реестре");
+        ASSERT_EQ(F[i].off, d.offset, "по своему смещению");
+        ASSERT_EQ(1, (d.flags & PARAM_FLAG_REQUIRES_STOP) ? 1 : 0, "менять — на стоянке");
+        ASSERT_EQ(1, (d.flags & PARAM_FLAG_ALLOW_FF) ? 1 : 0, "0xFF — не назначен");
+        ASSERT_EQ(DIN_COUNT - 1, d.max, "входов восемь");
+        ASSERT_EQ(PARAM_OK, set_u8(F[i].off, 7), "вход 7 допустим");
+        ASSERT_EQ(PARAM_OK, set_u8(F[i].off, DIN_NONE), "«не назначен» допустим");
+        ASSERT_EQ(PARAM_OUT_OF_RANGE, set_u8(F[i].off, DIN_COUNT), "входа 8 нет");
+    }
+    param_desc_t m;
+    ASSERT_EQ(1, cfg_params_find_by_id(0x0D07, &m), "маска полярности описана");
+    ASSERT_EQ(offsetof(settings_t, din_active_high), m.offset, "по своему смещению");
+    ASSERT_EQ(1, (m.flags & PARAM_FLAG_REQUIRES_STOP) ? 1 : 0, "менять — на стоянке");
+    ASSERT_EQ(255, m.max, "любая маска");
+    fresh();
+    ASSERT_EQ(PARAM_OK, set_u8(offsetof(settings_t, din_lever_r), PANEL_BIT_F1),
+              "два положения на одном входе запись не отвергает (связку проверяет рычаг)");
+}
+
 void test_current_limit_bounded_by_sensor(void) {
     printf("--- test_current_limit_bounded_by_sensor ---\n");
     fresh();
@@ -661,6 +695,7 @@ int main(void) {
     test_zero_ema_alpha_rejected();
     test_adc_raw_bounds();
     test_enum_bounds();
+    test_din_params();
     test_current_limit_bounded_by_sensor();
     test_release_and_brake_floors();
     test_accel_ceiling();
