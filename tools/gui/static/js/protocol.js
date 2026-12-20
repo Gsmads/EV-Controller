@@ -253,6 +253,7 @@ export const SAFETY_STATE_NAMES = {
 export const LEVER_NAMES = {
   0: 'P', 1: 'R', 2: '1', 3: '2',
   4: 'между позициями', 5: 'замкнуто несколько — ошибка монтажа', 6: 'входы не прочитаны',
+  7: 'входы рычага настроены неверно — машина в P',
 };
 
 /** Пульт: ESP32 или мост (svc_link.h link_peer_t) */
@@ -313,19 +314,45 @@ export function describeResetCause(bits) {
 }
 
 /**
- * Входы порта 1 PCA9535 (cfg_board.h PANEL_BIT_*). Выбранная позиция
- * замыкает вход на землю: 0 — замкнут (PANEL_ACTIVE_LOW).
+ * Входы порта 1 PCA9535 на плате Nano (лист IN_OUT, cfg_board.h). DI1–DI6 —
+ * разъёмы H7, H8, H9, H11, H13, H14 (сети INPUT0_1…INPUT0_6): DI1–DI3 идут
+ * через инверторы DD1, DI4–DI6 — через DD2. Вход, замкнутый на минус,
+ * читается как 0. Биты 0 и 1 на плате не разведены. Номер в настройках
+ * din_* (ADR-0057) — это bit.
  */
 export const PANEL_INPUTS = [
-  { bit: 0, label: 'SW1_1' },
-  { bit: 1, label: 'SW1_2' },
-  { bit: 2, label: 'SW1_3 · рычаг P' },
-  { bit: 3, label: 'SW1_4 · рычаг 1' },
-  { bit: 4, label: 'SW1_5 · рычаг 2' },
-  { bit: 5, label: 'SW1_6 · рычаг R' },
-  { bit: 6, label: 'SW1_7' },
-  { bit: 7, label: 'SW1_8' },
+  { bit: 4, name: 'DI1', conn: 'H7' },
+  { bit: 3, name: 'DI2', conn: 'H8' },
+  { bit: 2, name: 'DI3', conn: 'H9' },
+  { bit: 7, name: 'DI4', conn: 'H11' },
+  { bit: 6, name: 'DI5', conn: 'H13' },
+  { bit: 5, name: 'DI6', conn: 'H14' },
+  { bit: 0, name: 'IO1_0', conn: null },
+  { bit: 1, name: 'IO1_1', conn: null },
 ];
+
+/** «Положение не назначено» в настройках din_lever_* (cfg_board.h DIN_NONE) */
+export const DIN_NONE = 255;
+
+/** Положения рычага в настройках din_lever_* и их подписи */
+export const DIN_LEVER_FIELDS = [
+  { field: 'din_lever_p', label: 'P' },
+  { field: 'din_lever_r', label: 'R' },
+  { field: 'din_lever_f1', label: '1' },
+  { field: 'din_lever_f2', label: '2' },
+];
+
+/** Умолчания прошивки (cfg_settings.cpp, ADR-0057): прежняя зашитая раскладка */
+export const DIN_DEFAULTS = {
+  din_lever_p: 2, din_lever_r: 5, din_lever_f1: 3, din_lever_f2: 4, din_active_high: 0,
+};
+
+/** «DI1 · H7» по номеру входа; неразведённый — «IO1_0 (не разведён)» */
+export function dinInputName(bit) {
+  const d = PANEL_INPUTS.find((x) => x.bit === bit);
+  if (!d) return `вход ${bit}`;
+  return d.conn ? `${d.name} · ${d.conn}` : `${d.name} (не разведён)`;
+}
 
 // Имена команд для сообщений об отказе (app_protocol.h)
 export const COMMAND_NAMES = {

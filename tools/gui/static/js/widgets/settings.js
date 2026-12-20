@@ -14,8 +14,12 @@
  * Поле с флагом «не используется» прошивка не читает (ADR-0044): оно
  * показывается серым и без кнопки записи — запись получила бы NACK
  * «не реализовано», а машина бы не изменилась.
+ *
+ * Прочитанные настройки входов din_* (ADR-0057) вкладка отдаёт в store
+ * (store.din): по ним панель «Входы» подписывает положения рычага
+ * и решает, какой уровень значит «включён».
  */
-import { DRIVE_MODE_NAMES, describeNack } from '../protocol.js';
+import { DRIVE_MODE_NAMES, describeNack, PANEL_INPUTS, DIN_NONE, dinInputName } from '../protocol.js';
 
 const CMD_SET_PARAM = 0x10, CMD_SAVE = 0x11, CMD_RESET = 0x12;
 const FLAG_READONLY = 0x01, FLAG_ALLOW_FF = 0x02, FLAG_STOP_ONLY = 0x08, FLAG_UNUSED = 0x10;
@@ -32,7 +36,17 @@ const GROUP_TITLES = {
   0x02: 'Педали', 0x03: 'Руль (PID)', 0x04: 'Ток: пороги и канал датчика', 0x05: 'Таймауты связи',
   0x06: 'Дифференциал', 0x07: 'Мотор', 0x08: 'Комбинаторы педалей',
   0x09: 'Порт UART', 0x0A: 'Каналы АЦП', 0x0B: 'Колесо и датчик скорости',
-  0x0C: 'Связь с пультом и запуск (ADR-0006, ADR-0048)', 0x0D: 'Рычаг режимов (ADR-0040)',
+  0x0C: 'Связь с пультом и запуск (ADR-0006, ADR-0048)', 0x0D: 'Рычаг режимов (ADR-0040, ADR-0057)',
+};
+
+/** Пояснение под заголовком группы */
+const GROUP_HINTS = {
+  0x0D: 'Положению рычага назначается вход DI1–DI6 — так же, как каналы АЦП. Входы и ' +
+        'полярность меняются только на стоянке. Все входы рычага — одной полярности: два ' +
+        'положения на одном входе, разная полярность или ни одного входа — машина стоит ' +
+        'в P, а рычаг показывает «входы настроены неверно». Положение без входа читается ' +
+        'как «между позициями» и через 0,3 с даёт P. После записи проверьте каждое ' +
+        'положение на панели «Входы».',
 };
 
 /** Подписи по имени поля; у профилей — по имени без режима */
@@ -70,13 +84,24 @@ const LABELS = {
   link_lost_policy: 'Пульт (ESP32) замолчал', remote_lost_policy: 'Телефон отключился от пульта',
   start_lock: 'После включения ждать разрешения пульта (без ESP32 машина не поедет)',
   lever_f1_profile: 'Позиция «1»: профиль', lever_f2_profile: 'Позиция «2»: профиль',
+  din_lever_p: 'Позиция P: вход', din_lever_r: 'Позиция R: вход',
+  din_lever_f1: 'Позиция «1»: вход', din_lever_f2: 'Позиция «2»: вход',
+  din_active_high: 'Полярность входов',
 };
 
 /** Значения перечислений по имени поля (номера — из заголовков прошивки) */
 const LINK_POLICIES = { 0: 'ничего', 1: 'снять педали из веба', 2: 'только Eco', 3: 'стоять' };
 const COMBINERS = { 0: 'больший из двух', 1: 'сумма', 2: 'UART главнее', 3: 'только педаль', 4: 'только UART' };
 const CURVES = { 0: 'линейная', 1: 'квадратичная', 2: 'S-образная', 255: 'общая' };
+// Входы порта 1 для din_lever_* (ADR-0057). Список, а не словарь: порядок
+// нужен свой — сначала DI1–DI6, потом неразведённые биты, последним
+// «не назначен», а словарь с числовыми ключами JS сортирует по числу
+const DIN_CHOICES = [
+  ...PANEL_INPUTS.map(({ bit }) => [bit, dinInputName(bit)]),
+  [DIN_NONE, 'не назначен'],
+];
 const OPTIONS = {
+  din_lever_p: DIN_CHOICES, din_lever_r: DIN_CHOICES, din_lever_f1: DIN_CHOICES, din_lever_f2: DIN_CHOICES,
   lever_f1_profile: DRIVE_MODE_NAMES, lever_f2_profile: DRIVE_MODE_NAMES,
   link_lost_policy: LINK_POLICIES, remote_lost_policy: LINK_POLICIES,
   gas_combinator: COMBINERS, brake_combinator: COMBINERS,
@@ -86,6 +111,15 @@ const OPTIONS = {
   motor_fwd_dir_high: { 0: 'низкий', 1: 'высокий' }, diff_enabled: { 0: 'нет', 1: 'да' },
   start_lock: { 0: 'нет', 1: 'да' },
 };
+
+/** Входы рычага (ADR-0057): перепутанный вход — это R вместо «1», и прошивка
+    такую ошибку распознать не может. Поэтому перед записью — напоминание */
+const DIN_CONFIRM = 'Входы рычага: перепутанный вход — это R вместо «1», прошивка такое не распознает. ' +
+                    'После записи поднимите колёса и проверьте каждое положение рычага на панели ' +
+                    '«Входы» и в «Диагностике». Записать?';
+
+/** Битовые маски по входам: флажок на каждый разведённый вход (ADR-0057) */
+const MASK_FIELDS = { din_active_high: PANEL_INPUTS.filter((d) => d.conn) };
 
 const baseName = (name) => name.includes('.') ? name.slice(name.indexOf('.') + 1) : name;
 const groupOf = (p) => (p.id >> 8) === 0x01
@@ -161,6 +195,7 @@ export class SettingsWidget {
     this.params.clear();
     this.count = null;
     this.rowNote.clear();
+    this.store.update({ din: null });     // прежние значения могли быть с другой платы
     if (!this.store.getConnection().connected) {
       this.wantRead = true;
       this.status = NO_LINK_TEXT;
@@ -194,6 +229,8 @@ export class SettingsWidget {
     if (msg.type === 'param') {
       this.params.set(msg.index, msg);
       this.count = msg.count;
+      const field = baseName(msg.name);
+      if (field.startsWith('din_')) this.store.update({ din: { [field]: msg.value } });
       if (this.waiting && msg.index === this.waiting.index) {
         clearTimeout(this.waiting.timer);
         this.waiting = null;
@@ -234,6 +271,7 @@ export class SettingsWidget {
     const input = this.$groups.querySelector(`[data-input="${index}"]`);
     const value = parseInt(input.value, 10);
     if (Number.isNaN(value)) return;
+    if (baseName(p.name).startsWith('din_') && !confirm(DIN_CONFIRM)) return;
     this.pendingWrite = { index };
     this.rowNote.set(index, 'записываю…');
     this.protocol.setParam(p.offset, value, TYPE_SIZE[p.ptype] ?? 2);
@@ -247,7 +285,8 @@ export class SettingsWidget {
   _render() {
     this._renderStatus();
     // Ввод, который человек сейчас правит, не перерисовывается
-    const focused = document.activeElement?.dataset?.input;
+    const ae = document.activeElement;
+    const focused = ae?.dataset?.input ?? ae?.dataset?.inputPart;
     const groups = new Map();
     for (const p of [...this.params.values()].sort((a, b) => a.index - b.index)) {
       if (baseName(p.name).startsWith('_')) continue;          // выравнивание структуры
@@ -271,6 +310,13 @@ export class SettingsWidget {
       h.className = 'section-title';
       h.textContent = title;
       box.appendChild(h);
+      const gid = list[0].id >> 8;
+      if (gid !== 0x01 && GROUP_HINTS[gid]) {
+        const hint = document.createElement('p');
+        hint.className = 'group-hint';
+        hint.textContent = GROUP_HINTS[gid];
+        box.appendChild(hint);
+      }
       for (const p of list) box.appendChild(this._row(p));
       this.$groups.appendChild(box);
     }
@@ -289,11 +335,22 @@ export class SettingsWidget {
                   (unused ? ' · прошивка это поле пока не читает: функции ещё нет' : '');
     row.appendChild(label);
 
-    let input;
+    let input, cell, mask;
     const opts = OPTIONS[baseName(p.name)];
-    if (opts) {
+    const bits = MASK_FIELDS[baseName(p.name)];
+    if (bits) {
+      // Маска: число пишется из скрытого поля, флажки его пересчитывают
+      input = document.createElement('input');
+      input.type = 'hidden';
+      input.value = p.value;
+      cell = document.createElement('span');
+      cell.className = 'mask-summary';
+      cell.appendChild(input);
+      cell.appendChild(document.createTextNode(''));
+      mask = this._maskBox(p, bits, input, cell, ro);
+    } else if (opts) {
       input = document.createElement('select');
-      for (const [v, text] of Object.entries(opts)) {
+      for (const [v, text] of (Array.isArray(opts) ? opts : Object.entries(opts))) {
         const n = parseInt(v, 10);
         const allowFF = (p.flags & FLAG_ALLOW_FF) !== 0 && n === 255;   // «общая кривая»
         if ((n < p.min || n > p.max) && !allowFF) continue;
@@ -314,7 +371,7 @@ export class SettingsWidget {
     }
     input.dataset.input = p.index;
     input.disabled = ro;
-    row.appendChild(input);
+    row.appendChild(cell ?? input);
 
     const tags = document.createElement('span');
     tags.className = 'tags';
@@ -331,7 +388,50 @@ export class SettingsWidget {
     note.className = 'note'; note.dataset.note = p.index;
     note.textContent = this.rowNote.get(p.index) ?? '';
     row.appendChild(note);
+    if (mask) row.appendChild(mask);
     return row;
+  }
+
+  /**
+   * Флажки маски по входам. Отмеченный вход включается единицей, остальные —
+   * нулём (замыканием на минус). Биты без флажка (неразведённые входы)
+   * сохраняются как прочитаны.
+   */
+  _maskBox(p, bits, input, cell, ro) {
+    const box = document.createElement('div');
+    box.className = 'mask';
+    const shown = bits.reduce((m, { bit }) => m | (1 << bit), 0);
+    const summary = () => {
+      const v = parseInt(input.value, 10);
+      const high = bits.filter(({ bit }) => (v >> bit) & 1).map(({ name }) => name);
+      cell.lastChild.textContent = high.length ? `единицей: ${high.join(', ')}` : 'все — нулём';
+    };
+    for (const { bit } of bits) {
+      const label = document.createElement('label');
+      const box1 = document.createElement('input');
+      box1.type = 'checkbox';
+      box1.checked = ((p.value >> bit) & 1) === 1;
+      box1.disabled = ro;
+      box1.dataset.inputPart = p.index;
+      box1.addEventListener('change', () => {
+        let v = parseInt(input.value, 10) & ~shown;
+        for (const cb of box.querySelectorAll('input[type="checkbox"]')) {
+          if (cb.checked) v |= 1 << parseInt(cb.dataset.bit, 10);
+        }
+        input.value = String(v & 0xFF);
+        summary();
+      });
+      box1.dataset.bit = bit;
+      label.appendChild(box1);
+      label.appendChild(document.createTextNode(` ${dinInputName(bit)}`));
+      box.appendChild(label);
+    }
+    const legend = document.createElement('span');
+    legend.className = 'mask-legend';
+    legend.textContent = 'отмеченный вход включается единицей, остальные — нулём (замкнут на минус — включён)';
+    box.appendChild(legend);
+    summary();
+    return box;
   }
 
   destroy() { clearTimeout(this.waiting?.timer); }
