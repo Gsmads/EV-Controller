@@ -22,6 +22,11 @@ export class HeaderWidget {
         <button class="tab active" data-view="dashboard">Панель</button>
         <button class="tab" data-view="settings">Настройки</button>
       </nav>
+      <nav class="tabs esp-links" data-esp-links hidden>
+        <a class="tab" href="/wifi" title="Сети WiFi, пароль точки доступа, PIN и доверенные устройства">WiFi и PIN</a>
+        <a class="tab" href="/lights" title="Входы и реле света, подбор фонаря">Свет</a>
+        <a class="tab" href="/update" title="Обновление прошивки ESP32 по WiFi">Обновление</a>
+      </nav>
       <div class="status-cluster">
         <span class="status-port">
           <span class="status-dot" data-conn-dot></span>
@@ -47,6 +52,7 @@ export class HeaderWidget {
     this.$controlTx = this.container.querySelector('[data-control-text]');
     this.$take      = this.container.querySelector('[data-take-control]');
     this.$take.addEventListener('click', () => this.protocol?.takeControl());
+    this._probeEsp32();
     // Вкладки: панель управления и настройки. E-STOP и педали внизу
     // видны на обеих (ADR-0042).
     this.container.querySelectorAll('[data-view]').forEach(btn => {
@@ -58,6 +64,19 @@ export class HeaderWidget {
         window.dispatchEvent(new CustomEvent('view', { detail: view }));
       });
     });
+  }
+
+  /**
+   * Страницы самой ESP32 (WiFi и PIN, свет, обновление) есть только у неё:
+   * мост на компьютере их не раздаёт. Есть ли они, говорит /api/wifi — у
+   * ESP32 это JSON, у моста 404. Без этих ссылок до страниц ESP32 можно было
+   * добраться, только зная адрес (проверка на столе 19.12.2026).
+   */
+  _probeEsp32() {
+    const links = this.container.querySelector('[data-esp-links]');
+    fetch('/api/wifi', { cache: 'no-store' })
+      .then(r => { links.hidden = !(r.ok && (r.headers.get('content-type') || '').includes('json')); })
+      .catch(() => { links.hidden = true; });
   }
 
   /**

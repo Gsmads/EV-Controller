@@ -159,11 +159,12 @@ uint8_t hal_i2c_write_reg(uint8_t a, uint8_t r, uint8_t d) { return hal_i2c_writ
 uint8_t hal_i2c_read_reg(uint8_t a, uint8_t r, uint8_t *d)  { return hal_i2c_read_buf(a, r, d, 1); }
 
 static uint8_t lvl[32], is_out[32], shreg, q595;
+static unsigned latches;              /* подъёмов защёлки 595 с начала теста */
 static uint8_t iso(uint8_t p) { return is_out[p] ? lvl[p] : 1; }
 static void edge(uint8_t p, uint8_t b, uint8_t a) {
     if (b == 0 && a == 1) {
         if (p == PIN_SPI_SCK) shreg = (uint8_t)((shreg << 1) | iso(PIN_SPI_MOSI));
-        if (p == PIN_HC595_LATCH) q595 = shreg;
+        if (p == PIN_HC595_LATCH) { q595 = shreg; latches++; }
     }
 }
 void hal_gpio_mode(uint8_t p, gpio_mode_t m) { uint8_t b = iso(p); is_out[p] = (m == GPIO_OUTPUT); edge(p, b, iso(p)); }
@@ -293,6 +294,41 @@ void test_safe_outputs_from_first_instant(void) {
     power_on(10, 10);
     ASSERT_EQ(0x00, q595, "сразу после старта в 595 безопасный шаблон, мусора нет");
     ASSERT_EQ(0, pwm_out, "ШИМ ноль");
+}
+
+/** n тактов подряд; сколько из них прошло без подъёма защёлки 595 */
+static int ticks_without_latch(int n) {
+    int missed = 0;
+    for (int i = 0; i < n; i++) {
+        unsigned before = latches;
+        ticks(1);
+        if (latches == before) missed++;
+    }
+    return missed;
+}
+
+/* Аппаратный сторож выходов (ADR-0055) держит OE# 595 включённым, а реле
+   питания — разрешёнными, только пока защёлка 595 дёргается. Сторож ждёт
+   около 100 мс, прошивка обещает импульс защёлки каждый такт (10 мс) в
+   любом состоянии. Считаем подъёмы: в покое защёлка в единице, перед
+   каждым подъёмом был спад — по нему сторож и запускается. «Писать в 595
+   только перемены» отключало бы машину через 0,1 с ровной езды — этот
+   тест такое не пропустит. */
+void test_595_latched_every_step(void) {
+    printf("--- test_595_latched_every_step ---\n");
+    power_on(10, 10);
+    ASSERT_EQ(0, ticks_without_latch(30), "блокировка старта: импульс каждый такт");
+    ASSERT_EQ(0, ticks_without_latch(30), "стоим, газ отпущен");
+    adc[ANALOG_PEDAL_GAS] = 900;
+    ASSERT_EQ(0, ticks_without_latch(200), "едем с одним и тем же шаблоном 595");
+    ASSERT_TRUE(pwm_out > 0, "и правда едем");
+    send(CMD_EMERGENCY_STOP, NULL, 0);
+    ASSERT_EQ(0, ticks_without_latch(100), "E-STOP");
+    adc[ANALOG_PEDAL_GAS] = 10;
+    set_lever(PANEL_BIT_P);
+    ASSERT_EQ(0, ticks_without_latch(100), "рычаг в P, питание моторов снято");
+    mcu_reset();
+    ASSERT_EQ(0, ticks_without_latch(30), "после сброса MCU — снова каждый такт");
 }
 
 void test_gas_held_at_power_up_does_not_drive(void) {
@@ -1429,6 +1465,7 @@ int main(void) {
     printf("=========================================\n\n");
 
     test_safe_outputs_from_first_instant();
+    test_595_latched_every_step();
     test_gas_held_at_power_up_does_not_drive();
     test_release_gas_returns_to_stop();
     test_estop_holds_against_gas();

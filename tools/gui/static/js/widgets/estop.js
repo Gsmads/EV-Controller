@@ -100,7 +100,10 @@ export class EStopWidget {
     const lockRefused = n && (n.cmd === CMD_UNLOCK || n.cmd === CMD_LOCK) &&
                         n.at >= this.lockAt && (Date.now() - n.at) < NACK_SHOW_MS;
     if (!latched && lockRefused) this._status(`Отказ: ${n.text}`, 'failed');
-    else if (!latched && startLocked && !this.pending) this._status('Запуск не разрешён', 'pending');
+    else if (!latched && startLocked && !this.pending && this.$pinForm.hidden)
+      this._status('Запуск не разрешён — нажмите «Разрешить запуск»', 'pending');
+    else if (!latched && startLocked && !this.pending)
+      this._status('Введите PIN разрешения запуска', 'pending');
     if (!startLocked) this._hidePin();     // разрешили — с этой вкладки или с другой
   }
 
@@ -139,6 +142,7 @@ export class EStopWidget {
           <input type="password" inputmode="numeric" pattern="[0-9]*" maxlength="6"
                  placeholder="PIN" autocomplete="off" aria-label="PIN разрешения запуска" data-pin>
           <div class="startpin-hint" data-pinhint></div>
+          <div class="startpin-where">PIN печатается в консоли ESP32 при запуске; сменить — страница «WiFi и PIN»</div>
           <label class="startpin-remember"><input type="checkbox" data-remember> запомнить это устройство</label>
           <div class="startpin-actions">
             <button type="submit">РАЗРЕШИТЬ</button>
