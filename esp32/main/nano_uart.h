@@ -1,16 +1,16 @@
 /**
  * @file nano_uart.h
- * @brief Линия к Nano: UART1 на колодке P6 платы KC868-A6 (ADR-0047)
+ * @brief Линия к Nano: RS232 платы KC868-A6 — SP3232 и разъём DB9 (ADR-0056)
  *
- * Пока нет полнодуплексного модуля RS485 — UART TTL через преобразователь
- * уровней 3,3 ↔ 5 В (docs/ESP32_FIRMWARE.md §2.1, HARDWARE_BRINGUP П-10).
- * Модуль RS485 потом встанет на те же выводы, этот файл не изменится.
+ * У Nano — адаптер на MAX213 (HARDWARE_BRINGUP П-14). Оба трансивера по
+ * паспорту гарантируют 120 кбит/с, отсюда 100000 бод. Прежняя временная
+ * линия UART TTL на колодке P6 (ADR-0047) больше не используется.
  */
 #pragma once
 #include <stddef.h>
 #include <stdint.h>
 
-#define NANO_UART_BAUD  250000u   /**< ADR-0015, как у прошивки Nano */
+#define NANO_UART_BAUD  100000u   /**< ADR-0056, как у прошивки Nano */
 
 /**
  * @brief Включить UART и задачу приёма

@@ -9,7 +9,7 @@ EV Controller — WebSocket Server
 
     ┌──────────────┐   USB-UART    ┌──────────┐   WebSocket   ┌─────────┐
     │  Arduino     │ ◀══════════▶  │  server  │ ◀══════════▶  │ browser │
-    │  Nano        │ 250000 baud   │  (this)  │  port 8765    │  (JS)   │
+    │  Nano        │ 100000 baud   │  (this)  │  port 8765    │  (JS)   │
     │  binary proto│               │          │  JSON proto   │         │
     └──────────────┘               └──────────┘               └─────────┘
 
@@ -26,7 +26,8 @@ EV Controller — WebSocket Server
 Запуск:
     python server.py                          # автопоиск порта
     python server.py --port /dev/ttyUSB0      # явный порт
-    python server.py --port COM3              # Windows; скорость 250000 (ADR-0015)
+    python server.py --port COM3              # Windows; скорость 100000 (ADR-0056)
+    python server.py --baud 250000            # плата со старой прошивкой (до ADR-0056)
     python server.py --ws-port 8765           # другой порт WebSocket
     python server.py --log-dir logs           # телеметрия в CSV, файл на запуск
 """
@@ -58,7 +59,7 @@ except ImportError:
 # ============================================================================
 
 PROTO_DELIMITER = 0x00
-UART_BAUD_DEFAULT = 250000        # cfg_board.h, ADR-0015
+UART_BAUD_DEFAULT = 100000        # cfg_board.h, ADR-0056 (было 250000, ADR-0015)
 
 # Пауза перед повторным открытием порта после ошибки. Каждое открытие
 # сбрасывает Nano через DTR (автосброс платы), а 595 держит выходы через
@@ -973,8 +974,9 @@ def main():
         description="EV Controller WebSocket server (Serial ↔ WebSocket bridge)")
     parser.add_argument("--port", "-p", type=str, default=None,
                         help="Serial-порт (автопоиск если не указан)")
-    # Скорость обязана совпадать с прошивкой: UART_BAUD_DEFAULT в
-    # firmware/cfg_board.h (ADR-0015). При 9600 мост с платой не говорит.
+    # Скорость обязана совпадать с прошивкой: умолчание uart_baud_code
+    # (firmware/cfg_board.h, ADR-0056). Плата со старой прошивкой говорит
+    # на 250000 — тогда --baud 250000.
     parser.add_argument("--baud", "-b", type=int, default=UART_BAUD_DEFAULT,
                         help=f"Скорость Serial (по умолчанию {UART_BAUD_DEFAULT}, как в прошивке)")
     parser.add_argument("--ws-host", type=str, default="localhost",

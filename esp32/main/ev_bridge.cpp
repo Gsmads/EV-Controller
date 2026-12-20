@@ -469,7 +469,7 @@ void ev_bridge_start(void)
     s_req_done = xSemaphoreCreateBinaryStatic(&s_req_done_buf);
     /* «Телефон подключён» — страница, которая держит управление (ADR-0047 E8) */
     web_bridge_init(&s_bridge, on_nano_send, NULL, on_web_send, NULL,
-                    "UART TTL", NANO_UART_BAUD, WEB_REMOTE_CONTROLLER);
+                    "RS232", NANO_UART_BAUD, WEB_REMOTE_CONTROLLER);
     /* Разрешение запуска (ADR-0048): до WiFi — PIN первого включения
        создаётся из шума, пока радио не занято */
     auth_store_load(&store);

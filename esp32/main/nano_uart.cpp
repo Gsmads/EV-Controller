@@ -1,6 +1,6 @@
 /**
  * @file nano_uart.cpp
- * @brief Линия к Nano: UART1, приём — GPIO32 (TEPP1), передача — GPIO33 (TEPP2)
+ * @brief Линия к Nano: UART1 через SP3232 платы, приём — GPIO16, передача — GPIO17
  */
 #include "nano_uart.h"
 #include "ev_bridge.h"
@@ -13,14 +13,14 @@
 #include <string.h>
 
 #define NANO_UART_NUM   UART_NUM_1
-#define NANO_UART_TX    33          /* колодка P6, контакт 3 (TEPP2) */
-#define NANO_UART_RX    32          /* колодка P6, контакт 2 (TEPP1) */
+#define NANO_UART_TX    17          /* SP3232, вход передатчика → DB9 (ADR-0056) */
+#define NANO_UART_RX    16          /* SP3232, выход приёмника ← DB9 */
 #define NANO_RX_BUF     2048
 #define NANO_TX_BUF     1024
 
 static const char *TAG = "nano_uart";
 
-/* Принятое — мосту кусками: при 250000 бод 128 байт приходят за 5 мс */
+/* Принятое — мосту кусками: при 100000 бод за 5 мс приходит до 50 байт */
 static void rx_task(void *arg)
 {
     (void)arg;
