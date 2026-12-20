@@ -170,7 +170,8 @@ void test_settings_size(void) {
     ASSERT_EQ(SETTINGS_SIZE_V6 + 2, SETTINGS_SIZE_V7, "v7 = v6 + два байта профилей рычага");
     ASSERT_EQ(SETTINGS_SIZE_V7 + 12, SETTINGS_SIZE_V8, "v8 = v7 + шесть полей канала тока по два байта");
     ASSERT_EQ(SETTINGS_SIZE_V8 + 2, SETTINGS_SIZE_V9, "v9 = v8 + порог фильтра энкодера");
-    ASSERT_EQ(SETTINGS_SIZE_V9 + 1, sz, "v10 = v9 + разрешение запуска");
+    ASSERT_EQ(SETTINGS_SIZE_V9 + 1, SETTINGS_SIZE_V10, "v10 = v9 + разрешение запуска");
+    ASSERT_EQ(SETTINGS_SIZE_V10, sz, "v11 = v10: раскладка та же, сменилось умолчание скорости");
     printf("  INFO: settings_t size = %u bytes\n", sz);
     /* Must fit in EEPROM with header + CRC */
     ASSERT(sz + 4 + 2 <= 1024, "settings + header + crc fits in 1KB EEPROM");
@@ -188,8 +189,8 @@ void test_uart_defaults(void) {
     cfg_settings_init();
     const settings_t *s = cfg_settings_get();
 
-    ASSERT_EQ(UART_BAUD_CODE_250000, s->uart_baud_code,
-              "ADR-0015: умолчание скорости — 250000");
+    ASSERT_EQ(UART_BAUD_CODE_100000, s->uart_baud_code,
+              "ADR-0056: умолчание скорости — 100000");
     ASSERT_EQ(TX_OVERFLOW_DROP_PACKET, s->uart_tx_policy,
               "ADR-0016: умолчание политики — отбрасывать пакет, а не ждать");
     ASSERT_EQ(10000, s->uart_baud_probation_ms,
@@ -202,6 +203,8 @@ void test_baud_table(void) {
     ASSERT_EQ(115200, cfg_settings_baud_from_code(UART_BAUD_CODE_115200), "код 4 -> 115200");
     ASSERT_EQ(250000, cfg_settings_baud_from_code(UART_BAUD_CODE_250000), "код 5 -> 250000");
     ASSERT_EQ(500000, cfg_settings_baud_from_code(UART_BAUD_CODE_500000), "код 6 -> 500000");
+    ASSERT_EQ(100000, cfg_settings_baud_from_code(UART_BAUD_CODE_100000), "код 7 -> 100000");
+    ASSERT_EQ(7, UART_BAUD_CODE_100000, "новый код дописан в конец: прежние коды не сдвинулись");
     ASSERT_EQ(0, cfg_settings_baud_from_code(UART_BAUD_CODE_COUNT),
               "код вне таблицы даёт 0, а не подстановку умолчания молча");
     ASSERT_EQ(0, cfg_settings_baud_from_code(255), "заведомо чужой код тоже 0");
@@ -248,7 +251,7 @@ void test_migration_from_v2(void) {
               "миграция: настройки взяты из EEPROM, а не сброшены");
     ASSERT_EQ(123, s->pedal_gas_min, "миграция: калибровка педали газа сохранена");
     ASSERT_EQ(987, s->pedal_gas_max, "миграция: верхняя точка сохранена");
-    ASSERT_EQ(UART_BAUD_CODE_250000, s->uart_baud_code,
+    ASSERT_EQ(UART_BAUD_CODE_100000, s->uart_baud_code,
               "миграция: новое поле получило умолчание");
     ASSERT_EQ(TX_OVERFLOW_DROP_PACKET, s->uart_tx_policy,
               "миграция: политика получила умолчание");
@@ -676,6 +679,72 @@ void test_migration_from_v9(void) {
     ASSERT_EQ(0, cfg_settings_repaired_count(), "замен умолчаниями нет");
 }
 
+/* Блок версии 10 с одним полем скорости. До v11 умолчанием было 250000
+   (ADR-0015); линия RS232 к ESP32 по паспорту трансиверов держит не больше
+   120 кбит/с, и умолчание стало 100000 (ADR-0056). Плата, прошитая раньше,
+   хранит 250000 — после обновления она обязана заговорить на 100000, иначе
+   новая ESP32 и новый мост её не услышат. Скорость, выбранная иначе,
+   остаётся как есть. */
+static void put_v10_block(uint8_t baud_code, uint16_t gas_min)
+{
+    memset(mock_eeprom, 0xFF, sizeof(mock_eeprom));
+    cfg_settings_init();
+    uint8_t v10[SETTINGS_SIZE_V10];
+    memcpy(v10, cfg_settings_get(), SETTINGS_SIZE_V10);
+    v10[offsetof(settings_t, pedal_gas_min)]     = (uint8_t)(gas_min & 0xFF);
+    v10[offsetof(settings_t, pedal_gas_min) + 1] = (uint8_t)(gas_min >> 8);
+    v10[offsetof(settings_t, uart_baud_code)]    = baud_code;
+    v10[offsetof(settings_t, start_lock)]        = 1;
+
+    const uint16_t DATA_OFF = 4;
+    memset(mock_eeprom, 0xFF, sizeof(mock_eeprom));
+    mock_eeprom[0] = SETTINGS_MAGIC & 0xFF;
+    mock_eeprom[1] = (SETTINGS_MAGIC >> 8) & 0xFF;
+    mock_eeprom[2] = 10;
+    mock_eeprom[3] = 0;
+    memcpy(mock_eeprom + DATA_OFF, v10, SETTINGS_SIZE_V10);
+    uint16_t crc = 0xFFFF;
+    crc = util_crc16_update(crc, (uint8_t)(SETTINGS_MAGIC & 0xFF));
+    crc = util_crc16_update(crc, (uint8_t)(SETTINGS_MAGIC >> 8));
+    crc = util_crc16_update(crc, 10);
+    crc = util_crc16_update(crc, 0);
+    for (uint16_t i = 0; i < SETTINGS_SIZE_V10; i++) crc = util_crc16_update(crc, v10[i]);
+    mock_eeprom[DATA_OFF + SETTINGS_SIZE_V10]     = (uint8_t)(crc & 0xFF);
+    mock_eeprom[DATA_OFF + SETTINGS_SIZE_V10 + 1] = (uint8_t)(crc >> 8);
+}
+
+void test_migration_from_v10_baud(void) {
+    printf("--- test_migration_from_v10_baud ---\n");
+    put_v10_block(UART_BAUD_CODE_250000, 77);
+    cfg_settings_init();
+    const settings_t *s = cfg_settings_get();
+    ASSERT_EQ(SETTINGS_SRC_MIGRATED, cfg_settings_source(), "версия 10 перенесена");
+    ASSERT_EQ(UART_BAUD_CODE_100000, s->uart_baud_code,
+              "прежнее умолчание 250000 стало новым умолчанием 100000");
+    ASSERT_EQ(100000, cfg_settings_baud_from_code(s->uart_baud_code),
+              "и порт откроется на 100000");
+    ASSERT_EQ(77, s->pedal_gas_min, "калибровка педали сохранена");
+    ASSERT_EQ(1, s->start_lock, "разрешение запуска сохранено");
+    ASSERT_EQ(0, cfg_settings_repaired_count(), "это перенос, а не замена испорченного");
+
+    put_v10_block(UART_BAUD_CODE_115200, 77);
+    cfg_settings_init();
+    s = cfg_settings_get();
+    ASSERT_EQ(UART_BAUD_CODE_115200, s->uart_baud_code,
+              "скорость, выбранная иначе, не трогается");
+
+    /* Блок уже версии 11 со скоростью 250000 — это выбор пользователя
+       после обновления, а не прежнее умолчание. */
+    memset(mock_eeprom, 0xFF, sizeof(mock_eeprom));
+    cfg_settings_init();
+    cfg_settings_get_mutable()->uart_baud_code = UART_BAUD_CODE_250000;
+    cfg_settings_save();
+    cfg_settings_init();
+    s = cfg_settings_get();
+    ASSERT_EQ(SETTINGS_SRC_LOADED, cfg_settings_source(), "своя версия читается без переноса");
+    ASSERT_EQ(UART_BAUD_CODE_250000, s->uart_baud_code, "выбор пользователя в v11 остаётся");
+}
+
 /* Блок версии 3: v2 плюс четыре байта параметров UART. Проверяем, что
    обобщённая миграция тянет и его, а не только версию 2. */
 void test_migration_from_v3(void) {
@@ -986,6 +1055,7 @@ int main(void) {
     test_current_channel_defaults();
     test_migration_from_v7();
     test_migration_from_v9();
+    test_migration_from_v10_baud();
     test_uart_defaults();
     test_baud_table();
     test_migration_from_v2();

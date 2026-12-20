@@ -204,7 +204,7 @@ static void fill_defaults(settings_t *s)
     s->uart_pedal_timeout_ms = 200;                     /* Watchdog UART-педали */
 
     /* --- Параметры UART (v3) --- */
-    s->uart_baud_code         = UART_BAUD_CODE_250000;  /* ADR-0015 */
+    s->uart_baud_code         = UART_BAUD_CODE_100000;  /* ADR-0056 */
     s->uart_tx_policy         = TX_OVERFLOW_DROP_PACKET;/* ADR-0016: умолчание */
     s->uart_baud_probation_ms = 10000;                  /* ADR-0019 */
 
@@ -279,7 +279,7 @@ uint8_t cfg_settings_validate_adc(const settings_t *s)
 
 /** Таблица скоростей. Порядок соответствует uart_baud_code_t и не меняется. */
 static const uint32_t baud_table[UART_BAUD_CODE_COUNT] = {
-    9600UL, 19200UL, 38400UL, 57600UL, 115200UL, 250000UL, 500000UL
+    9600UL, 19200UL, 38400UL, 57600UL, 115200UL, 250000UL, 500000UL, 100000UL
 };
 
 uint32_t cfg_settings_baud_from_code(uint8_t code)
@@ -334,6 +334,10 @@ static uint16_t compute_crc(const settings_t *s)
  *  Публичный API
  * ==================================================================== */
 
+/** Версия, с которой умолчание скорости — 100000 (ADR-0056). Число
+    постоянное: при следующих версиях перенос с 11 и новее скорость не трогает. */
+#define SETTINGS_VERSION_BAUD_100000  11
+
 /** Размер блока настроек по номеру версии. 0 — версия неизвестна. */
 static uint16_t size_of_version(uint8_t version)
 {
@@ -346,6 +350,7 @@ static uint16_t size_of_version(uint8_t version)
         case 7: return SETTINGS_SIZE_V7;
         case 8: return SETTINGS_SIZE_V8;
         case 9: return SETTINGS_SIZE_V9;
+        case 10: return SETTINGS_SIZE_V10;
         case SETTINGS_VERSION: return sizeof(settings_t);
         default: return 0;
     }
@@ -461,7 +466,20 @@ static settings_source_t migrate_from(uint8_t version)
     }
     /* Блок цел: поля, которые нынешний реестр не пускает, получают
        умолчания, связи проверяются (ADR-0035). */
-    return adopt_block(old_size) ? SETTINGS_SRC_MIGRATED : SETTINGS_SRC_BAD_RELATION;
+    if (!adopt_block(old_size)) {
+        return SETTINGS_SRC_BAD_RELATION;
+    }
+    /* До v11 умолчанием скорости было 250000 (ADR-0015). Линия RS232 к ESP32
+       по паспорту трансиверов держит не больше 120 кбит/с, и умолчание стало
+       100000 (ADR-0056): плата, прошитая раньше, обязана заговорить на новой
+       скорости, иначе новые ESP32 и мост её не услышат. Отличить прежнее
+       умолчание от такого же выбора пользователя нельзя — переводятся оба;
+       любая другая скорость остаётся. */
+    if (version < SETTINGS_VERSION_BAUD_100000 &&
+        current_settings.uart_baud_code == UART_BAUD_CODE_250000) {
+        current_settings.uart_baud_code = UART_BAUD_CODE_100000;
+    }
+    return SETTINGS_SRC_MIGRATED;
 }
 
 void cfg_settings_init(void)

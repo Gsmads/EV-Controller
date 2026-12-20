@@ -28,7 +28,7 @@
  * ==================================================================== */
 
 #define SETTINGS_MAGIC          0x4556  /* "EV" */
-#define SETTINGS_VERSION        10      /* v10: разрешение запуска (ADR-0048) */
+#define SETTINGS_VERSION        11      /* v11: умолчание скорости 100000 (ADR-0056); раскладка v10 */
 
 /* Биты settings_t.motor_fwd_dir_high */
 #define MOTOR_FWD_DIR_HIGH_LEFT   0x01
@@ -49,6 +49,7 @@
 #define SETTINGS_SIZE_V7        199     /* + профили позиций рычага */
 #define SETTINGS_SIZE_V8        211     /* + канал тока и опора АЦП */
 #define SETTINGS_SIZE_V9        213     /* + фильтр дребезга энкодера */
+#define SETTINGS_SIZE_V10       214     /* + разрешение запуска */
 
 /** Что делать при потере связи (ADR-0006). Номера хранятся в EEPROM
     и не меняются. */
@@ -89,9 +90,10 @@ typedef enum {
     UART_BAUD_CODE_38400  = 2,
     UART_BAUD_CODE_57600  = 3,
     UART_BAUD_CODE_115200 = 4,
-    UART_BAUD_CODE_250000 = 5,   /**< Умолчание, ADR-0015 */
+    UART_BAUD_CODE_250000 = 5,   /**< Умолчание до v11 (ADR-0015); при переносе становится 100000 */
     UART_BAUD_CODE_500000 = 6,
-    UART_BAUD_CODE_COUNT  = 7
+    UART_BAUD_CODE_100000 = 7,   /**< Умолчание с v11: линия RS232 к ESP32 (ADR-0056) */
+    UART_BAUD_CODE_COUNT  = 8
 } uart_baud_code_t;
 
 /**
