@@ -314,19 +314,21 @@ export function describeResetCause(bits) {
 }
 
 /**
- * Входы порта 1 PCA9535 на плате Nano (лист IN_OUT, cfg_board.h). DI1–DI6 —
- * разъёмы H7, H8, H9, H11, H13, H14 (сети INPUT0_1…INPUT0_6): DI1–DI3 идут
- * через инверторы DD1, DI4–DI6 — через DD2. Вход, замкнутый на минус,
- * читается как 0. Биты 0 и 1 на плате не разведены. Номер в настройках
- * din_* (ADR-0057) — это bit.
+ * Входы порта 1 PCA9535 на плате Nano (лист IN_OUT, cfg_board.h). Нумерация
+ * DI — владельца (22.12.2026), по выводам PCA9535 от 20 к 15: DI1 — вывод 20
+ * (INPUT0_4, H11), DI2 — 19 (INPUT0_5, H13), DI3 — 18 (INPUT0_6, H14), все
+ * три через инверторы DD2; DI4 — 17 (INPUT0_1, H7), DI5 — 16 (INPUT0_2, H8),
+ * DI6 — 15 (INPUT0_3, H9), через DD1. Вход, замкнутый на минус, читается
+ * как 0. Биты 0 и 1 на плате не разведены. Номер в настройках din_*
+ * (ADR-0057) — это bit.
  */
 export const PANEL_INPUTS = [
-  { bit: 4, name: 'DI1', conn: 'H7' },
-  { bit: 3, name: 'DI2', conn: 'H8' },
-  { bit: 2, name: 'DI3', conn: 'H9' },
-  { bit: 7, name: 'DI4', conn: 'H11' },
-  { bit: 6, name: 'DI5', conn: 'H13' },
-  { bit: 5, name: 'DI6', conn: 'H14' },
+  { bit: 7, name: 'DI1', conn: 'H11' },
+  { bit: 6, name: 'DI2', conn: 'H13' },
+  { bit: 5, name: 'DI3', conn: 'H14' },
+  { bit: 4, name: 'DI4', conn: 'H7' },
+  { bit: 3, name: 'DI5', conn: 'H8' },
+  { bit: 2, name: 'DI6', conn: 'H9' },
   { bit: 0, name: 'IO1_0', conn: null },
   { bit: 1, name: 'IO1_1', conn: null },
 ];
@@ -342,9 +344,13 @@ export const DIN_LEVER_FIELDS = [
   { field: 'din_lever_f2', label: '2' },
 ];
 
-/** Умолчания прошивки (cfg_settings.cpp, ADR-0057): прежняя зашитая раскладка */
+/**
+ * Умолчания прошивки (cfg_settings.cpp, ADR-0057): входы рычага не назначены
+ * (машина в P с кодом 7, пока их не назначат), все входы включаются нулём
+ */
 export const DIN_DEFAULTS = {
-  din_lever_p: 2, din_lever_r: 5, din_lever_f1: 3, din_lever_f2: 4, din_active_high: 0,
+  din_lever_p: DIN_NONE, din_lever_r: DIN_NONE, din_lever_f1: DIN_NONE, din_lever_f2: DIN_NONE,
+  din_active_high: 0,
 };
 
 /** «DI1 · H7» по номеру входа; неразведённый — «IO1_0 (не разведён)» */
