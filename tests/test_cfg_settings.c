@@ -747,18 +747,18 @@ void test_migration_from_v10_baud(void) {
 }
 
 /* v12 (ADR-0057): входы рычага и полярность — из настроек. Блок v11
-   переносится, новые поля получают прежнюю раскладку: P — бит 2, «1» — 3,
-   «2» — 4, R — 5, все входы включены нулём. Машина после обновления
-   ведёт себя как раньше. */
+   переносится со всеми прежними настройками, а входы рычага остаются не
+   назначены: прежняя раскладка на плате владельца стояла бы на висящих
+   входах (AUDIT H-12). До назначения машина стоит в P (test_svc_mode). */
 void test_migration_from_v11_din(void) {
     printf("--- test_migration_from_v11_din ---\n");
     memset(mock_eeprom, 0xFF, sizeof(mock_eeprom));
     cfg_settings_init();
     const settings_t *d0 = cfg_settings_get();
-    ASSERT_EQ(PANEL_BIT_P, d0->din_lever_p, "умолчание: P — бит 2");
-    ASSERT_EQ(PANEL_BIT_R, d0->din_lever_r, "R — бит 5");
-    ASSERT_EQ(PANEL_BIT_F1, d0->din_lever_f1, "«1» — бит 3");
-    ASSERT_EQ(PANEL_BIT_F2, d0->din_lever_f2, "«2» — бит 4");
+    ASSERT_EQ(DIN_NONE, d0->din_lever_p, "умолчание: P не назначена");
+    ASSERT_EQ(DIN_NONE, d0->din_lever_r, "R не назначена");
+    ASSERT_EQ(DIN_NONE, d0->din_lever_f1, "«1» не назначена");
+    ASSERT_EQ(DIN_NONE, d0->din_lever_f2, "«2» не назначена");
     ASSERT_EQ(0, d0->din_active_high, "все включены нулём");
 
     uint8_t v11[SETTINGS_SIZE_V11];
@@ -788,9 +788,9 @@ void test_migration_from_v11_din(void) {
     ASSERT_EQ(SETTINGS_SRC_MIGRATED, cfg_settings_source(), "версия 11 перенесена");
     ASSERT_EQ(88, s->pedal_gas_min, "калибровка сохранена");
     ASSERT_EQ(UART_BAUD_CODE_250000, s->uart_baud_code, "скорость, выбранная в v11, не тронута");
-    ASSERT_EQ(PANEL_BIT_P, s->din_lever_p, "новые поля — прежняя раскладка рычага");
-    ASSERT_EQ(PANEL_BIT_R, s->din_lever_r, "R");
-    ASSERT_EQ(0, s->din_active_high, "полярность прежняя");
+    ASSERT_EQ(DIN_NONE, s->din_lever_p, "входы рычага после переноса не назначены");
+    ASSERT_EQ(DIN_NONE, s->din_lever_r, "R");
+    ASSERT_EQ(0, s->din_active_high, "полярность — включены нулём");
     ASSERT_EQ(0, cfg_settings_repaired_count(), "замен умолчаниями нет");
 }
 

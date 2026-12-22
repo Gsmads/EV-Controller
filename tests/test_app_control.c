@@ -209,12 +209,23 @@ static void mcu_reset(void) {
     boot();
 }
 
+/* С v12 входы рычага по умолчанию не назначены (ADR-0057), а сквозные
+   тесты ездят рычагом: boot() назначает раскладку П-7, как это сделал бы
+   владелец. Тест умолчаний её выключает. */
+static int lever_layout = 1;
+static void lever_layout_p7(void) {
+    settings_t *s = cfg_settings_get_mutable();
+    s->din_lever_p  = PANEL_BIT_P;  s->din_lever_r  = PANEL_BIT_R;
+    s->din_lever_f1 = PANEL_BIT_F1; s->din_lever_f2 = PANEL_BIT_F2;
+}
+
 static void boot(void) {
     memset(lvl, 0, sizeof(lvl)); memset(is_out, 0, sizeof(is_out));
     rx_len = rx_pos = tx_len = 0;
     /* тот же порядок, что в setup() */
     svc_motor_safe_init();
     cfg_settings_init();
+    if (lever_layout) lever_layout_p7();
     drv_pca9535_init();
     svc_motor_init();
     svc_pedals_init();
@@ -679,6 +690,14 @@ void test_reset_defaults_at_standstill_rearms(void) {
     ticks(20);                         /* первый опрос датчиков скорости */
     send(CMD_RESET_DEFAULTS, NULL, 0); ticks(1);
     ASSERT_TRUE(acked(CMD_RESET_DEFAULTS), "на стоянке сброс принят");
+    /* Сброс снимает и назначение входов рычага (ADR-0057): машина в P,
+       пока их не назначат заново */
+    adc[ANALOG_PEDAL_GAS] = 900; ticks(100);
+    ASSERT_EQ(0, pwm_out, "после сброса входы рычага не назначены — стоим");
+    ASSERT_EQ(LEVER_CONFIG, svc_mode_lever(), "рычаг: входы настроены неверно");
+    adc[ANALOG_PEDAL_GAS] = 10; ticks(20);
+    lever_layout_p7();                 /* владелец назначил входы заново */
+    ticks(60);                         /* газ отпущен дольше сторожа педали */
     adc[ANALOG_PEDAL_GAS] = 900; ticks(100);
     ASSERT_TRUE(pwm_out > 0, "газ отпущен до нажатия — едем");
     /* а вот если газ уже был нажат в момент сброса — нет */
@@ -1459,6 +1478,24 @@ void test_lever_not_wired_stays_parked(void) {
     ASSERT_EQ(0, relays(), "питание моторов не подано");
 }
 
+void test_lever_unassigned_by_default_stays_parked(void) {
+    printf("--- test_lever_unassigned_by_default_stays_parked ---\n");
+    /* Плата из коробки или после обновления до v12: входы рычага не
+       назначены. Замкнут прежний вход позиции 1, газ в полу — машина стоит
+       в P, пока владелец не назначит входы, а телеметрия называет причину */
+    lever_layout = 0;
+    power_on(10, 10);
+    set_lever(PANEL_BIT_F1);
+    settle();
+    adc[ANALOG_PEDAL_GAS] = 900; ticks(200);
+    ASSERT_EQ(0, pwm_out, "входы не назначены — стоим");
+    ASSERT_EQ(LEVER_CONFIG, svc_mode_lever(), "рычаг: входы настроены неверно");
+    ASSERT_EQ(0, relays(), "питание моторов не подано");
+    telemetry_packet_t tl = tlm();
+    ASSERT_EQ(LEVER_CONFIG, tl.lever_link & TLM_LEVER_MASK, "в телеметрии — код 7");
+    lever_layout = 1;
+}
+
 int main(void) {
     printf("=========================================\n");
     printf("  app_control (end-to-end) Unit Tests\n");
@@ -1492,6 +1529,7 @@ int main(void) {
     test_lever_park_stops_and_cuts_power();
     test_lever_reverse_only_through_stop();
     test_lever_not_wired_stays_parked();
+    test_lever_unassigned_by_default_stays_parked();
     test_late_steps_counted();
     test_telemetry_layout();
     test_telemetry_at_power_on();

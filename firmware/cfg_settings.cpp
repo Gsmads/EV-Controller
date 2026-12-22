@@ -253,13 +253,15 @@ static void fill_defaults(settings_t *s)
     s->encoder_min_period_us  = ENCODER_MIN_PERIOD_US;
     s->start_lock             = 0;      /* ADR-0048: включает владелец, когда пульт проверен */
 
-    /* --- Входы рычага (v12), ADR-0057: раскладка, которая была зашита
-       в cfg_board.h до v12; все входы включаются нулём (подтяжка к плюсу,
-       замыкание на минус) --- */
-    s->din_lever_p     = PANEL_BIT_P;
-    s->din_lever_r     = PANEL_BIT_R;
-    s->din_lever_f1    = PANEL_BIT_F1;
-    s->din_lever_f2    = PANEL_BIT_F2;
+    /* --- Входы рычага (v12), ADR-0057: не назначены. Пока владелец не
+       назначит входы, рычаг читается как «настроены неверно», и машина
+       стоит в P. Прежняя зашитая раскладка (PANEL_BIT_*) на плате с
+       половиной запаянных входов стояла бы на висящих входах (AUDIT H-12).
+       Все входы включаются нулём (подтяжка к плюсу, замыкание на минус) --- */
+    s->din_lever_p     = DIN_NONE;
+    s->din_lever_r     = DIN_NONE;
+    s->din_lever_f1    = DIN_NONE;
+    s->din_lever_f2    = DIN_NONE;
     s->din_active_high = 0;
 }
 

@@ -67,9 +67,18 @@ static mode_decision_t run(lever_pos_t p, int n, uint8_t standstill, uint8_t eco
     return d;
 }
 
+/** Раскладка П-7 (ADR-0040). С v12 по умолчанию входы не назначены
+    (ADR-0057); тесты автомата рычага работают на этой раскладке */
+static void layout_p7(void) {
+    settings_t *s = cfg_settings_get_mutable();
+    s->din_lever_p  = PANEL_BIT_P;  s->din_lever_r  = PANEL_BIT_R;
+    s->din_lever_f1 = PANEL_BIT_F1; s->din_lever_f2 = PANEL_BIT_F2;
+}
+
 static void fresh(void) {
     memset(nvm, 0xFF, sizeof(nvm));
     cfg_settings_init();
+    layout_p7();
     now_ms = 1000;
     rearms = 0;
     cfg_port = 0;
@@ -78,18 +87,37 @@ static void fresh(void) {
 
 /* ==== Входы рычага из настроек (ADR-0057) ==== */
 
-/* Запаяна только половина входов (DD1: H7, H8, H9 — биты 4, 3, 2).
-   Рычаг переназначен на них: P — H7, R — H8, «1» — H9, «2» не назначена. */
+/* Умолчание — ни одного назначенного входа: плата из коробки или после
+   обновления стоит в P, что бы ни было на входах, пока владелец не
+   назначит входы. Прежняя раскладка на плате владельца стояла бы на
+   висящих входах H7, H8, H9 (AUDIT H-12). */
+void test_lever_inputs_default_unassigned(void) {
+    printf("--- test_lever_inputs_default_unassigned ---\n");
+    memset(nvm, 0xFF, sizeof(nvm));
+    cfg_settings_init();
+    now_ms = 1000; rearms = 0; cfg_port = 0;
+    svc_mode_init();
+    const settings_t *s = cfg_settings_get();
+    ASSERT_EQ(DIN_NONE, s->din_lever_p,  "P не назначена");
+    ASSERT_EQ(DIN_NONE, s->din_lever_r,  "R не назначена");
+    ASSERT_EQ(DIN_NONE, s->din_lever_f1, "«1» не назначена");
+    ASSERT_EQ(DIN_NONE, s->din_lever_f2, "«2» не назначена");
+    ASSERT_EQ(0, s->din_active_high, "все входы включены нулём");
+    mode_decision_t d = run(LEVER_F1, 40, 1, 0);
+    ASSERT_EQ(LEVER_CONFIG, svc_mode_lever(), "входы не назначены — неверная настройка");
+    ASSERT_EQ(1, d.park, "машина в P");
+    d = run(LEVER_R, 40, 1, 0);
+    ASSERT_EQ(0, d.reverse, "и назад не едет");
+    ASSERT_EQ(1, d.park, "стоит");
+}
+
+/* Запаяны DI1–DI3 владельца (H11, H13, H14 — биты 7, 6, 5). Рычаг
+   назначен на них: P — DI1, R — DI2, «1» — DI3, «2» не назначена. */
 void test_lever_inputs_remapped(void) {
     printf("--- test_lever_inputs_remapped ---\n");
     fresh();
     settings_t *s = cfg_settings_get_mutable();
-    ASSERT_EQ(PANEL_BIT_P,  s->din_lever_p,  "умолчание P — прежний вход H9");
-    ASSERT_EQ(PANEL_BIT_R,  s->din_lever_r,  "умолчание R — прежний вход H14");
-    ASSERT_EQ(PANEL_BIT_F1, s->din_lever_f1, "умолчание «1» — H8");
-    ASSERT_EQ(PANEL_BIT_F2, s->din_lever_f2, "умолчание «2» — H7");
-    ASSERT_EQ(0, s->din_active_high, "умолчание — все входы включены нулём, как раньше");
-    s->din_lever_p = 4; s->din_lever_r = 3; s->din_lever_f1 = 2; s->din_lever_f2 = DIN_NONE;
+    s->din_lever_p = 7; s->din_lever_r = 6; s->din_lever_f1 = 5; s->din_lever_f2 = DIN_NONE;
     cfg_port = 1;
 
     mode_decision_t d = run(LEVER_P, 20, 1, 0);
@@ -101,11 +129,12 @@ void test_lever_inputs_remapped(void) {
     ASSERT_EQ(1, d.reverse, "R на новом входе — назад после остановки");
     ASSERT_EQ(LEVER_R, svc_mode_lever(), "позиция R");
 
-    /* Прежний вход R (бит 5) больше ни при чём: замкнут вместе с P — всё равно P */
+    /* Вход без положения (бит 2, прежний вход P) ни при чём: замкнут
+       вместе с P — всё равно P */
     cfg_port = 0;
     for (int i = 0; i < 20; i++) {
         now_ms += 10;
-        if (now_ms % 50 == 0) svc_mode_lever_sample((uint8_t)~((1u << 4) | (1u << PANEL_BIT_R)), 1);
+        if (now_ms % 50 == 0) svc_mode_lever_sample((uint8_t)~((1u << 7) | (1u << 2)), 1);
         d = svc_mode_update(1, 0);
     }
     ASSERT_EQ(LEVER_P, svc_mode_lever(), "чужой вход не делает «замкнуто несколько»");
@@ -282,6 +311,7 @@ int main(void) {
     test_forward_positions_and_profiles();
     test_transit_holds_last_position();
     test_bad_inputs_are_park();
+    test_lever_inputs_default_unassigned();
     test_lever_inputs_remapped();
     test_lever_inputs_active_high();
     test_lever_inputs_bad_config_is_park();
