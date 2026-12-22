@@ -28,17 +28,42 @@ void svc_mode_init(void)
     reported = DRIVE_MODE_NEUTRAL;
 }
 
-/** Регистр входов → позиция. Выбранная позиция — 0 при PANEL_ACTIVE_LOW. */
+static_assert(LEVER_P == 0 && LEVER_R == 1 && LEVER_F1 == 2 && LEVER_F2 == 3,
+              "decode() берёт позицию по номеру входа в списке din_lever_*");
+
+/**
+ * @brief Регистр входов → позиция по настройкам din_* (ADR-0057)
+ *
+ * Вход включён, когда его уровень совпадает с его битом din_active_high.
+ * Связка проверяется при каждом чтении, потому что поля меняются по одному
+ * и реестр её не проверяет. LEVER_CONFIG — два положения на одном входе,
+ * номер входа за пределами порта, ни одного назначенного входа или разная
+ * полярность у назначенных входов. Одна полярность на весь рычаг — ради
+ * отказа в безопасную сторону: отвалился общий провод рычага, подтяжки
+ * подняли все входы в 1, и это либо «ничего не замкнуто» (включены нулём),
+ * либо «замкнуто несколько» (включены единицей) — оба ведут в P. При
+ * разной полярности такой обрыв читался бы одним из положений, в том числе R.
+ */
 static lever_pos_t decode(uint8_t port1, uint8_t ok)
 {
     if (!ok) return LEVER_UNKNOWN;
-    uint8_t sel = PANEL_ACTIVE_LOW ? (uint8_t)~port1 : port1;
+    const settings_t *s = cfg_settings_get();
+    const uint8_t in[4] = { s->din_lever_p, s->din_lever_r,
+                            s->din_lever_f1, s->din_lever_f2 };
+    const uint8_t active = (uint8_t)~(port1 ^ s->din_active_high);
+    uint8_t used = 0;              /* маска назначенных входов */
     uint8_t n = 0;
     lever_pos_t p = LEVER_NONE;
-    if (sel & (1u << PANEL_BIT_P))  { n++; p = LEVER_P;  }
-    if (sel & (1u << PANEL_BIT_R))  { n++; p = LEVER_R;  }
-    if (sel & (1u << PANEL_BIT_F1)) { n++; p = LEVER_F1; }
-    if (sel & (1u << PANEL_BIT_F2)) { n++; p = LEVER_F2; }
+    for (uint8_t i = 0; i < 4; i++) {
+        if (in[i] == DIN_NONE) continue;          /* положения нет на рычаге */
+        if (in[i] >= DIN_COUNT) return LEVER_CONFIG;
+        const uint8_t bit = (uint8_t)(1u << in[i]);
+        if (used & bit) return LEVER_CONFIG;      /* два положения на одном входе */
+        used |= bit;
+        if (active & bit) { n++; p = (lever_pos_t)i; }
+    }
+    const uint8_t high = (uint8_t)(s->din_active_high & used);
+    if (used == 0 || (high != 0 && high != used)) return LEVER_CONFIG;
     return (n > 1) ? LEVER_MULTI : p;
 }
 

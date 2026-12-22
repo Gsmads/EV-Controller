@@ -253,6 +253,7 @@ export const SAFETY_STATE_NAMES = {
 export const LEVER_NAMES = {
   0: 'P', 1: 'R', 2: '1', 3: '2',
   4: 'между позициями', 5: 'замкнуто несколько — ошибка монтажа', 6: 'входы не прочитаны',
+  7: 'входы рычага настроены неверно — машина в P',
 };
 
 /** Пульт: ESP32 или мост (svc_link.h link_peer_t) */
@@ -313,19 +314,51 @@ export function describeResetCause(bits) {
 }
 
 /**
- * Входы порта 1 PCA9535 (cfg_board.h PANEL_BIT_*). Выбранная позиция
- * замыкает вход на землю: 0 — замкнут (PANEL_ACTIVE_LOW).
+ * Входы порта 1 PCA9535 на плате Nano (лист IN_OUT, cfg_board.h). Нумерация
+ * DI — владельца (22.12.2026), по выводам PCA9535 от 20 к 15: DI1 — вывод 20
+ * (INPUT0_4, H11), DI2 — 19 (INPUT0_5, H13), DI3 — 18 (INPUT0_6, H14), все
+ * три через инверторы DD2; DI4 — 17 (INPUT0_1, H7), DI5 — 16 (INPUT0_2, H8),
+ * DI6 — 15 (INPUT0_3, H9), через DD1. Вход, замкнутый на минус, читается
+ * как 0. Биты 0 и 1 на плате не разведены. Номер в настройках din_*
+ * (ADR-0057) — это bit.
  */
 export const PANEL_INPUTS = [
-  { bit: 0, label: 'SW1_1' },
-  { bit: 1, label: 'SW1_2' },
-  { bit: 2, label: 'SW1_3 · рычаг P' },
-  { bit: 3, label: 'SW1_4 · рычаг 1' },
-  { bit: 4, label: 'SW1_5 · рычаг 2' },
-  { bit: 5, label: 'SW1_6 · рычаг R' },
-  { bit: 6, label: 'SW1_7' },
-  { bit: 7, label: 'SW1_8' },
+  { bit: 7, name: 'DI1', conn: 'H11' },
+  { bit: 6, name: 'DI2', conn: 'H13' },
+  { bit: 5, name: 'DI3', conn: 'H14' },
+  { bit: 4, name: 'DI4', conn: 'H7' },
+  { bit: 3, name: 'DI5', conn: 'H8' },
+  { bit: 2, name: 'DI6', conn: 'H9' },
+  { bit: 0, name: 'IO1_0', conn: null },
+  { bit: 1, name: 'IO1_1', conn: null },
 ];
+
+/** «Положение не назначено» в настройках din_lever_* (cfg_board.h DIN_NONE) */
+export const DIN_NONE = 255;
+
+/** Положения рычага в настройках din_lever_* и их подписи */
+export const DIN_LEVER_FIELDS = [
+  { field: 'din_lever_p', label: 'P' },
+  { field: 'din_lever_r', label: 'R' },
+  { field: 'din_lever_f1', label: '1' },
+  { field: 'din_lever_f2', label: '2' },
+];
+
+/**
+ * Умолчания прошивки (cfg_settings.cpp, ADR-0057): входы рычага не назначены
+ * (машина в P с кодом 7, пока их не назначат), все входы включаются нулём
+ */
+export const DIN_DEFAULTS = {
+  din_lever_p: DIN_NONE, din_lever_r: DIN_NONE, din_lever_f1: DIN_NONE, din_lever_f2: DIN_NONE,
+  din_active_high: 0,
+};
+
+/** «DI1 · H7» по номеру входа; неразведённый — «IO1_0 (не разведён)» */
+export function dinInputName(bit) {
+  const d = PANEL_INPUTS.find((x) => x.bit === bit);
+  if (!d) return `вход ${bit}`;
+  return d.conn ? `${d.name} · ${d.conn}` : `${d.name} (не разведён)`;
+}
 
 // Имена команд для сообщений об отказе (app_protocol.h)
 export const COMMAND_NAMES = {

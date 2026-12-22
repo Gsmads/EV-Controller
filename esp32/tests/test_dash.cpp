@@ -65,6 +65,7 @@ void test_copies_match_nano(void) {
     ASSERT_EQ(LEVER_F2, DASH_LEVER_F2, "LEVER_F2");
     ASSERT_EQ(LEVER_MULTI, DASH_LEVER_MULTI, "LEVER_MULTI");
     ASSERT_EQ(LEVER_UNKNOWN, DASH_LEVER_UNKNOWN, "LEVER_UNKNOWN");
+    ASSERT_EQ(LEVER_CONFIG, DASH_LEVER_CONFIG, "LEVER_CONFIG");
     ASSERT_EQ(SPEED_NO_DATA, DASH_SPEED_NO_DATA, "SPEED_NO_DATA");
     ASSERT_EQ(SAFETY_LOCKED, DASH_SAFETY_LOCKED, "SAFETY_LOCKED");
     ASSERT_EQ(SAFETY_DRIVE, DASH_SAFETY_DRIVE, "SAFETY_DRIVE");
@@ -276,6 +277,8 @@ void test_modes(void) {
     check_mode(DRIVE_MODE_ECO, LEVER_NONE, "ЭКО", DASH_COLOR_ECO, 0, "рычаг в пути");
     check_mode(DRIVE_MODE_NEUTRAL, LEVER_MULTI, "СБОЙ РЫЧАГА", DASH_COLOR_ALARM, 0, "две позиции сразу");
     check_mode(DRIVE_MODE_NEUTRAL, LEVER_UNKNOWN, "РЫЧАГ ?", DASH_COLOR_WARN, 0, "входы не прочитаны");
+    /* Входы рычага настроены неверно (ADR-0057): машина в P, плашка — куда смотреть */
+    check_mode(DRIVE_MODE_NEUTRAL, LEVER_CONFIG, "НАСТРОЙКА РЫЧАГА", DASH_COLOR_ALARM, 0, "входы рычага настроены неверно");
 }
 
 void test_bench(void) {

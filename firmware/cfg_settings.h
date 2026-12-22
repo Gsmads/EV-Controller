@@ -28,7 +28,7 @@
  * ==================================================================== */
 
 #define SETTINGS_MAGIC          0x4556  /* "EV" */
-#define SETTINGS_VERSION        11      /* v11: умолчание скорости 100000 (ADR-0056); раскладка v10 */
+#define SETTINGS_VERSION        12      /* v12: входы рычага и их полярность (ADR-0057) */
 
 /* Биты settings_t.motor_fwd_dir_high */
 #define MOTOR_FWD_DIR_HIGH_LEFT   0x01
@@ -50,6 +50,7 @@
 #define SETTINGS_SIZE_V8        211     /* + канал тока и опора АЦП */
 #define SETTINGS_SIZE_V9        213     /* + фильтр дребезга энкодера */
 #define SETTINGS_SIZE_V10       214     /* + разрешение запуска */
+#define SETTINGS_SIZE_V11       214     /* раскладка v10, умолчание скорости 100000 */
 
 /** Что делать при потере связи (ADR-0006). Номера хранятся в EEPROM
     и не меняются. */
@@ -263,6 +264,18 @@ typedef struct __attribute__((packed)) {
        поэтому включать — когда пульт стоит и проверен. Выключить можно
        с ноутбука по USB. */
     uint8_t  start_lock;
+
+    /* --- Входы рычага (v12), ADR-0057 ---
+       Номер входа — бит порта 1 PCA9535 (0…7), DIN_NONE — положение не
+       назначено. din_active_high: бит N = 1 — вход N включён единицей,
+       0 — нулём (замыкание на минус, как на плате владельца). Связку
+       проверяет svc_mode: два положения на одном входе, разная полярность
+       назначенных входов или ни одного входа — рычаг стоит в P. */
+    uint8_t  din_lever_p;
+    uint8_t  din_lever_r;
+    uint8_t  din_lever_f1;
+    uint8_t  din_lever_f2;
+    uint8_t  din_active_high;
 
 } settings_t;
 

@@ -6,7 +6,9 @@
  * - Lights:          свет с ESP32: фара, поворотники, габариты, стоп, рычаг (ADR-0049)
  * - CommStats:       статистика связи
  */
-import { PANEL_INPUTS } from '../protocol.js';
+import { PANEL_INPUTS, DIN_LEVER_FIELDS, DIN_DEFAULTS } from '../protocol.js';
+
+const LEVER_CONFIG = 7;   // svc_mode.h: входы рычага настроены неверно (ADR-0057)
 
 export class SourceIndicatorWidget {
   constructor(container, store) {
@@ -54,8 +56,12 @@ export class SourceIndicatorWidget {
 /**
  * Входы разъёмов панели как их прочитал PCA9535 (телеметрия с v4). Раньше
  * здесь стояла заглушка с выдуманными «Ignition» и «Eco», которые всегда
- * горели (CLAUDE.md §7). Замкнутый вход — 0 (PANEL_ACTIVE_LOW), светодиод
- * горит. Для П-7: повернуть рычаг и посмотреть, какой вход замкнулся.
+ * горели (CLAUDE.md §7). Светодиод горит, когда вход включён. Что значит
+ * «включён» и какое положение рычага на каком входе — настройки din_*
+ * (ADR-0057): их отдаёт в store вкладка «Настройки». Пока она их не
+ * прочитала, показаны умолчания прошивки (входы рычага не назначены, все
+ * входы включаются нулём — замыканием на минус), и блок так и пишет. Цифра справа — уровень входа
+ * как есть. Для П-7: повернуть рычаг и посмотреть, какой вход включился.
  */
 export class ExternalInputsWidget {
   constructor(container, store) {
@@ -67,25 +73,47 @@ export class ExternalInputsWidget {
   }
 
   _build() {
-    this.container.innerHTML = PANEL_INPUTS.map(({ bit, label }) => `
+    this.container.innerHTML = PANEL_INPUTS.map(({ bit, name, conn }) => `
       <div class="input-row" data-input="${bit}">
-        <span class="led"></span>${label}
+        <span class="led"></span><span class="din-name">${conn ? `${name} · ${conn}` : name}</span>
+        <span class="din-fn" data-fn></span><span class="din-level" data-level></span>
       </div>
-    `).join('') + '<div class="input-row" data-inputs-note></div>';
+    `).join('') + '<div class="input-row note" data-inputs-note></div>';
     this.$note = this.container.querySelector('[data-inputs-note]');
+  }
+
+  /** Настройки din_*: прочитанные вкладкой «Настройки» или умолчания прошивки */
+  _din() {
+    const din = this.store.get().din;
+    const known = !!din && Object.keys(DIN_DEFAULTS).every((k) => typeof din[k] === 'number');
+    return { cfg: known ? din : DIN_DEFAULTS, known };
   }
 
   render() {
     const t = this.store.getTelemetry();
     // Данные свежие, только пока кадр свежий и последний обмен с PCA9535 удался
     const fresh = t.fresh && t.pcaLink === 1;
-    for (const { bit } of PANEL_INPUTS) {
+    const { cfg, known } = this._din();
+    for (const { bit, conn } of PANEL_INPUTS) {
       const row = this.container.querySelector(`[data-input="${bit}"]`);
-      const closed = fresh && (t.panelInputs & (1 << bit)) === 0;
-      row.classList.toggle('active', closed);
-      row.querySelector('.led').classList.toggle('on', closed);
+      const level = (t.panelInputs >> bit) & 1;
+      const high = (cfg.din_active_high >> bit) & 1;
+      const on = fresh && level === high;
+      row.classList.toggle('active', on);
+      row.querySelector('.led').classList.toggle('on', on);
+      const fn = DIN_LEVER_FIELDS.filter(({ field }) => cfg[field] === bit).map(({ label }) => label);
+      row.querySelector('[data-fn]').textContent = fn.length ? `рычаг ${fn.join(', ')}` : '';
+      row.querySelector('[data-level]').textContent = fresh ? String(level) : '';
+      row.title = `бит ${bit} порта 1 PCA9535` + (conn ? '' : ', на плате не разведён') +
+                  ` · включён ${high ? 'единицей' : 'нулём (замкнут на минус)'}`;
     }
-    this.$note.textContent = fresh ? '' : 'нет данных: PCA9535 не отвечает или телеметрии нет';
+    const notes = [];
+    if (!fresh) notes.push('нет данных: PCA9535 не отвечает или телеметрии нет');
+    else if (t.lever === LEVER_CONFIG) {
+      notes.push('входы рычага настроены неверно — машина в P: «Настройки», группа «Рычаг режимов»');
+    }
+    if (!known) notes.push('назначение и полярность — умолчания прошивки (входы рычага не назначены); свои покажутся, когда откроется вкладка «Настройки»');
+    this.$note.textContent = notes.join(' · ');
   }
 
   destroy() { this._unsubscribe?.(); }

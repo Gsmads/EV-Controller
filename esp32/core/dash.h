@@ -34,6 +34,7 @@
 #define DASH_LEVER_F2        3u
 #define DASH_LEVER_MULTI     5u       /**< замкнуто больше одной позиции */
 #define DASH_LEVER_UNKNOWN   6u       /**< входы не прочитаны */
+#define DASH_LEVER_CONFIG    7u       /**< входы рычага настроены неверно (ADR-0057) */
 #define DASH_SPEED_NO_DATA   0u       /**< speed_state_t SPEED_NO_DATA (svc_speed.h) */
 #define DASH_SAFETY_LOCKED   0u       /**< safety_state_t (svc_safety.h) */
 #define DASH_SAFETY_DRIVE    1u

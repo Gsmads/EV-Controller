@@ -171,7 +171,8 @@ void test_settings_size(void) {
     ASSERT_EQ(SETTINGS_SIZE_V7 + 12, SETTINGS_SIZE_V8, "v8 = v7 + шесть полей канала тока по два байта");
     ASSERT_EQ(SETTINGS_SIZE_V8 + 2, SETTINGS_SIZE_V9, "v9 = v8 + порог фильтра энкодера");
     ASSERT_EQ(SETTINGS_SIZE_V9 + 1, SETTINGS_SIZE_V10, "v10 = v9 + разрешение запуска");
-    ASSERT_EQ(SETTINGS_SIZE_V10, sz, "v11 = v10: раскладка та же, сменилось умолчание скорости");
+    ASSERT_EQ(SETTINGS_SIZE_V10, SETTINGS_SIZE_V11, "v11 = v10: раскладка та же, сменилось умолчание скорости");
+    ASSERT_EQ(SETTINGS_SIZE_V11 + 5, sz, "v12 = v11 + четыре входа рычага и маска полярности");
     printf("  INFO: settings_t size = %u bytes\n", sz);
     /* Must fit in EEPROM with header + CRC */
     ASSERT(sz + 4 + 2 <= 1024, "settings + header + crc fits in 1KB EEPROM");
@@ -745,6 +746,54 @@ void test_migration_from_v10_baud(void) {
     ASSERT_EQ(UART_BAUD_CODE_250000, s->uart_baud_code, "выбор пользователя в v11 остаётся");
 }
 
+/* v12 (ADR-0057): входы рычага и полярность — из настроек. Блок v11
+   переносится со всеми прежними настройками, а входы рычага остаются не
+   назначены: прежняя раскладка на плате владельца стояла бы на висящих
+   входах (AUDIT H-12). До назначения машина стоит в P (test_svc_mode). */
+void test_migration_from_v11_din(void) {
+    printf("--- test_migration_from_v11_din ---\n");
+    memset(mock_eeprom, 0xFF, sizeof(mock_eeprom));
+    cfg_settings_init();
+    const settings_t *d0 = cfg_settings_get();
+    ASSERT_EQ(DIN_NONE, d0->din_lever_p, "умолчание: P не назначена");
+    ASSERT_EQ(DIN_NONE, d0->din_lever_r, "R не назначена");
+    ASSERT_EQ(DIN_NONE, d0->din_lever_f1, "«1» не назначена");
+    ASSERT_EQ(DIN_NONE, d0->din_lever_f2, "«2» не назначена");
+    ASSERT_EQ(0, d0->din_active_high, "все включены нулём");
+
+    uint8_t v11[SETTINGS_SIZE_V11];
+    memcpy(v11, cfg_settings_get(), SETTINGS_SIZE_V11);
+    v11[offsetof(settings_t, pedal_gas_min)] = 88;
+    v11[offsetof(settings_t, pedal_gas_min) + 1] = 0;
+    v11[offsetof(settings_t, uart_baud_code)] = UART_BAUD_CODE_250000;   /* выбор пользователя в v11 */
+
+    const uint16_t DATA_OFF = 4;
+    memset(mock_eeprom, 0xFF, sizeof(mock_eeprom));
+    mock_eeprom[0] = SETTINGS_MAGIC & 0xFF;
+    mock_eeprom[1] = (SETTINGS_MAGIC >> 8) & 0xFF;
+    mock_eeprom[2] = 11;
+    mock_eeprom[3] = 0;
+    memcpy(mock_eeprom + DATA_OFF, v11, SETTINGS_SIZE_V11);
+    uint16_t crc = 0xFFFF;
+    crc = util_crc16_update(crc, (uint8_t)(SETTINGS_MAGIC & 0xFF));
+    crc = util_crc16_update(crc, (uint8_t)(SETTINGS_MAGIC >> 8));
+    crc = util_crc16_update(crc, 11);
+    crc = util_crc16_update(crc, 0);
+    for (uint16_t i = 0; i < SETTINGS_SIZE_V11; i++) crc = util_crc16_update(crc, v11[i]);
+    mock_eeprom[DATA_OFF + SETTINGS_SIZE_V11]     = (uint8_t)(crc & 0xFF);
+    mock_eeprom[DATA_OFF + SETTINGS_SIZE_V11 + 1] = (uint8_t)(crc >> 8);
+
+    cfg_settings_init();
+    const settings_t *s = cfg_settings_get();
+    ASSERT_EQ(SETTINGS_SRC_MIGRATED, cfg_settings_source(), "версия 11 перенесена");
+    ASSERT_EQ(88, s->pedal_gas_min, "калибровка сохранена");
+    ASSERT_EQ(UART_BAUD_CODE_250000, s->uart_baud_code, "скорость, выбранная в v11, не тронута");
+    ASSERT_EQ(DIN_NONE, s->din_lever_p, "входы рычага после переноса не назначены");
+    ASSERT_EQ(DIN_NONE, s->din_lever_r, "R");
+    ASSERT_EQ(0, s->din_active_high, "полярность — включены нулём");
+    ASSERT_EQ(0, cfg_settings_repaired_count(), "замен умолчаниями нет");
+}
+
 /* Блок версии 3: v2 плюс четыре байта параметров UART. Проверяем, что
    обобщённая миграция тянет и его, а не только версию 2. */
 void test_migration_from_v3(void) {
@@ -1056,6 +1105,7 @@ int main(void) {
     test_migration_from_v7();
     test_migration_from_v9();
     test_migration_from_v10_baud();
+    test_migration_from_v11_din();
     test_uart_defaults();
     test_baud_table();
     test_migration_from_v2();

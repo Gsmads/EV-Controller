@@ -184,6 +184,11 @@ a.tab { text-decoration: none; }
 .led.on   { background: var(--accent-success); }
 .led.warn { background: var(--accent-warning); }
 .input-row.active { color: var(--text-primary); }
+.input-row .din-name { white-space: nowrap; }
+.input-row .din-fn { color: var(--accent-target); }
+.input-row .din-level { margin-left: auto; color: var(--text-dim); font-family: 'Geist Mono', monospace; }
+.input-row.note { grid-column: 1 / -1; color: var(--accent-warning); font-size: 11px; }
+.input-row.note:empty { display: none; }
 
 /* Lights */
 .lights-grid {
@@ -609,3 +614,9 @@ body[data-view="settings"] .settings-view { display: block; }
 /* Поле, которое прошивка не читает (ADR-0044): видно, но не обещает действия */
 .settings-row.unused .key, .settings-row.unused input,
 .settings-row.unused select { opacity: 0.45; }
+.settings-group .group-hint { color: var(--text-dim); font-size: 11px; margin: 0 0 6px; }
+/* Маска по входам (ADR-0057): сводка в колонке значения, флажки — строкой ниже */
+.settings-row .mask-summary { color: var(--text-primary); font-size: 11px; }
+.settings-row .mask { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 4px 14px; }
+.settings-row .mask label { display: flex; align-items: center; gap: 4px; color: var(--text-secondary); }
+.settings-row .mask-legend { flex-basis: 100%; color: var(--text-dim); font-size: 11px; }
