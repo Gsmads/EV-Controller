@@ -82,6 +82,8 @@ button { font: inherit; cursor: pointer; border: none; background: none; color: 
 .tab:hover { color: var(--text-primary); }
 .tab.active { color: var(--text-primary); border-bottom-color: var(--accent-current); }
 a.tab { text-decoration: none; }
+/* Настройки приняты, но не сохранены в EEPROM (AUDIT W-17) */
+.tab.unsaved::after { content: "●"; margin-left: 6px; color: var(--accent-warning); }
 .esp-links { margin-left: 12px; padding-left: 12px; border-left: 1px solid var(--border-emphasis); }
 
 .status-cluster {
@@ -593,12 +595,29 @@ button.light-cell:disabled { cursor: default; opacity: 0.5; }
 .settings-view { display: none; flex: 1; min-height: 0; padding: 16px 24px; overflow-y: auto; }
 body[data-view="settings"] .main-grid { display: none; }
 body[data-view="settings"] .settings-view { display: block; }
-.settings-bar { display: flex; align-items: center; gap: 12px; margin-bottom: 16px; }
+/* Полоса прилипает к верху: «Сохранить в EEPROM» нужна и у последней группы */
+.settings-bar {
+  position: sticky; top: -16px; z-index: 1;        /* вместе с отступом .settings-view */
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px;
+  margin-bottom: 16px; padding: 8px 12px;
+  background: var(--bg-base); border: 1px solid var(--border-emphasis);
+}
+.settings-view button.tab { top: 0; padding: 4px 10px; border: 1px solid var(--border-strong); }
 .settings-status { color: var(--text-secondary); font-size: 12px; }
+/* Есть что терять: кнопка сохранения залита, рядом — что пропадёт */
+.settings-unsaved { color: var(--accent-warning); font-size: 12px; }
+.settings-unsaved:empty { display: none; }
+.settings-bar.unsaved { border-color: var(--accent-warning); }
+.settings-bar.unsaved [data-act="save"], .settings-row [data-save] {
+  background: var(--accent-warning); border-color: var(--accent-warning);
+  color: var(--bg-deep); font-weight: 600;
+}
+.settings-view button:disabled { opacity: 0.5; cursor: default; }
+.settings-row.edited input, .settings-row.edited select { border-color: var(--accent-warning); }
 .settings-groups { display: grid; grid-template-columns: repeat(auto-fill, minmax(560px, 1fr)); gap: 16px 24px; }
 .settings-group { border: 1px solid var(--border-subtle); padding: 8px 12px; }
 .settings-row {
-  display: grid; grid-template-columns: minmax(180px, 1fr) 120px 90px 90px;
+  display: grid; grid-template-columns: minmax(180px, 1fr) 120px 90px 98px;
   align-items: center; gap: 8px; padding: 4px 0; font-size: 12px;
   border-bottom: 1px solid var(--border-subtle);
 }
