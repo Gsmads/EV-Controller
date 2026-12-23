@@ -522,16 +522,10 @@ uint16_t app_protocol_tx_dropped(void)
 
 void app_protocol_update(void)
 {
-    /* До 16 байт за вызов, чтобы не блокировать */
-    uint8_t max_bytes = 16;
-    while (max_bytes-- > 0) {
-        int16_t byte = hal_uart_read();
-        if (byte < 0) break;    /* B-2: пустота непредставима в данных */
-        parser_feed((uint8_t)byte);
-    }
-
     /* Фоновое сохранение завершилось — теперь ответ честный: ACK, если
-       память приняла запись, иначе отказ (изношенная ячейка) */
+       память приняла запись, иначе отказ (изношенная ячейка). Ответ
+       уходит до разбора входящих: SET_PARAM из этого же вызова в EEPROM
+       уже не попал, и его ACK обязан быть после ACK на SAVE. */
     if (save_ack_pending && !cfg_settings_save_busy()) {
         save_ack_pending = 0;
         if (cfg_settings_save_failed()) {
@@ -539,6 +533,14 @@ void app_protocol_update(void)
         } else {
             send_ack(CMD_SAVE_SETTINGS);
         }
+    }
+
+    /* До 16 байт за вызов, чтобы не блокировать */
+    uint8_t max_bytes = 16;
+    while (max_bytes-- > 0) {
+        int16_t byte = hal_uart_read();
+        if (byte < 0) break;    /* B-2: пустота непредставима в данных */
+        parser_feed((uint8_t)byte);
     }
 }
 
