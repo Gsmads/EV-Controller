@@ -1,6 +1,6 @@
 /**
  * @file hal_uart.h
- * @brief HAL: последовательный порт с поддержкой RS485
+ * @brief HAL: последовательный порт
  *
  * Реализация — hal_atmega328p.cpp (регистры, прерывания, делитель скорости)
  * поверх переносимых колец util_ring. Решение ADR-0018.
@@ -89,9 +89,3 @@ void hal_uart_set_tx_policy(hal_uart_tx_policy_t policy);
  * @return Число отказов
  */
 uint16_t hal_uart_tx_dropped(void);
-
-/**
- * @brief Управление направлением RS485
- * @param tx_mode 1 — передача, 0 — приём
- */
-void hal_uart_set_rs485_tx(uint8_t tx_mode);

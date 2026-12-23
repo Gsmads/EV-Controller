@@ -416,7 +416,7 @@ SPI.beginTransaction(SPISettings(2000000, MSBFIRST, SPI_MODE0));
 | D1 (TX) | UART TX / RS485 DI | Совпадает | — | ✓ |
 | D2 | INT0 — скорость правого колеса | Совпадает | — | ✓ |
 | D3 | INT1 — скорость левого колеса | Совпадает | — | ✓ |
-| D4 | RS485 DE/RE | Совпадает | — | ✓ |
+| D4 | RS485 DE/RE | Идёт на инверсную цепь `_L1_CS`, выходы U4 (AUDIT H-7, H-13); прошивка держит входом | — | ⚠️ |
 | D5 | **PWM_V (EPS)** | HX711 DOUT | Timer0 OC0B | ⚠️ Изменён |
 | D6 | **INTC1 (PCA9535 INT)** | PWM EPS | Timer0 OC0A | ⚠️ Изменён |
 | D7 | **CS_SPI (HC595 Latch)** | INT PCA9535 | — | ⚠️ Изменён |

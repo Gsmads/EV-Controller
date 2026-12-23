@@ -56,7 +56,6 @@ void    hal_uart_write(uint8_t d) { (void)hal_uart_write_buf(&d, 1); }
 void    hal_uart_init(uint32_t b) { (void)b; }
 uint8_t hal_uart_available(void) { return (uint8_t)(rx_len - rx_pos); }
 void    hal_uart_flush_rx(void) { rx_pos = rx_len; }
-void    hal_uart_set_rs485_tx(uint8_t m) { (void)m; }
 uint16_t hal_uart_tx_dropped(void) { return 0; }
 
 static uint32_t mock_millis_value;

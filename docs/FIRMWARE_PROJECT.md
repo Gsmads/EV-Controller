@@ -71,7 +71,7 @@ firmware/
 - GPIO (через регистры или Arduino API)
 - ADC 10-bit
 - PWM на Timer1 (10/9-bit, Phase-Correct/Fast, конфигурируемая частота)
-- UART (регистры USART0 + кольца util_ring + DE/RE для RS485)
+- UART (регистры USART0 + кольца util_ring); D4 — вход, RS485 не используется (AUDIT H-13)
 - EEPROM
 - System (millis, watchdog, IRQ save/restore)
 - Encoder ISR на INT0 (D2) / INT1 (D3) — для энкодеров колёс
@@ -145,7 +145,7 @@ svc_motor_apply((pwm || target) ? MOTOR_OUT_DRIVE : MOTOR_OUT_SAFE, pwm);
 - [ ] svc_motor: FSM безопасного переключения DIR/BRAKE/STOP (см. ARCHITECTURE.md §6.3)
 
 ### MVP-4+: RS485 + ESP32
-- [ ] Полноценный RS485 (DE/RE через D4) — пока работает на 9600 бод USB-UART
+- [x] Линия к ESP32 — RS232 через MAX213, 100000 бод (ADR-0056); RS485 и D4 не используются
 - [ ] Watchdog потери связи: если 500мс без команд → DRIVE_MODE_FAILSAFE
 
 ## 7. Параметры для уточнения экспериментально
