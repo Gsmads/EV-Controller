@@ -30,10 +30,16 @@ export function createCore() {
   }, 250);
 
   transport.addEventListener('connection', (e) => {
-    store.update({ connection: { connected: e.detail.connected } });
-    if (!e.detail.connected) markStale();
-    // Доверенное устройство разрешает запуск само при подключении (ADR-0048)
-    if (e.detail.connected) protocol.hello();
+    if (e.detail.connected) {
+      // Открытое соединение — ещё не связь: её подтверждает первый же ответ
+      // (status или телеметрия). Молчащая плата иначе выглядела бы живой, а
+      // E-STOP с этой страницы до неё не доходил (AUDIT W-20).
+      // Доверенное устройство разрешает запуск само при подключении (ADR-0048)
+      protocol.hello();
+    } else {
+      store.update({ connection: { connected: false } });
+      markStale();
+    }
   });
 
   transport.addEventListener('message', (e) => {
@@ -41,7 +47,7 @@ export function createCore() {
     switch (msg.type) {
       case 'telemetry':
         lastTelemetryAt = Date.now();
-        store.update({ telemetry: { ...msg, fresh: true } });
+        store.update({ connection: { connected: true }, telemetry: { ...msg, fresh: true } });
         break;
       case 'status':
         store.update({

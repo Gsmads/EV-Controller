@@ -30,6 +30,7 @@ static const char *TAG = "web";
 #define WS_PORT          8765     /* js/app.js: ws://адрес:8765, как у моста */
 #define HTTP_SOCKETS     4
 #define WS_SOCKETS       6        /* не больше CTL_MAX_CLIENTS */
+#define WS_CHECK_US      30000    /* как часто смотреть, стало ли новое соединение вкладкой */
 #define WS_MSG_MAX       512u     /* сообщения веба — десятки байт */
 #define OUT_SLOTS        12       /* буферы отправки: кадр телеметрии на 6 вкладок и ответы */
 
@@ -79,31 +80,33 @@ static int fd_of(uint8_t slot)
 }
 
 /* ====================================================================
- *  WebSocket
+ *  WebSocket: новое соединение становится вкладкой
+ *
+ *  ESP-IDF до 5.5.4 после рукопожатия звала ws_handler с методом GET, и
+ *  вкладка открывалась там. С 5.5.5 (и 6.0.1) не зовёт: соединение открыто,
+ *  а мост о нём не знает и молчит (AUDIT W-20). Свой обработчик на этот
+ *  случай у сервера есть, только если он включён в sdkconfig. Поэтому
+ *  спрашиваем сами: httpd_ws_get_fd_info() есть во всех версиях.
+ *
+ *  Всё, кроме таймера, выполняет задача сервера: гонок за s_new нет.
  * ==================================================================== */
 
-/** Мёртвую вкладку (телефон ушёл из зоны WiFi) TCP замечает за ~5 с,
-    а не за минуты: управление освобождается вовремя. TCP_NODELAY — чтобы
-    короткие ответы (ACK на E-STOP) не ждали склейки пакетов. */
-static esp_err_t ws_open_fn(httpd_handle_t hd, int fd)
+static_assert(WS_SOCKETS <= CTL_MAX_CLIENTS, "место у моста есть для каждого соединения");
+
+static int                s_new[WS_SOCKETS];    /* соединения без рукопожатия; -1 — свободно */
+static esp_timer_handle_t s_new_timer;
+
+static void new_drop(int fd)
 {
-    (void)hd;
-    int on = 1, idle = 2, intvl = 1, cnt = 3;
-    setsockopt(fd, SOL_SOCKET, SO_KEEPALIVE, &on, sizeof(on));
-    setsockopt(fd, IPPROTO_TCP, TCP_KEEPIDLE, &idle, sizeof(idle));
-    setsockopt(fd, IPPROTO_TCP, TCP_KEEPINTVL, &intvl, sizeof(intvl));
-    setsockopt(fd, IPPROTO_TCP, TCP_KEEPCNT, &cnt, sizeof(cnt));
-    setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &on, sizeof(on));
-    return ESP_OK;
+    for (int i = 0; i < WS_SOCKETS; i++) if (s_new[i] == fd) s_new[i] = -1;
 }
 
-/** Сервер зовёт это вместо close(): сокет закрываем сами */
-static void ws_close_fn(httpd_handle_t hd, int fd)
+static void new_add(int fd)
 {
-    (void)hd;
-    int slot = slot_find(fd, 1);
-    if (slot >= 0) ev_bridge_client_close((uint8_t)slot);
-    close(fd);
+    for (int i = 0; i < WS_SOCKETS; i++) {
+        if (s_new[i] < 0) { s_new[i] = fd; break; }
+    }
+    esp_timer_start_once(s_new_timer, WS_CHECK_US);     /* уже заведён — не ошибка */
 }
 
 /** Вкладка открыта через точку доступа машины, а не из домашней сети: с какого
@@ -120,18 +123,73 @@ static uint8_t via_ap(int fd)
     return wifi_mgr_is_ap_addr(ip) ? 1 : 0;
 }
 
+/** Рукопожатие прошло: место для вкладки и весть мосту. Повтор — прежнее место.
+    @return место; -1 — мест нет */
+static int tab_open(int fd)
+{
+    int slot = slot_find(fd, 0);
+    if (slot >= 0) return slot;
+    new_drop(fd);
+    slot = slot_take(fd);
+    if (slot >= 0) ev_bridge_client_open((uint8_t)slot, via_ap(fd));
+    return slot;
+}
+
+/** Кто из новых уже вкладка. Остались без рукопожатия — посмотреть ещё раз */
+static void check_new(void *arg)
+{
+    (void)arg;
+    int left = 0;
+    for (int i = 0; i < WS_SOCKETS; i++) {
+        int fd = s_new[i];
+        if (fd < 0) continue;
+        if (httpd_ws_get_fd_info(s_ws, fd) == HTTPD_WS_CLIENT_WEBSOCKET) tab_open(fd);
+        else left = 1;
+    }
+    if (left) esp_timer_start_once(s_new_timer, WS_CHECK_US);
+}
+
+static void on_new_timer(void *arg)
+{
+    (void)arg;
+    if (httpd_queue_work(s_ws, check_new, NULL) != ESP_OK) esp_timer_start_once(s_new_timer, WS_CHECK_US);
+}
+
+/* ====================================================================
+ *  WebSocket
+ * ==================================================================== */
+
+/** Мёртвую вкладку (телефон ушёл из зоны WiFi) TCP замечает за ~5 с,
+    а не за минуты: управление освобождается вовремя. TCP_NODELAY — чтобы
+    короткие ответы (ACK на E-STOP) не ждали склейки пакетов. */
+static esp_err_t ws_open_fn(httpd_handle_t hd, int fd)
+{
+    (void)hd;
+    int on = 1, idle = 2, intvl = 1, cnt = 3;
+    setsockopt(fd, SOL_SOCKET, SO_KEEPALIVE, &on, sizeof(on));
+    setsockopt(fd, IPPROTO_TCP, TCP_KEEPIDLE, &idle, sizeof(idle));
+    setsockopt(fd, IPPROTO_TCP, TCP_KEEPINTVL, &intvl, sizeof(intvl));
+    setsockopt(fd, IPPROTO_TCP, TCP_KEEPCNT, &cnt, sizeof(cnt));
+    setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &on, sizeof(on));
+    new_add(fd);
+    return ESP_OK;
+}
+
+/** Сервер зовёт это вместо close(): сокет закрываем сами */
+static void ws_close_fn(httpd_handle_t hd, int fd)
+{
+    (void)hd;
+    new_drop(fd);
+    int slot = slot_find(fd, 1);
+    if (slot >= 0) ev_bridge_client_close((uint8_t)slot);
+    close(fd);
+}
+
 static esp_err_t ws_handler(httpd_req_t *req)
 {
-    int fd = httpd_req_to_sockfd(req);
-    if (req->method == HTTP_GET) {          /* рукопожатие прошло: новая вкладка */
-        int slot = slot_take(fd);
-        if (slot < 0) {
-            ESP_LOGW(TAG, "WebSocket: мест нет, соединение закрыто");
-            return ESP_FAIL;
-        }
-        ev_bridge_client_open((uint8_t)slot, via_ap(fd));
-        return ESP_OK;
-    }
+    int slot = tab_open(httpd_req_to_sockfd(req));
+    if (slot < 0) return ESP_FAIL;
+    if (req->method == HTTP_GET) return ESP_OK;         /* само рукопожатие: ESP-IDF до 5.5.4 */
 
     httpd_ws_frame_t f;
     memset(&f, 0, sizeof(f));
@@ -144,9 +202,7 @@ static esp_err_t ws_handler(httpd_req_t *req)
         r = httpd_ws_recv_frame(req, &f, f.len);
         if (r != ESP_OK) return r;
     }
-    if (f.type != HTTPD_WS_TYPE_TEXT) return ESP_OK;
-    int slot = slot_find(fd, 0);
-    if (slot >= 0) ev_bridge_client_text((uint8_t)slot, (const char *)buf, f.len);
+    if (f.type == HTTPD_WS_TYPE_TEXT) ev_bridge_client_text((uint8_t)slot, (const char *)buf, f.len);
     return ESP_OK;
 }
 
@@ -598,6 +654,12 @@ void web_server_start(void)
 {
     s_lock = xSemaphoreCreateMutexStatic(&s_lock_buf);
     for (int i = 0; i < (int)CTL_MAX_CLIENTS; i++) s_fd[i] = -1;
+    for (int i = 0; i < WS_SOCKETS; i++) s_new[i] = -1;
+    esp_timer_create_args_t ta;
+    memset(&ta, 0, sizeof(ta));
+    ta.callback = on_new_timer;
+    ta.name = "ws_new";
+    ESP_ERROR_CHECK(esp_timer_create(&ta, &s_new_timer));
 
     httpd_config_t hc = HTTPD_DEFAULT_CONFIG();
     hc.server_port = HTTP_PORT;
