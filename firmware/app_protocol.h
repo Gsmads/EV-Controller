@@ -28,7 +28,7 @@
  *   Watchdog: если команда не приходит uart_pedal_timeout_ms (200мс) —
  *   виртуальная педаль сбрасывается в 0 автоматически.
  *
- * @version 5.3.0
+ * @version 5.4.0
  */
 #pragma once
 #include <stdint.h>
