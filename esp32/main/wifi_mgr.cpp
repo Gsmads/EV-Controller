@@ -197,6 +197,10 @@ static int connect_saved(void)
     esp_wifi_set_mode(WIFI_MODE_STA);
     esp_wifi_start();
     xEventGroupWaitBits(s_eg, BIT_STARTED, pdFALSE, pdFALSE, pdMS_TO_TICKS(3000));
+    /* Без сна (AUDIT W-18): по умолчанию приёмник спит между маяками роутера,
+       и рассылки для всех — «у кого этот адрес?», «кто ev-car.local?» —
+       теряются. Плата в сети есть, а открыть её неоткуда. */
+    if (esp_wifi_set_ps(WIFI_PS_NONE) != ESP_OK) ESP_LOGW(TAG, "Сон WiFi не выключился");
     for (int i = 0; i < s_saved_n; i++) {
         ESP_LOGI(TAG, "Пробую сеть «%s»", s_saved[i].ssid);
         if (try_network(&s_saved[i]) || try_network(&s_saved[i])) {
