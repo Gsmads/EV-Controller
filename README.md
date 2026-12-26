@@ -153,7 +153,7 @@ RS232: у KC868 свой SP3232 и разъём DB9, у Nano — адаптер 
 
 ```
 ├── firmware/            Прошивка Nano (плоская: так её собирают и Makefile, и Arduino IDE)
-├── esp32/               Прошивка ESP32 (ESP-IDF 5.5.3)
+├── esp32/               Прошивка ESP32 (ESP-IDF 6.1.1 или 5.5.3)
 │   ├── core/            Ядро без фреймворка: протокол, мост, свет, разрешение запуска, дисплей
 │   ├── main/            Оболочка ESP-IDF: UART, WiFi, веб, флеш, I2C, обновление, дисплей (LVGL)
 │   │   └── fonts/       Шрифты дисплея — готовые массивы (Inter, OFL)
@@ -189,7 +189,7 @@ RS232: у KC868 свой SP3232 и разъём DB9, у Nano — адаптер 
 | Прошивка | Чем собирается | Как заливается |
 |---|---|---|
 | Nano (Блок 2) | `make` (avr-gcc) или Arduino IDE | по USB, через загрузчик Nano |
-| ESP32 (Блок 1) | ESP-IDF 5.5.3 или готовые файлы из CI | первый раз по USB-C, дальше по WiFi |
+| ESP32 (Блок 1) | ESP-IDF 6.1.1 (или 5.5.3) или готовые файлы из CI | первый раз по USB-C, дальше по WiFi |
 
 ### Что понадобится
 
@@ -198,7 +198,7 @@ RS232: у KC868 свой SP3232 и разъём DB9, у Nano — адаптер 
 | USB-кабель к Nano (у клонов обычно mini-USB) и к KC868-A6 (USB-C) — с проводами данных, не только для зарядки | заливка |
 | Питание 12 В для KC868-A6 | плата работает от 12 В, держать его и во время заливки |
 | `avr-gcc` и `avrdude` — или Arduino IDE 2 | Nano |
-| ESP-IDF 5.5.3 — или только `esptool`, или браузер Chrome / Edge | ESP32 |
+| ESP-IDF 6.1.1 — или только `esptool`, или браузер Chrome / Edge | ESP32 |
 | Python 3 | мост, `esptool`, тесты |
 
 Пакеты Python лучше ставить в виртуальное окружение — новые Linux иначе
@@ -366,15 +366,18 @@ flasher_args.json                     те же адреса — для прог
 
 #### Собрать самому
 
-Версия ESP-IDF — **5.5.3**, та же, что в CI. Любой из способов:
+Версия ESP-IDF — **6.1.1** или **5.5.3**: CI собирает на обеих. Другая
+соберёт проект с предупреждением — её никто не проверял. Уже стоит одна из
+двух — оставайтесь на ней; ставить заново — 6.1.1. Любой из способов:
 
 - **VS Code** с расширением «ESP-IDF» от Espressif: при первой настройке
-  расширение ставит ESP-IDF — выбрать версию v5.5.3. Открыть папку
+  расширение ставит ESP-IDF — выбрать версию v6.1.1. Открыть папку
   `esp32/` как проект (не корень репозитория), цель — `esp32`. Команды —
   в терминале расширения: Ctrl+Shift+P → «ESP-IDF: Open ESP-IDF Terminal»;
-  `idf.py --version` должна показать v5.5.x.
-- **Windows без VS Code:** установщик ESP-IDF Tools с сайта Espressif,
-  версия 5.5.3; дальше — ярлык «ESP-IDF 5.5 PowerShell».
+  `idf.py --version` покажет версию.
+- **Windows без VS Code:** установщик Espressif EIM
+  (<https://dl.espressif.com/dl/eim/>), версия v6.1.1; дальше — в нём же
+  «Open IDF Terminal».
 - **Linux или macOS** из терминала:
 
   ```bash
@@ -382,7 +385,7 @@ flasher_args.json                     те же адреса — для прог
       cmake ninja-build ccache libffi-dev libssl-dev dfu-util libusb-1.0-0   # Debian / Ubuntu
   brew install cmake ninja dfu-util python3                                  # macOS
   mkdir -p ~/esp && cd ~/esp
-  git clone -b v5.5.3 --recursive https://github.com/espressif/esp-idf.git
+  git clone -b v6.1.1 --recursive https://github.com/espressif/esp-idf.git
   cd esp-idf && ./install.sh esp32
   . ~/esp/esp-idf/export.sh      # в каждом новом терминале
   ```
@@ -391,7 +394,7 @@ flasher_args.json                     те же адреса — для прог
   (сборке нужны и `firmware/`, и `tools/gui/`):
 
   ```bash
-  docker run --rm -v "$PWD":/project -w /project/esp32 espressif/idf:v5.5.3 idf.py build
+  docker run --rm -v "$PWD":/project -w /project/esp32 espressif/idf:v6.1.1 idf.py build
   ```
 
 **В Windows путь к проекту и к инструментам ESP-IDF — без пробелов и
@@ -409,8 +412,9 @@ idf.py build        # результат — esp32/build; веб пульта в
 ```
 
 Первая сборка скачивает компоненты `espressif/mdns`, `lvgl/lvgl` и
-`espressif/esp_lcd_gc9a01` из реестра Espressif — нужен интернет. Собирали раньше — удалите `esp32/sdkconfig`: иначе не
-подхватятся новые умолчания из `sdkconfig.defaults`.
+`espressif/esp_lcd_gc9a01` из реестра Espressif — нужен интернет. Собирали
+раньше — удалите `esp32/sdkconfig`: иначе не подхватятся новые умолчания из
+`sdkconfig.defaults`. Сменили версию ESP-IDF — ещё и папку `esp32/build`.
 
 #### Первая заливка по USB
 
@@ -481,6 +485,9 @@ wifi: Точка доступа машины: «EV-Car-1A2B», пароль «k7
 #### Дальше — по WiFi
 
 1. Взять `ev_block1.bin` — из архива CI или из `esp32/build/` после сборки.
+   Собран он должен быть не более старой ESP-IDF, чем та, которой плату
+   залили по USB: иначе загрузчик на плате запускать его не обязан. Файл из
+   CI собран на 6.1.1 и годится для обеих версий.
 2. Открыть <http://ev-car.local/update> (или <http://192.168.4.1/update>),
    выбрать файл, ввести PIN разрешения запуска, «Обновить».
 3. Машина перезапустится; страница сама дождётся её и покажет версию.

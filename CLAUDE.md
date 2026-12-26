@@ -137,7 +137,8 @@ cd tools/gui && pip install -r requirements.txt && python server.py
 cd esp32/tests && make run     # тесты ядра и сверка правил с мостом
 ```
 
-Прошивка ESP32 (ESP-IDF 5.5.3, ADR-0047; в CI — образ `espressif/idf`):
+Прошивка ESP32 (ESP-IDF 6.1.1 — на ней собирает владелец — и 5.5.3, CI собирает
+на обеих, образ `espressif/idf`; ADR-0047):
 ```bash
 cd esp32 && idf.py build       # веб вшивается сам; подробности — esp32/README.md
 ```
