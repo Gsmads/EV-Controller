@@ -342,7 +342,7 @@ void test_wifi_state(void) {
     memset(s.ap_ssid, '"', 32);
     s.saved_n = WIFI_PLAN_NETS_MAX;
     size_t longest = 0;
-    for (int f = 0; f <= WIFI_FAIL_SAME_SUBNET; f++) {
+    for (int f = 0; f < WIFI_FAIL_COUNT; f++) {
         for (int i = 0; i < WIFI_PLAN_NETS_MAX; i++) { memset(s.saved[i], '"', 32); s.fail[i] = (uint8_t)f; s.reason[i] = 255; }
         strcpy(s.ip, "192.168.100.100"); strcpy(s.ap_ip, "192.168.100.100");
         s.rssi = -127; s.channel = 13; s.tkip = 1; s.lost = 65535; s.phones = 10;

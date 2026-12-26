@@ -20,8 +20,11 @@ void ev_bridge_start(void);
 /** @brief Байты из линии Nano. Вызывает задача приёма UART. */
 void ev_bridge_nano_bytes(const uint8_t *data, size_t len);
 
-/** @brief Вкладка подключилась на месте client (0…CTL_MAX_CLIENTS−1) */
-void ev_bridge_client_open(uint8_t client);
+/**
+ * @brief Вкладка подключилась на месте client (0…CTL_MAX_CLIENTS−1)
+ * @param via_ap 1 — через точку доступа машины, 0 — из домашней сети
+ */
+void ev_bridge_client_open(uint8_t client, uint8_t via_ap);
 
 /** @brief Вкладка отключилась */
 void ev_bridge_client_close(uint8_t client);
@@ -34,6 +37,10 @@ int ev_bridge_client_text(uint8_t client, const char *text, size_t len);
 
 /** @brief Машина едет: свежая телеметрия, и в ней нет признака стоянки */
 int ev_bridge_moving(void);
+
+/** @brief Сколько пультов открыто через точку доступа машины (ADR-0058): пока
+ *         машина едет, а такой есть, домашняя сеть не ищется */
+int ev_bridge_pults_on_ap(void);
 
 /**
  * @brief Снимок для дисплея (ADR-0054): связь, телеметрия, свет, телефон

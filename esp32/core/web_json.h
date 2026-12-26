@@ -137,7 +137,9 @@ typedef struct {
  * home — "none", "connecting", "online", "pause", "held", "leaving",
  * "stopped" (wifi_plan_state_t); ssid — о какой сети речь; saved — все
  * сохранённые. why — причина последней неудачи словами, пусто — нет её,
- * reason — код драйвера. WEB_WIFI_JSON_MAX хватает на самый длинный ответ.
+ * reason — код драйвера. WEB_WIFI_JSON_MAX хватает на самый длинный ответ:
+ * управляющих знаков (в JSON каждый — 6 байт) в имени сети нет, страница
+ * такие имена не принимает.
  */
 #define WEB_WIFI_JSON_MAX 1600
 size_t web_json_wifi(const web_wifi_t *s, char *out, size_t cap);

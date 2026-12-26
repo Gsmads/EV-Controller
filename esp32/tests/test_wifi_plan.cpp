@@ -4,7 +4,8 @@
  *
  * Оболочка здесь — функция run(): такт 200 мс, как у задачи WiFi. Роутер
  * отвечает так, как задано в тесте. Коды причин — из esp_wifi_types_generic.h
- * ESP-IDF 5.5.3.
+ * ESP-IDF 5.5.3. В конце — случайные последовательности против модели
+ * драйвера: что он делает с командами не вовремя, взято из его исходников.
  */
 #include <stdio.h>
 #include <string.h>
@@ -16,33 +17,35 @@ static int pass = 0, fail = 0;
 #define ASSERT_STR(exp, got, msg) do { if (strcmp((exp), (got)) == 0) pass++; else { \
     printf("  FAIL: %s (exp=\"%s\" got=\"%s\")\n", msg, (exp), (got)); fail++; } } while (0)
 
-enum { ASSOC_LEAVE = 8, HANDSHAKE_4WAY = 15, BEACON_TIMEOUT = 200, NO_AP_FOUND = 201,
-       AUTH_FAIL = 202, HANDSHAKE_TIMEOUT = 204, NO_AP_SECURITY = 210, NO_AP_AUTHMODE = 211 };
+enum { AUTH_LEAVE = 3, ASSOC_LEAVE = 8, HANDSHAKE_4WAY = 15, STA_LEAVING = 36, BEACON_TIMEOUT = 200,
+       NO_AP_FOUND = 201, AUTH_FAIL = 202, HANDSHAKE_TIMEOUT = 204, NO_AP_SECURITY = 210, NO_AP_AUTHMODE = 211 };
 
 static wifi_plan_t P;
+static wifi_plan_in_t IN;
 static uint32_t now;
-static uint8_t  phones, moving;
 static int connects, disconnects;      /* сколько раз велено за последний run() */
-static int order[32], order_n;         /* к каким сетям, по порядку */
-static uint32_t first_at;              /* когда велено подключиться в первый раз */
+static int order[64], order_n;         /* к каким сетям, по порядку */
+static uint32_t search_ms;             /* сколько за последний run() шла попытка */
 
+static wifi_action_t tick(uint32_t t) { return wifi_plan_tick(&P, t, &IN); }
 static void fresh(uint8_t nets) {
-    now = 1000; phones = moving = 0; order_n = 0;
+    now = 100000; order_n = 0;
+    memset(&IN, 0, sizeof(IN));
     wifi_plan_init(&P, nets, now);
 }
 /** Такты в течение ms; answer — код, которым кончается каждая попытка через 2 с; 0 — роутер молчит */
 static void run(uint32_t ms, uint8_t answer) {
-    connects = disconnects = 0; first_at = 0;
+    connects = disconnects = 0; search_ms = 0;
     uint32_t end = now + ms, answer_at = 0;
     int waiting = 0;
     while ((int32_t)(end - now) > 0) {
         now += 200;
+        if (waiting) search_ms += 200;
         if (waiting && answer && (int32_t)(now - answer_at) >= 0) { waiting = 0; wifi_plan_lost(&P, answer, now); }
-        switch (wifi_plan_tick(&P, now, phones, moving)) {
+        switch (tick(now)) {
         case WIFI_DO_CONNECT:
             connects++;
-            if (!first_at) first_at = now;
-            if (order_n < 32) order[order_n++] = P.idx;
+            if (order_n < 64) order[order_n++] = P.idx;
             waiting = 1; answer_at = now + 2000;
             break;
         case WIFI_DO_DISCONNECT: disconnects++; waiting = 0; break;
@@ -50,12 +53,14 @@ static void run(uint32_t ms, uint8_t answer) {
         }
     }
 }
-/** До первого «подключиться» и сразу адрес от роутера */
+/** До ближайшего «подключиться» */
+static void until_connect(void) { while (tick(now) != WIFI_DO_CONNECT) now += 200; }
+/** Подключиться: до первой попытки и сразу адрес от роутера */
 static void online(void) {
-    while (wifi_plan_tick(&P, now, phones, moving) != WIFI_DO_CONNECT) now += 200;
+    until_connect();
     wifi_plan_joined(&P);
-    now += 800;
-    wifi_plan_got_ip(&P, 0, now);
+    now += 2800;
+    wifi_plan_got_ip(&P, WIFI_IP_OK, now);
 }
 
 void test_no_networks(void) {
@@ -69,14 +74,15 @@ void test_no_networks(void) {
 void test_first_connect(void) {
     printf("--- test_first_connect ---\n");
     fresh(1);
-    ASSERT_EQ(WIFI_DO_CONNECT, wifi_plan_tick(&P, now, 0, moving), "после включения — сразу");
+    ASSERT_EQ(WIFI_DO_CONNECT, tick(now), "после включения — сразу");
     ASSERT_EQ(WIFI_PLAN_CONNECTING, P.state, "подключается");
-    ASSERT_EQ(WIFI_DO_NOTHING, wifi_plan_tick(&P, now + 200, 0, moving), "второй раз не велит");
+    ASSERT_EQ(WIFI_DO_NOTHING, tick(now + 200), "второй раз не велит");
     wifi_plan_joined(&P);
-    wifi_plan_got_ip(&P, 0, now + 1000);
+    wifi_plan_got_ip(&P, WIFI_IP_OK, now + 1000);
     ASSERT_EQ(WIFI_PLAN_ONLINE, P.state, "в сети");
     ASSERT_EQ(WIFI_FAIL_NONE, P.fail[0], "причины неудачи нет");
     now += 1000;
+    IN.linked = 1;
     run(600000, NO_AP_FOUND);
     ASSERT_EQ(0, connects + disconnects, "в сети — ничего не делать");
 }
@@ -84,88 +90,166 @@ void test_first_connect(void) {
 void test_tries_and_pauses(void) {
     printf("--- test_tries_and_pauses ---\n");
     fresh(2);
-    run(12000, NO_AP_FOUND);
-    ASSERT_EQ(4, connects, "круг: две попытки у каждой из двух сетей");
+    run(10000, HANDSHAKE_TIMEOUT);
+    ASSERT_EQ(4, connects, "роутер сорвал вход — по две попытки у каждой сети");
     ASSERT_EQ(0, order[0], "сначала первая сеть");
     ASSERT_EQ(0, order[1], "она же ещё раз");
     ASSERT_EQ(1, order[2], "потом вторая");
     ASSERT_EQ(1, order[3], "она же ещё раз");
     ASSERT_EQ(0, disconnects, "роутер сам кончил попытку — отключаться не от чего");
+    fresh(2);
+    run(6000, NO_AP_FOUND);
+    ASSERT_EQ(2, connects, "сеть не видна — вторая попытка ни к чему, дальше следующая");
+    ASSERT_EQ(1, order[1], "следующая");
     ASSERT_EQ(WIFI_FAIL_NOT_FOUND, P.fail[0], "причина — сеть не видна");
     ASSERT_EQ(NO_AP_FOUND, P.reason[1], "и код драйвера");
 
-    /* Паузы между кругами: 5, 10, 20, 40, 60, 60 с */
-    static const uint32_t PAUSE[] = { 5000, 10000, 20000, 40000, 60000, 60000 };
+    static const uint32_t PAUSE[] = { 2000, 4000, 8000, 16000, 32000, 60000, 60000 };
     fresh(1);
     for (unsigned i = 0; i < sizeof(PAUSE) / sizeof(PAUSE[0]); i++) {
-        for (int k = 0; k < WIFI_PLAN_TRIES; k++) {
-            ASSERT_EQ(WIFI_DO_CONNECT, wifi_plan_tick(&P, now, 0, moving), "в срок — ищет");
-            now += 2000;
-            wifi_plan_lost(&P, NO_AP_FOUND, now);
-            ASSERT_EQ(k + 1 < WIFI_PLAN_TRIES ? WIFI_PLAN_SETTLE_MS : PAUSE[i], P.pause_ms, "пауза");
-            ASSERT_EQ(WIFI_DO_NOTHING, wifi_plan_tick(&P, now + P.pause_ms - 1, 0, moving), "раньше срока не ищет");
-            now += P.pause_ms;
-        }
+        ASSERT_EQ(WIFI_DO_CONNECT, tick(now), "в срок — ищет");
+        now += 2000;
+        wifi_plan_lost(&P, NO_AP_FOUND, now);
+        ASSERT_EQ(PAUSE[i], P.pause_ms, "пауза между кругами");
+        ASSERT_EQ(WIFI_DO_NOTHING, tick(now + P.pause_ms - 1), "раньше срока не ищет");
+        now += P.pause_ms;
     }
 }
 
 void test_silent_router(void) {
     printf("--- test_silent_router ---\n");
     fresh(1);
-    ASSERT_EQ(WIFI_DO_CONNECT, wifi_plan_tick(&P, now, 0, moving), "попытка");
-    ASSERT_EQ(WIFI_DO_NOTHING, wifi_plan_tick(&P, now + WIFI_PLAN_TRY_MS - 1, 0, moving), "ждём ответа");
-    ASSERT_EQ(WIFI_DO_DISCONNECT, wifi_plan_tick(&P, now + WIFI_PLAN_TRY_MS, 0, moving), "молчит — отключиться");
+    ASSERT_EQ(WIFI_DO_CONNECT, tick(now), "попытка");
+    ASSERT_EQ(WIFI_DO_NOTHING, tick(now + WIFI_PLAN_TRY_MS - 1), "ждём ответа");
+    ASSERT_EQ(WIFI_DO_DISCONNECT, tick(now + WIFI_PLAN_TRY_MS), "молчит — отключиться");
     ASSERT_EQ(WIFI_FAIL_REFUSED, P.fail[0], "роутер не ответил");
     ASSERT_EQ(0, P.reason[0], "кода нет");
     now += WIFI_PLAN_TRY_MS;
     wifi_plan_lost(&P, ASSOC_LEAVE, now + 50);          /* эхо нашего же отключения */
     ASSERT_EQ(1, P.tries, "эхо — не вторая неудача");
-    ASSERT_EQ(WIFI_DO_NOTHING, wifi_plan_tick(&P, now + WIFI_PLAN_SETTLE_MS - 1, 0, moving), "отключение успевает закончиться");
-    ASSERT_EQ(WIFI_DO_CONNECT, wifi_plan_tick(&P, now + WIFI_PLAN_SETTLE_MS, 0, moving), "вторая попытка");
+    ASSERT_EQ(WIFI_DO_NOTHING, tick(now + WIFI_PLAN_SETTLE_MS - 1), "отключение успевает закончиться");
+    ASSERT_EQ(WIFI_DO_CONNECT, tick(now + WIFI_PLAN_SETTLE_MS), "вторая попытка");
     now += WIFI_PLAN_SETTLE_MS;
-    wifi_plan_lost(&P, ASSOC_LEAVE, now + 100);         /* эхо опоздало */
-    ASSERT_EQ(WIFI_PLAN_CONNECTING, P.state, "опоздавшее эхо новую попытку не срывает");
-
-    /* Роутер принял, но адреса не дал */
+    /* Эхо опоздало: у драйвера оно 8, 3 или 36 — смотря что он делал */
+    static const uint8_t ECHO[] = { ASSOC_LEAVE, AUTH_LEAVE, STA_LEAVING };
+    for (unsigned i = 0; i < sizeof(ECHO); i++) {
+        wifi_plan_lost(&P, ECHO[i], now + 100);
+        ASSERT_EQ(WIFI_PLAN_CONNECTING, P.state, "опоздавшее эхо новую попытку не срывает");
+    }
     wifi_plan_joined(&P);
-    ASSERT_EQ(WIFI_DO_DISCONNECT, wifi_plan_tick(&P, now + WIFI_PLAN_TRY_MS, 0, moving), "адреса нет — отключиться");
+    ASSERT_EQ(WIFI_DO_DISCONNECT, tick(now + WIFI_PLAN_TRY_MS), "роутер принял, но адреса нет — отключиться");
     ASSERT_EQ(WIFI_FAIL_NO_ADDRESS, P.fail[0], "причина — роутер не дал адрес");
+
+    fresh(1);
+    tick(now);
+    wifi_plan_lost(&P, 0, now);
+    ASSERT_EQ(WIFI_PLAN_PAUSE, P.state, "драйвер попытку не начал — это неудача сразу");
 }
 
-void test_phone_on_own_ap(void) {
-    printf("--- test_phone_on_own_ap ---\n");
+/* Роутер не отвечает на вход: неверный пароль или слабый сигнал. Поиск — 4,5 с
+   (11 каналов по 120 мс, три по 360, между ними 14 раз по 150 на своём), вход —
+   до секунды, и ещё 10 с драйвер ждёт роутера («start 10s connect timer for 4
+   way handshake», libnet80211 5.5.3). Почему не вышло, знает только он */
+void test_slow_handshake(void) {
+    printf("--- test_slow_handshake ---\n");
     fresh(1);
-    ASSERT_EQ(WIFI_DO_CONNECT, wifi_plan_tick(&P, now, 0, moving), "первая попытка — сразу");
-    phones = 1;                                         /* телефон подключился, пока она шла */
-    wifi_plan_lost(&P, NO_AP_FOUND, now + 2000);
-    now += 2000;
-    run(600000, NO_AP_FOUND);
-    ASSERT_EQ(0, connects, "телефон на точке доступа — сеть не ищем: E-STOP не должен замирать");
-    ASSERT_EQ(WIFI_PLAN_HELD, P.state, "и это видно в состоянии");
-    phones = 0;
-    run(400, 0);
-    ASSERT_EQ(1, connects, "телефон ушёл — ищем");
+    until_connect();
+    int early = 0;
+    for (uint32_t t0 = now; now - t0 < 15500u; now += 100) early += tick(now) != WIFI_DO_NOTHING;
+    ASSERT_EQ(0, early, "сдаётся драйвер, а не мы");
+    wifi_plan_lost(&P, HANDSHAKE_TIMEOUT, now);
+    ASSERT_EQ(WIFI_FAIL_HANDSHAKE, P.fail[0], "и причина — его, а не «роутер не ответил»");
+}
 
-    /* Связь с домашней сетью пропала, а телефон — на точке доступа */
+void test_pult_on_the_move(void) {
+    printf("--- test_pult_on_the_move ---\n");
+    /* Домашней сети нет, пульт открыт через точку доступа, машина едет */
     fresh(1);
+    IN.pults = 1; IN.moving = 1;
+    run(600000, NO_AP_FOUND);
+    ASSERT_EQ(0, connects, "на ходу при пульте на точке доступа не ищем: E-STOP не запаздывает");
+    ASSERT_EQ(WIFI_PLAN_HELD, P.state, "и это видно в состоянии");
+    IN.moving = 0;
+    run(4000, 0);
+    ASSERT_EQ(0, connects, "притормозила — ещё не остановилась");
+    run(1400, 0);
+    ASSERT_EQ(1, connects, "стоит — ищем");
+    IN.moving = 1;
+    now += 200;
+    ASSERT_EQ(WIFI_DO_DISCONNECT, tick(now), "поехала — начатый поиск оборвать");
+    ASSERT_EQ(WIFI_FAIL_NONE, P.fail[0], "оборванный поиск — не неудача сети");
+
+    /* Роутер уже принял: по каналам радио больше не ходит, досмотреть до адреса */
+    fresh(1);
+    until_connect();
+    wifi_plan_joined(&P);
+    IN.pults = 1; IN.moving = 1;
+    ASSERT_EQ(WIFI_DO_NOTHING, tick(now + 200), "роутер принял — не рвать");
+    wifi_plan_got_ip(&P, WIFI_IP_OK, now + 900);
+    ASSERT_EQ(WIFI_PLAN_ONLINE, P.state, "в сети");
+
+    /* Сеть сменили посреди поиска и сразу поехали */
+    fresh(1);
+    until_connect();
+    wifi_plan_set_nets(&P, 1, now);
+    IN.pults = 1; IN.moving = 1;
+    ASSERT_EQ(WIFI_DO_DISCONNECT, tick(now + 200), "поиск прежней сети оборвать сразу, не через секунду");
+
+    /* Десять минут «10 с едем, 2 с стоим» */
+    fresh(1);
+    IN.pults = 1;
+    uint32_t moving_search = 0;
+    int total = 0;
+    for (int i = 0; i < 50; i++) {
+        IN.moving = 1; run(10000, 0); moving_search += search_ms; total += connects;
+        IN.moving = 0; run(2000, 0); total += connects;
+    }
+    ASSERT_EQ(0, total, "короткие остановки поиск не запускают");
+    ASSERT_EQ(0, moving_search, "и на ходу он не идёт");
+    /* То же с остановками по 8 с: не чаще, чем велят паузы */
+    total = 0; moving_search = 0;
+    for (int i = 0; i < 33; i++) {
+        IN.moving = 1; run(10000, 0); moving_search += search_ms; total += connects;
+        IN.moving = 0; run(8000, 0); total += connects;
+    }
+    ASSERT_EQ(1, total <= 12, "остановки не сбрасывают растущую паузу");
+    ASSERT_EQ(1, moving_search <= 200u * 12u, "после трогания поиск живёт не дольше такта");
+}
+
+void test_pult_left(void) {
+    printf("--- test_pult_left ---\n");
+    fresh(1);
+    IN.pults = 1; IN.moving = 1;
+    run(2000, 0);
+    IN.pults = 0;                                       /* телефон переподключается к точке доступа */
+    run(WIFI_PLAN_PULT_MS - 1000, 0);
+    ASSERT_EQ(0, connects, "пульт пропал на ходу — эфир для него свободен");
+    run(2000, 0);
+    ASSERT_EQ(1, connects, "не вернулся — ищем и на ходу");
+
+    /* Забытый планшет на точке доступа — без пульта, его здесь нет вовсе */
+    fresh(1);
+    IN.moving = 1;
     online();
-    phones = 2;
-    run(5000, 0);
-    ASSERT_EQ(WIFI_PLAN_ONLINE, P.state, "телефон на точке доступа домашней сети не мешает");
     wifi_plan_lost(&P, BEACON_TIMEOUT, now);
-    run(60000, NO_AP_FOUND);
-    ASSERT_EQ(0, connects, "и после обрыва не ищем, пока он там");
-    ASSERT_EQ(WIFI_PLAN_HELD, P.state, "поиск отложен");
+    run(400, 0);
+    ASSERT_EQ(1, connects, "домашняя сеть пропала на ходу — вернуть сразу: там пульт с E-STOP");
+}
+
+void test_standing_with_pult(void) {
+    printf("--- test_standing_with_pult ---\n");
+    fresh(1);
+    IN.pults = 1;
+    run(120000, NO_AP_FOUND);
+    ASSERT_EQ(1, connects >= 5 && connects <= 7, "на стоянке ищем и при пульте на точке доступа, но всё реже");
+    ASSERT_EQ(1, search_ms <= 14000u, "поиск — малая часть времени");
 }
 
 void test_lost_and_back(void) {
     printf("--- test_lost_and_back ---\n");
     fresh(3);
-    /* Первая сеть не видна, работает вторая */
-    ASSERT_EQ(WIFI_DO_CONNECT, wifi_plan_tick(&P, now, 0, moving), "первая");
-    wifi_plan_lost(&P, NO_AP_FOUND, now); now += 400;
-    wifi_plan_tick(&P, now, 0, moving);
-    wifi_plan_lost(&P, NO_AP_FOUND, now); now += 400;
+    until_connect(); now += 2800;
+    wifi_plan_lost(&P, NO_AP_FOUND, now);               /* первая сеть не видна, работает вторая */
     online();
     ASSERT_EQ(1, P.idx, "подключились ко второй");
     ASSERT_EQ(0, P.lost, "обрывов не было");
@@ -174,107 +258,48 @@ void test_lost_and_back(void) {
     ASSERT_EQ(1, P.lost, "обрыв посчитан");
     ASSERT_EQ(WIFI_FAIL_SIGNAL, P.fail[1], "причина — роутер пропал");
     order_n = 0;
-    run(400, 0);
-    ASSERT_EQ(1, connects, "сразу снова");
-    ASSERT_EQ(1, order[0], "к той же сети");
-    wifi_plan_got_ip(&P, 0, now);
+    run(8000, NO_AP_FOUND);
+    ASSERT_EQ(3, order_n, "круг — все три сети");
+    ASSERT_EQ(1, order[0], "первой — та, где были");
+    ASSERT_EQ(2, order[1], "потом следующая");
+    ASSERT_EQ(0, order[2], "и первая из списка");
+    until_connect();
+    ASSERT_EQ(1, P.idx, "новый круг — снова с неё");
+    now += 2800;
+    wifi_plan_got_ip(&P, WIFI_IP_OK, now);
     ASSERT_EQ(WIFI_PLAN_ONLINE, P.state, "вернулись");
     ASSERT_EQ(WIFI_FAIL_NONE, P.fail[1], "причина снята");
     ASSERT_EQ(1, P.lost, "счёт обрывов остаётся");
 }
 
-void test_last_good_first(void) {
-    printf("--- test_last_good_first ---\n");
-    fresh(3);
-    for (int i = 0; i < 2; i++) {                       /* первая сеть не видна */
-        while (wifi_plan_tick(&P, now, 0, 0) != WIFI_DO_CONNECT) now += 200;
-        wifi_plan_lost(&P, NO_AP_FOUND, now);
-    }
-    online();
-    ASSERT_EQ(1, P.idx, "в сети — вторая");
-    wifi_plan_lost(&P, BEACON_TIMEOUT, now);
-    order_n = 0;
-    run(16000, NO_AP_FOUND);
-    ASSERT_EQ(6, order_n, "круг — все три сети");
-    ASSERT_EQ(1, order[0], "первой — та, где были");
-    ASSERT_EQ(2, order[2], "потом следующая");
-    ASSERT_EQ(0, order[4], "и первая из списка");
-
-    /* Поиск прервал телефон на точке доступа; ушёл — снова с той, где были */
-    fresh(2);
-    online();
-    wifi_plan_lost(&P, BEACON_TIMEOUT, now);
-    order_n = 0;
-    run(6000, NO_AP_FOUND);
-    ASSERT_EQ(1, order[order_n - 1], "дошли до второй сети");
-    phones = 1;
-    run(30000, NO_AP_FOUND);
-    ASSERT_EQ(WIFI_PLAN_HELD, P.state, "поиск отложен");
-    phones = 0; order_n = 0;
-    run(400, 0);
-    ASSERT_EQ(1, connects, "телефон ушёл — ищем");
-    ASSERT_EQ(0, order[0], "с последней удачной сети, а не с места остановки");
-}
-
-void test_person_asked(void) {
-    printf("--- test_person_asked ---\n");
-    /* Сеть сохраняют со страницы, открытой через точку доступа: телефон — на ней */
-    fresh(0);
-    phones = 1;
-    run(10000, 0);
-    wifi_plan_set_nets(&P, 1, now);
-    run(400, 0);
-    ASSERT_EQ(1, connects, "человек попросил — телефон не помеха");
-    wifi_plan_lost(&P, HANDSHAKE_4WAY, now);
-    ASSERT_EQ(WIFI_FAIL_PASSWORD, P.fail[0], "неверный пароль назван");
-    run(400, 0);
-    ASSERT_EQ(1, connects, "вторая попытка — тоже");
-    wifi_plan_lost(&P, HANDSHAKE_TIMEOUT, now);
-    run(300000, 0);
-    ASSERT_EQ(0, connects, "круг кончился — дальше ждём, пока телефон уйдёт");
-    ASSERT_EQ(WIFI_FAIL_PASSWORD, P.fail[0], "причина остаётся на странице");
+void test_person_retry(void) {
+    printf("--- test_person_retry ---\n");
+    fresh(1);
+    run(60000, NO_AP_FOUND);
+    until_connect(); now += 2800;
+    wifi_plan_lost(&P, NO_AP_FOUND, now);
+    ASSERT_EQ(1, P.pause_ms >= 16000u, "пауза успела вырасти");
     wifi_plan_retry(&P, now);
     run(400, 0);
-    ASSERT_EQ(1, connects, "«Подключиться сейчас»");
-    wifi_plan_got_ip(&P, 0, now);
+    ASSERT_EQ(1, connects, "«Подключиться сейчас» — паузу не ждёт");
     wifi_plan_retry(&P, now);
     run(2000, 0);
-    ASSERT_EQ(0, connects + disconnects, "уже в сети — кнопка ничего не рвёт");
-
-    /* Нажали, пока шла обычная попытка, и на точке доступа телефон */
-    fresh(1);
-    wifi_plan_tick(&P, now, 0, moving);
-    phones = 1;
+    ASSERT_EQ(0, connects + disconnects, "уже ищет — кнопка ничего не рвёт");
+    wifi_plan_got_ip(&P, WIFI_IP_OK, now);
+    IN.linked = 1;
     wifi_plan_retry(&P, now);
-    wifi_plan_lost(&P, NO_AP_FOUND, now + 1500);
-    now += 1500;
-    run(400, 0);
-    ASSERT_EQ(1, connects, "вторая попытка идёт: её попросил человек");
-
-    /* Нажали на стоянке и поехали */
-    wifi_plan_lost(&P, NO_AP_FOUND, now);
-    wifi_plan_retry(&P, now);
-    moving = 1;
-    run(60000, NO_AP_FOUND);
-    ASSERT_EQ(0, connects, "на ходу с телефоном на точке доступа не ищем и по просьбе");
-    moving = 0;
-    run(400, 0);
-    ASSERT_EQ(1, connects, "остановились — просьба в силе");
-    fresh(1);
-    moving = 1;
-    run(400, 0);
-    ASSERT_EQ(1, connects, "без телефона на точке доступа ехать поиску не мешает");
+    run(2000, 0);
+    ASSERT_EQ(0, connects + disconnects, "уже в сети — тоже");
 }
 
 void test_reason_per_network(void) {
     printf("--- test_reason_per_network ---\n");
     fresh(2);
-    phones = 1;
     wifi_plan_set_nets(&P, 2, now);                     /* дома ввели неверный пароль, вторая сеть — дача */
-    for (int i = 0; i < 4; i++) {
-        while (wifi_plan_tick(&P, now, phones, moving) != WIFI_DO_CONNECT) now += 200;
-        wifi_plan_lost(&P, P.idx == 0 ? HANDSHAKE_4WAY : NO_AP_FOUND, now + 2000);
-        now += 2000;
+    for (int i = 0; i < 3; i++) {
+        until_connect();
+        now += 2800;
+        wifi_plan_lost(&P, P.idx == 0 ? HANDSHAKE_4WAY : NO_AP_FOUND, now);
     }
     ASSERT_EQ(0, P.idx, "круг кончился — на странице снова первая сеть");
     ASSERT_EQ(WIFI_FAIL_PASSWORD, P.fail[0], "у неё — неверный пароль");
@@ -291,8 +316,8 @@ void test_change_while_online(void) {
     fresh(1);
     online();
     wifi_plan_set_nets(&P, 2, now);
-    ASSERT_EQ(WIFI_DO_NOTHING, wifi_plan_tick(&P, now + WIFI_PLAN_LEAVE_MS - 1, 0, moving), "странице — получить ответ");
-    ASSERT_EQ(WIFI_DO_DISCONNECT, wifi_plan_tick(&P, now + WIFI_PLAN_LEAVE_MS, 0, moving), "потом — отключиться");
+    ASSERT_EQ(WIFI_DO_NOTHING, tick(now + WIFI_PLAN_LEAVE_MS - 1), "странице — получить ответ");
+    ASSERT_EQ(WIFI_DO_DISCONNECT, tick(now + WIFI_PLAN_LEAVE_MS), "потом — отключиться");
     now += WIFI_PLAN_LEAVE_MS;
     wifi_plan_lost(&P, ASSOC_LEAVE, now);
     ASSERT_EQ(0, P.lost, "своё отключение — не обрыв");
@@ -300,28 +325,65 @@ void test_change_while_online(void) {
     run(400, 0);
     ASSERT_EQ(1, connects, "новая сеть");
     ASSERT_EQ(0, order[0], "она первая в списке");
-    wifi_plan_got_ip(&P, 0, now);
+    now += 2800;
+    wifi_plan_got_ip(&P, WIFI_IP_OK, now);
 
-    wifi_plan_set_nets(&P, 0, now);
+    /* Двойное нажатие: второй запрос приходит, пока ждём отключения */
+    wifi_plan_set_nets(&P, 2, now);
+    wifi_plan_set_nets(&P, 2, now + 200);
     run(3000, 0);
-    ASSERT_EQ(1, disconnects, "«Забыть все сети» — отключиться");
+    ASSERT_EQ(1, disconnects, "двойное «Сохранить» — отключиться не забыла");
+    ASSERT_EQ(1, connects, "и подключается заново");
+    now += 2800;
+    wifi_plan_got_ip(&P, WIFI_IP_OK, now);
+    wifi_plan_set_nets(&P, 1, now);
+    wifi_plan_set_nets(&P, 0, now + 300);
+    run(3000, 0);
+    ASSERT_EQ(1, disconnects, "«Сохранить» и сразу «Забыть все сети» — отключиться");
     ASSERT_EQ(0, connects, "и больше не искать");
     ASSERT_EQ(WIFI_PLAN_NONE, P.state, "сетей нет");
 
-    /* Список сменили посреди попытки */
     fresh(1);
-    wifi_plan_tick(&P, now, 0, moving);
+    tick(now);
     wifi_plan_set_nets(&P, 1, now);
     run(3000, 0);
-    ASSERT_EQ(1, disconnects, "прежняя попытка прервана");
+    ASSERT_EQ(1, disconnects, "список сменили посреди попытки — прежняя прервана");
     ASSERT_EQ(1, connects, "и начата новая");
+}
+
+void test_driver_disagrees(void) {
+    printf("--- test_driver_disagrees ---\n");
+    /* Роутер и репитер с одним именем: на «отключиться» драйвер молча идёт ко второму */
+    fresh(1);
+    tick(now);
+    wifi_plan_set_nets(&P, 0, now);
+    run(1400, 0);
+    ASSERT_EQ(1, disconnects, "велено отключиться");
+    IN.linked = 1;
+    run(400, 0);
+    ASSERT_EQ(1, disconnects, "драйвер всё-таки в сети — отключить ещё раз");
+    IN.linked = 0;
+    run(5000, 0);
+    ASSERT_EQ(0, connects + disconnects, "отключился — больше ничего");
+
+    fresh(2);
+    tick(now); now += 2800;
+    wifi_plan_got_ip(&P, WIFI_IP_OTHER_NET, now);       /* адрес от прежней сети */
+    ASSERT_EQ(WIFI_DO_DISCONNECT, tick(now), "адрес от другой сети — отключиться");
+    IN.linked = 1;
+    ASSERT_EQ(WIFI_DO_NOTHING, tick(now + 200), "отключение идёт — не торопить");
+    IN.linked = 0;
+    now += 400;
+    ASSERT_EQ(WIFI_DO_CONNECT, tick(now), "и снова к нужной");
+    ASSERT_EQ(0, P.idx, "к той же, что просили");
+    ASSERT_EQ(0, P.tries, "это не её неудача");
 }
 
 void test_same_subnet(void) {
     printf("--- test_same_subnet ---\n");
     fresh(1);
-    wifi_plan_tick(&P, now, 0, moving);
-    wifi_plan_got_ip(&P, 1, now);
+    tick(now); now += 2800;
+    wifi_plan_got_ip(&P, WIFI_IP_SAME_SUBNET, now);
     run(600000, 0);
     ASSERT_EQ(1, disconnects, "адреса те же, что у точки доступа, — отключиться");
     ASSERT_EQ(0, connects, "и не пробовать снова: ответ не изменится");
@@ -345,24 +407,126 @@ void test_reasons(void) {
     static const struct { uint8_t reason, fail; } R[] = {
         { NO_AP_FOUND, WIFI_FAIL_NOT_FOUND }, { 212, WIFI_FAIL_NOT_FOUND },
         { NO_AP_SECURITY, WIFI_FAIL_SECURITY }, { NO_AP_AUTHMODE, WIFI_FAIL_SECURITY },
-        { HANDSHAKE_4WAY, WIFI_FAIL_PASSWORD }, { HANDSHAKE_TIMEOUT, WIFI_FAIL_PASSWORD },
-        { AUTH_FAIL, WIFI_FAIL_PASSWORD }, { BEACON_TIMEOUT, WIFI_FAIL_SIGNAL },
+        { HANDSHAKE_4WAY, WIFI_FAIL_PASSWORD }, { AUTH_FAIL, WIFI_FAIL_PASSWORD },
+        { HANDSHAKE_TIMEOUT, WIFI_FAIL_HANDSHAKE }, { BEACON_TIMEOUT, WIFI_FAIL_SIGNAL },
         { 2, WIFI_FAIL_REFUSED }, { 5, WIFI_FAIL_REFUSED }, { 205, WIFI_FAIL_REFUSED }, { 0, WIFI_FAIL_REFUSED } };
     for (unsigned i = 0; i < sizeof(R) / sizeof(R[0]); i++)
         ASSERT_EQ(R[i].fail, wifi_fail_of(R[i].reason), "код драйвера → причина");
     ASSERT_STR("", wifi_fail_text(WIFI_FAIL_NONE), "нет причины — нет текста");
-    for (int f = WIFI_FAIL_NOT_FOUND; f <= WIFI_FAIL_SAME_SUBNET; f++)
+    for (int f = 1; f < WIFI_FAIL_COUNT; f++)
         ASSERT_EQ(1, wifi_fail_text((uint8_t)f)[0] != 0, "у каждой причины есть слова");
     ASSERT_STR("", wifi_fail_text(99), "чужое число не роняет");
 }
 
-void test_time_wrap(void) {
-    printf("--- test_time_wrap ---\n");
-    fresh(1);
-    now = 0xFFFFFFFFu - 3000u;                          /* счётчик миллисекунд перейдёт через ноль */
-    wifi_plan_init(&P, 1, now);
-    run(11000, NO_AP_FOUND);
-    ASSERT_EQ(3, connects, "две попытки, пауза 5 с и третья — счётчик через ноль не мешает");
+/* ---- Случайные последовательности против модели драйвера ---- */
+
+/* Модель: esp_wifi_connect() в сети — «принято» и ничего; esp_wifi_disconnect()
+   посреди входа при втором роутере с тем же именем — молча к нему; эхо
+   отключения — 36 при поиске, 3 при входе, 8 в сети (libnet80211 5.5.3) */
+enum { D_IDLE = 0, D_SCAN, D_AUTH, D_CONN, D_ONLINE };
+static struct { int st, cfg, net, twins, ev, ev_arg; uint32_t next, ev_at; } D;
+static struct { int visible, good, twin; } AIR[5];     /* good: 0 — роутер отказал, 1 — пустил, 2 — молчит */
+static int saved[WIFI_PLAN_NETS_MAX], saved_n;
+static uint32_t seed;
+
+static uint32_t rnd(uint32_t n) { seed = seed * 1664525u + 1013904223u; return (seed >> 8) % n; }
+static void d_event(int type, int arg) { D.ev = type; D.ev_arg = arg; D.ev_at = now + 5 + rnd(40); }
+static void d_disconnect(void) {
+    int echo = D.st == D_SCAN ? STA_LEAVING : D.st == D_AUTH ? AUTH_LEAVE : ASSOC_LEAVE;
+    if (D.st == D_IDLE) return;
+    if (D.st == D_AUTH && D.twins) { D.twins = 0; D.next = now + 300; return; }
+    D.st = D_IDLE;
+    d_event(3, echo);
+}
+static int d_connect(int idx) {
+    if (idx >= saved_n || D.st == D_SCAN || D.st == D_AUTH) return 0;
+    D.cfg = saved[idx];
+    if (D.st == D_IDLE) { D.st = D_SCAN; D.net = D.cfg; D.twins = AIR[D.net].twin; D.next = now + 4500; }
+    return 1;
+}
+static void d_step(void) {
+    if (D.st == D_IDLE || (int32_t)(now - D.next) < 0) return;
+    if (D.st == D_SCAN) { if (AIR[D.net].visible) { D.st = D_AUTH; D.next = now + (AIR[D.net].good != 2 ? 200 : 10000); } else { D.st = D_IDLE; d_event(3, NO_AP_FOUND); } }
+    else if (D.st == D_AUTH) { if (AIR[D.net].good == 1) { D.st = D_CONN; D.next = now + 600; d_event(1, 0); }
+                               else { D.st = D_IDLE; d_event(3, AIR[D.net].good ? HANDSHAKE_TIMEOUT : HANDSHAKE_4WAY); } }
+    else if (D.st == D_CONN) { D.st = D_ONLINE; d_event(2, 0); }
+    else if (!AIR[D.net].visible) { D.st = D_IDLE; d_event(3, BEACON_TIMEOUT); }
+}
+static uint32_t busy_while_driving;     /* сколько подряд шёл поиск на ходу при пульте на точке доступа */
+static uint32_t worst_busy;
+static uint32_t tick_at;                /* следующий виток задачи: 200 мс после прошлого или по событию */
+
+static void live(uint32_t ms) {
+    for (uint32_t t = 0; t < ms; t += 20) {
+        now += 20;
+        d_step();
+        int act = (int32_t)(now - tick_at) >= 0;
+        if (D.ev && (int32_t)(now - D.ev_at) >= 0) {
+            int type = D.ev, arg = D.ev_arg;
+            D.ev = 0; act = 1;
+            if (type == 1) wifi_plan_joined(&P);
+            else if (type == 2) wifi_plan_got_ip(&P, P.idx < saved_n && D.net == saved[P.idx] ? WIFI_IP_OK : WIFI_IP_OTHER_NET, now);
+            else wifi_plan_lost(&P, (uint8_t)arg, now);
+        }
+        if (act) {
+            tick_at = now + 200;
+            IN.linked = D.st >= D_CONN;
+            wifi_action_t a = tick(now);
+            if (a == WIFI_DO_DISCONNECT) d_disconnect();
+            else if (a == WIFI_DO_CONNECT && !d_connect(P.idx)) { d_disconnect(); wifi_plan_lost(&P, 0, now); }
+        }
+        busy_while_driving = (D.st == D_SCAN && IN.pults && IN.moving) ? busy_while_driving + 20 : 0;
+        if (busy_while_driving > worst_busy) worst_busy = busy_while_driving;
+    }
+}
+
+void test_random_against_driver(void) {
+    static const int GOOD[] = { 1, 1, 1, 1, 0, 2 };
+    printf("--- test_random_against_driver ---\n");
+    int wrong = 0;
+    uint32_t bad_seed = 0;
+    worst_busy = 0;
+    for (uint32_t s = 1; s <= 4000; s++) {
+        seed = s * 7919u;
+        memset(&D, 0, sizeof(D));
+        for (int i = 0; i < 5; i++) { AIR[i].visible = rnd(3) != 0; AIR[i].good = GOOD[rnd(6)]; AIR[i].twin = rnd(3) == 0; }
+        saved_n = (int)rnd(4);
+        for (int i = 0; i < saved_n; i++) saved[i] = i;
+        fresh((uint8_t)saved_n);
+        if (rnd(2)) { now = 0u - rnd(400000); wifi_plan_init(&P, (uint8_t)saved_n, now); }   /* счётчик пройдёт через ноль */
+        busy_while_driving = 0;
+        tick_at = now + rnd(10) * 20;
+        for (int a = 0, n = 3 + (int)rnd(12); a < n; a++) {
+            switch (rnd(8)) {
+            case 0: case 1: {                           /* сохранить сеть: она — первой */
+                int id = (int)rnd(5), list[WIFI_PLAN_NETS_MAX], k = 0;
+                list[k++] = id;
+                for (int i = 0; i < saved_n && k < WIFI_PLAN_NETS_MAX; i++) if (saved[i] != id) list[k++] = saved[i];
+                memcpy(saved, list, sizeof(saved)); saved_n = k;
+                wifi_plan_set_nets(&P, (uint8_t)k, now);
+                break;
+            }
+            case 2: saved_n = 0; wifi_plan_set_nets(&P, 0, now); break;
+            case 3: wifi_plan_retry(&P, now); break;
+            case 4: IN.pults = (uint8_t)rnd(3); break;
+            case 5: IN.moving = (uint8_t)rnd(2); break;
+            default: { int id = (int)rnd(5); AIR[id].visible = (int)rnd(2); AIR[id].good = GOOD[rnd(6)]; break; }
+            }
+            static const uint32_t STEP[] = { 60, 200, 600, 1500, 4000, 9000, 20000, 90000 };
+            live(STEP[rnd(8)]);
+        }
+        /* Покой: машина стоит, все сети видны и пускают — машина обязана быть в своей сети */
+        IN.moving = 0;
+        for (int i = 0; i < 5; i++) AIR[i].visible = AIR[i].good = 1;
+        live(120000);
+        int ok = saved_n == 0 ? (P.state == WIFI_PLAN_NONE && D.st == D_IDLE)
+                              : (P.state == WIFI_PLAN_ONLINE && D.st == D_ONLINE && D.net == saved[P.idx]);
+        if (!ok) { wrong++; if (!bad_seed) bad_seed = s; }
+    }
+    ASSERT_EQ(0, wrong, "после любых событий план и драйвер сходятся, и машина в сети");
+    if (wrong) printf("  первый такой — номер %u\n", (unsigned)bad_seed);
+    ASSERT_EQ(1, worst_busy <= 220u, "на ходу при пульте на точке доступа поиск живёт не дольше такта");
+    printf("  4000 последовательностей; дольше всего поиск на ходу — %u мс\n", (unsigned)worst_busy);
 }
 
 int main(void) {
@@ -371,15 +535,18 @@ int main(void) {
     test_first_connect();
     test_tries_and_pauses();
     test_silent_router();
-    test_phone_on_own_ap();
+    test_slow_handshake();
+    test_pult_on_the_move();
+    test_pult_left();
+    test_standing_with_pult();
     test_lost_and_back();
-    test_last_good_first();
-    test_person_asked();
+    test_person_retry();
     test_reason_per_network();
     test_change_while_online();
+    test_driver_disagrees();
     test_same_subnet();
     test_reasons();
-    test_time_wrap();
+    test_random_against_driver();
     printf("\n  Results: %d passed, %d failed\n", pass, fail);
     return fail ? 1 : 0;
 }

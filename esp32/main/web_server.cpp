@@ -106,6 +106,20 @@ static void ws_close_fn(httpd_handle_t hd, int fd)
     close(fd);
 }
 
+/** Вкладка открыта через точку доступа машины, а не из домашней сети: с какого
+    своего адреса плата ей отвечает. Не узнали — считаем, что через неё: ошибка
+    в эту сторону только откладывает поиск домашней сети на ходу (ADR-0058) */
+static uint8_t via_ap(int fd)
+{
+    struct sockaddr_storage a;
+    socklen_t len = sizeof(a);
+    if (getsockname(fd, (struct sockaddr *)&a, &len) != 0) return 1;
+    uint32_t ip;
+    if (a.ss_family == AF_INET) memcpy(&ip, &((const struct sockaddr_in *)&a)->sin_addr, sizeof(ip));
+    else memcpy(&ip, (const uint8_t *)&((const struct sockaddr_in6 *)&a)->sin6_addr + 12, sizeof(ip));  /* ::ffff:a.b.c.d */
+    return wifi_mgr_is_ap_addr(ip) ? 1 : 0;
+}
+
 static esp_err_t ws_handler(httpd_req_t *req)
 {
     int fd = httpd_req_to_sockfd(req);
@@ -115,7 +129,7 @@ static esp_err_t ws_handler(httpd_req_t *req)
             ESP_LOGW(TAG, "WebSocket: мест нет, соединение закрыто");
             return ESP_FAIL;
         }
-        ev_bridge_client_open((uint8_t)slot);
+        ev_bridge_client_open((uint8_t)slot, via_ap(fd));
         return ESP_OK;
     }
 
@@ -275,6 +289,7 @@ static esp_err_t api_wifi_get(httpd_req_t *req)
 {
     char buf[WEB_WIFI_JSON_MAX];
     size_t n = wifi_mgr_status_json(buf, sizeof(buf));
+    if (n == 0) return httpd_resp_send_500(req);
     httpd_resp_set_type(req, "application/json");
     httpd_resp_set_hdr(req, "Cache-Control", "no-cache");
     return httpd_resp_send(req, buf, (ssize_t)n);
@@ -293,7 +308,7 @@ static esp_err_t api_wifi_post(httpd_req_t *req)
     }
     body[got] = 0;
 
-    /* Новая сеть переводит точку доступа на канал роутера, а новый пароль
+    /* Поиск новой сети уводит радио на другие каналы, а новый пароль
        перезапускает ESP32: на ходу пульт с E-STOP на это время пропал бы */
     if (ev_bridge_moving()) return reply(req, 0, "Машина едет: WiFi меняется только на стоянке");
 
@@ -303,6 +318,8 @@ static esp_err_t api_wifi_post(httpd_req_t *req)
     if (strcmp(action, "save") == 0) {
         if (form_get(body, "ssid", ssid, sizeof(ssid)) != 1 || !ssid[0])
             return reply(req, 0, "Имя сети — от 1 до 32 знаков");
+        for (const char *c = ssid; *c; c++)
+            if ((unsigned char)*c < 0x20) return reply(req, 0, "В имени сети непечатный знак");
         if (form_get(body, "pass", pass, sizeof(pass)) < 0 || (pass[0] && strlen(pass) < 8))
             return reply(req, 0, "Пароль сети — от 8 до 64 знаков или пусто для открытой сети");
         if (wifi_mgr_save_network(ssid, pass) != ESP_OK) return reply(req, 0, "Не сохранилось");

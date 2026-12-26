@@ -10,7 +10,7 @@
 #include "wifi_mgr.h"
 #include "wifi_plan.h"
 #include "web_json.h"
-#include "ev_bridge.h"           /* едет ли машина */
+#include "ev_bridge.h"           /* едет ли машина, открыт ли пульт через точку доступа */
 
 #include "esp_wifi.h"
 #include "esp_netif.h"
@@ -35,8 +35,9 @@ static const char *TAG = "wifi";
 #define NVS_NS       "wifi"
 #define HOSTNAME     "ev-car"   /* имя для DHCP (http://ev-car у многих роутеров) и mDNS (http://ev-car.local) */
 #define TICK_MS      200        /* такт задачи: WIFI_PLAN_* — сотни миллисекунд и больше */
-#define SIGNAL_MS    1000u      /* сигнал роутера и гости точки доступа — раз в секунду */
 #define START_MS     3000u      /* ожидание включения WiFi */
+#define RESTART_MS   5000       /* WiFi не включился — попробовать ещё раз */
+#define HOME_DWELL_MS 150       /* при поиске: столько на своём канале между чужими (30–150) */
 
 static_assert(WIFI_SAVED_MAX == WIFI_PLAN_NETS_MAX, "сетей в ядре и во флеше — поровну");
 
@@ -214,6 +215,18 @@ static bool radio_start(void)
     return true;
 }
 
+/** Поиск сети уводит радио с канала точки доступа на 120 мс и больше. Между
+    чужими каналами — подольше на своём, чтобы пульт успевал сказать своё.
+    Действует и на поиск при подключении; можно только после включения */
+static void soften_scan(void)
+{
+    wifi_scan_default_params_t c;
+    memset(&c, 0, sizeof(c));               /* 0 — значение по умолчанию */
+    c.home_chan_dwell_time = HOME_DWELL_MS;
+    esp_err_t r = esp_wifi_set_scan_parameters(&c);
+    if (r != ESP_OK) ESP_LOGW(TAG, "Настройка поиска не принята: %s", esp_err_to_name(r));
+}
+
 /** Начать попытку. false — драйвер её не принял */
 static bool sta_connect(int idx)
 {
@@ -257,16 +270,16 @@ static void put_ip(char out[16], esp_netif_t *nif)
 }
 
 /** Снимок состояния для страницы /wifi и дисплея */
-static void publish(const wifi_plan_t *p, uint8_t phones, const wifi_ap_record_t *router)
+static void publish(const wifi_plan_t *p, const wifi_ap_record_t *router)
 {
     web_wifi_t st;
     memset(&st, 0, sizeof(st));
     st.state = p->state;
     st.cur = p->idx;
-    memcpy(st.fail, p->fail, sizeof(st.fail));
+    memcpy(st.fail, p->fail, sizeof(st.fail));      /* закрытая сеть без пароля — ниже */
     memcpy(st.reason, p->reason, sizeof(st.reason));
     st.lost = p->lost;
-    st.phones = phones;
+    st.phones = phones_on_ap();
     memcpy(st.ap_ssid, s_ap_ssid, sizeof(st.ap_ssid));
     put_ip(st.ap_ip, s_ap_if);
     if (p->state == WIFI_PLAN_ONLINE) {
@@ -276,7 +289,11 @@ static void publish(const wifi_plan_t *p, uint8_t phones, const wifi_ap_record_t
         st.tkip = router->group_cipher == WIFI_CIPHER_TYPE_TKIP;
     }
     xSemaphoreTake(s_lock, portMAX_DELAY);
-    for (int i = 0; i < s_saved_n; i++) memcpy(st.saved[i], s_saved[i].ssid, sizeof(st.saved[i]));
+    for (int i = 0; i < s_saved_n; i++) {
+        memcpy(st.saved[i], s_saved[i].ssid, sizeof(st.saved[i]));
+        /* Без пароля драйвер ищет открытую сеть и про закрытую говорит «защита не та» */
+        if (st.fail[i] == WIFI_FAIL_SECURITY && !s_saved[i].pass[0]) st.fail[i] = WIFI_FAIL_NEED_PASSWORD;
+    }
     st.saved_n = (uint8_t)s_saved_n;
     s_status = st;
     xSemaphoreGive(s_lock);
@@ -289,28 +306,45 @@ static void on_lost(wifi_plan_t *p, uint8_t reason, uint32_t t)
     if (p->state != was) ESP_LOGW(TAG, "Домашняя сеть: %s (код %u)", wifi_fail_text(p->fail[idx]), (unsigned)reason);
 }
 
+/** Адрес от той ли сети, к которой подключаемся: прежняя попытка могла закончиться позже */
+static bool same_net(const wifi_plan_t *p, const wifi_ap_record_t *router)
+{
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    bool same = p->idx < s_saved_n && strcmp((const char *)router->ssid, s_saved[p->idx].ssid) == 0;
+    xSemaphoreGive(s_lock);
+    return same;
+}
+
 static void wifi_task(void *arg)
 {
     (void)arg;
-    if (!radio_start()) { vTaskDelete(NULL); return; }
+    while (!radio_start()) {                /* без точки доступа к машине не попасть */
+        esp_wifi_stop();
+        vTaskDelay(pdMS_TO_TICKS(RESTART_MS));
+    }
 
     static wifi_plan_t plan;
     static wifi_ap_record_t router;
     bool started = false;
-    uint8_t phones = 0;
-    uint32_t t0 = now_ms(), measured = t0 - SIGNAL_MS;
+    uint32_t t0 = now_ms();
     wifi_plan_init(&plan, (uint8_t)s_saved_n, t0);
     for (;;) {
         wifi_ev_t ev;
-        if (xQueueReceive(s_q, &ev, pdMS_TO_TICKS(TICK_MS)) == pdTRUE) {
-            uint32_t t = now_ms();
+        bool got = xQueueReceive(s_q, &ev, pdMS_TO_TICKS(TICK_MS)) == pdTRUE;
+        wifi_plan_in_t in;
+        in.linked = esp_wifi_sta_get_ap_info(&router) == ESP_OK;
+        in.pults = (uint8_t)ev_bridge_pults_on_ap();
+        in.moving = ev_bridge_moving() ? 1u : 0u;
+        if (!in.linked) memset(&router, 0, sizeof(router));
+        uint32_t t = now_ms();
+        if (got) {
             switch (ev.type) {
-            case EV_STARTED: started = true; break;
+            case EV_STARTED: started = true; soften_scan(); break;
             case EV_JOINED:  wifi_plan_joined(&plan); break;
             case EV_GOT_IP:
-                wifi_plan_got_ip(&plan, ev.arg, t);
+                if (in.linked && !same_net(&plan, &router)) wifi_plan_got_ip(&plan, WIFI_IP_OTHER_NET, t);
+                else wifi_plan_got_ip(&plan, ev.arg ? WIFI_IP_SAME_SUBNET : WIFI_IP_OK, t);
                 if (ev.arg) ESP_LOGW(TAG, "Домашняя сеть: %s", wifi_fail_text(WIFI_FAIL_SAME_SUBNET));
-                measured = t - SIGNAL_MS;
                 break;
             case EV_LOST:    on_lost(&plan, ev.arg, t); break;
             case EV_NETS:
@@ -323,27 +357,21 @@ static void wifi_task(void *arg)
             default: break;
             }
         }
-        uint32_t t = now_ms();
-        if ((uint32_t)(t - measured) >= SIGNAL_MS) {
-            measured = t;
-            phones = phones_on_ap();
-            if (plan.state != WIFI_PLAN_ONLINE || esp_wifi_sta_get_ap_info(&router) != ESP_OK) memset(&router, 0, sizeof(router));
-        }
         if (started || (uint32_t)(t - t0) >= START_MS) {
             uint8_t was = plan.state, idx = plan.idx;
-            switch (wifi_plan_tick(&plan, t, phones, ev_bridge_moving() ? 1u : 0u)) {
+            switch (wifi_plan_tick(&plan, t, &in)) {
             case WIFI_DO_CONNECT:
                 if (!sta_connect(plan.idx)) on_lost(&plan, 0, now_ms());
                 break;
             case WIFI_DO_DISCONNECT:
                 /* Время попытки вышло: драйвер об этом сам не скажет */
-                if (was == WIFI_PLAN_CONNECTING) ESP_LOGW(TAG, "Домашняя сеть: %s", wifi_fail_text(plan.fail[idx]));
+                if (was == WIFI_PLAN_CONNECTING && plan.fail[idx]) ESP_LOGW(TAG, "Домашняя сеть: %s", wifi_fail_text(plan.fail[idx]));
                 esp_wifi_disconnect();
                 break;
             default: break;
             }
         }
-        publish(&plan, phones, &router);
+        publish(&plan, &router);
     }
 }
 
@@ -396,6 +424,12 @@ static void snapshot(web_wifi_t *out)
     xSemaphoreTake(s_lock, portMAX_DELAY);
     *out = s_status;
     xSemaphoreGive(s_lock);
+}
+
+bool wifi_mgr_is_ap_addr(uint32_t ip)
+{
+    esp_netif_ip_info_t info;
+    return s_ap_if && esp_netif_get_ip_info(s_ap_if, &info) == ESP_OK && info.ip.addr == ip;
 }
 
 int wifi_mgr_addr(char *ip, size_t cap)

@@ -51,6 +51,8 @@ static uint8_t       s_qstore[EV_QUEUE_LEN * sizeof(ev_event_t)];
 static QueueHandle_t s_q;
 static web_bridge_t  s_bridge;        /* только задача моста трогает его */
 static volatile int  s_moving;
+static uint8_t       s_via_ap[CTL_MAX_CLIENTS];  /* вкладка пришла через точку доступа машины */
+static volatile int  s_pults_on_ap;   /* сколько таких */
 static volatile uint32_t s_dropped;   /* событий, не влезших в очередь */
 
 /* Снимок для дисплея (ADR-0054): пишет задача моста, читает задача дисплея */
@@ -131,7 +133,7 @@ void ev_bridge_nano_bytes(const uint8_t *data, size_t len)
     }
 }
 
-void ev_bridge_client_open(uint8_t client)  { post(EV_OPEN, client, 0, 0, portMAX_DELAY); }
+void ev_bridge_client_open(uint8_t client, uint8_t via_ap) { post(EV_OPEN, client, &via_ap, 1, portMAX_DELAY); }
 void ev_bridge_client_close(uint8_t client) { post(EV_CLOSE, client, 0, 0, portMAX_DELAY); }
 
 int ev_bridge_client_text(uint8_t client, const char *text, size_t len)
@@ -140,6 +142,17 @@ int ev_bridge_client_text(uint8_t client, const char *text, size_t len)
 }
 
 int ev_bridge_moving(void) { return s_moving; }
+int ev_bridge_pults_on_ap(void) { return s_pults_on_ap; }
+
+/** Кто и через какую сеть смотрит — для поиска домашней сети (ADR-0058) */
+static void note_pult(uint8_t client, uint8_t via_ap)
+{
+    if (client >= CTL_MAX_CLIENTS) return;
+    s_via_ap[client] = via_ap;
+    int n = 0;
+    for (unsigned i = 0; i < CTL_MAX_CLIENTS; i++) n += s_via_ap[i];
+    s_pults_on_ap = n;
+}
 
 void ev_bridge_dash(dash_input_t *out)
 {
@@ -376,10 +389,12 @@ static void bridge_task(void *arg)
                 break;
             case EV_OPEN:
                 web_bridge_client_open(&s_bridge, ev.client, t);
+                note_pult(ev.client, ev.len && ev.data[0]);
                 s_lights_force = 1;      /* новой вкладке — состояние света */
                 break;
             case EV_CLOSE:
                 web_bridge_client_close(&s_bridge, ev.client, t);
+                note_pult(ev.client, 0);
                 break;
             case EV_TEXT:
                 web_bridge_client_message(&s_bridge, ev.client, ev.data, ev.len, t);
