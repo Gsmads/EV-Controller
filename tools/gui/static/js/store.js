@@ -64,6 +64,9 @@ export class Store {
       // вкладка, held — какая-то вкладка. Сообщает мост.
       control: { you: false, held: false },
 
+      // Настройки приняты Nano, но не сохранены в EEPROM (вкладка «Настройки»)
+      settingsUnsaved: false,
+
       // Локальное UI-состояние (не из контроллера)
       ui: {
         gaugeMode: 'speed',  // 'speed' или 'pwm' — что показывать в центре

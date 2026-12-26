@@ -1090,6 +1090,35 @@ void test_change_during_crc_phase_is_saved(void) {
     ASSERT_EQ(77, cfg_settings_get()->motor_deadzone, "записано состояние на конец записи — 77, а не 40");
 }
 
+/* Симулятор AVR, 23.12.2026: настройка, поменянная в последнем шаге —
+   оба байта CRC уже в памяти, запись ещё числится идущей, — в EEPROM
+   не попадала, а ACK на SAVE уходил. Правило проверяется в каждом шаге,
+   а не в одном выбранном: всё, что поменяли, пока запись идёт, после неё
+   лежит в EEPROM. */
+void test_change_at_any_step_of_save_is_saved(void) {
+    printf("--- test_change_at_any_step_of_save_is_saved ---\n");
+    int checked = 0, lost = 0, first_lost = -1;
+    for (int k = 0; k < 2000; k++) {
+        memset(mock_eeprom, 0xFF, sizeof(mock_eeprom));
+        cfg_settings_init();
+        cfg_settings_save_start();
+        for (int i = 0; i < k && cfg_settings_save_busy(); i++) cfg_settings_save_step();
+        if (!cfg_settings_save_busy()) break;      /* запись кончилась — и правило тоже */
+        checked++;
+        uint8_t dz = 77;
+        cfg_settings_set_field((uint16_t)offsetof(settings_t, motor_deadzone), &dz, 1);
+        for (int i = 0; i < 2000 && cfg_settings_save_busy(); i++) cfg_settings_save_step();
+        cfg_settings_init();
+        if (!cfg_settings_is_loaded_from_eeprom() || cfg_settings_get()->motor_deadzone != 77) {
+            lost++;
+            if (first_lost < 0) first_lost = k;
+        }
+    }
+    ASSERT(checked > 200, "пройден каждый шаг записи в чистую память");
+    ASSERT_EQ(-1, first_lost, "шага, в котором изменение теряется, нет");
+    ASSERT_EQ(0, lost, "и всего потерянных изменений — 0");
+}
+
 int main(void) {
     printf("=========================================\n");
     printf("  cfg_settings Unit Tests\n");
@@ -1124,6 +1153,7 @@ int main(void) {
     test_background_save_step_rules();
     test_background_save_survives_change_mid_write();
     test_change_during_crc_phase_is_saved();
+    test_change_at_any_step_of_save_is_saved();
     test_save_gives_up_on_worn_cell();
     test_failed_save_leaves_old_block_or_defaults();
     test_motionless_profiles_cannot_accelerate();

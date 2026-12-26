@@ -51,6 +51,7 @@ export class HeaderWidget {
     this.$control   = this.container.querySelector('[data-control]');
     this.$controlTx = this.container.querySelector('[data-control-text]');
     this.$take      = this.container.querySelector('[data-take-control]');
+    this.$settings  = this.container.querySelector('[data-view="settings"]');
     this.$take.addEventListener('click', () => this.protocol?.takeControl());
     this._probeEsp32();
     // Вкладки: панель управления и настройки. E-STOP и педали внизу
@@ -99,6 +100,10 @@ export class HeaderWidget {
     const s = this.store.get();
     const c = s.connection;
     const t = s.telemetry;
+
+    // Настройки, которые пропадут при выключении питания, видны и с панели
+    this.$settings.classList.toggle('unsaved', s.settingsUnsaved);
+    this.$settings.title = s.settingsUnsaved ? 'Есть настройки, не сохранённые в EEPROM' : '';
 
     this.$dot.classList.toggle('disconnected', !c.connected);
     this._renderControl(s);

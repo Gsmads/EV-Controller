@@ -12,7 +12,7 @@
  * - hal_system:  millis/micros на своём Timer0, watchdog, IRQ
  * - hal_nvm:     долговременная память, на этой платформе avr/eeprom.h
  * - util_rom:    чтение постоянной памяти, на этой платформе PROGMEM
- * - hal_uart:    регистры USART0 + кольца util_ring + RS485 DE/RE
+ * - hal_uart:    регистры USART0 + кольца util_ring
  *
  * @version 1.0.0 (MVP-1)
  */
@@ -858,7 +858,7 @@ uint8_t hal_i2c_read_reg(uint8_t addr, uint8_t reg, uint8_t *data)
 }
 
 /* ====================================================================
- *  hal_uart — USART0 на кольцах util_ring + RS485
+ *  hal_uart — USART0 на кольцах util_ring
  *
  *  Переносимая часть (индексы, заполненность, отбрасывание блока целиком)
  *  живёт в util_ring и проверяется десктопными тестами. Здесь остаётся то,
@@ -894,9 +894,13 @@ void hal_uart_init(uint32_t baud)
     /* Приём, передача, прерывание по завершении приёма. 8N1 — умолчание. */
     UCSR0B = (1 << RXEN0) | (1 << TXEN0) | (1 << RXCIE0);
 
-    /* RS485: пин направления как выход, начальное состояние — приём */
-    hal_gpio_mode(PIN_RS485_DE_RE, GPIO_OUTPUT);
-    hal_gpio_write(PIN_RS485_DE_RE, GPIO_LOW);
+    /* RS485 выключен: линия к ESP32 — RS232 (ADR-0056). Цепь D4 держит
+       сама плата (R2 и инвертор U4), поэтому вывод — вход без подтяжки.
+       Выходом его делать нельзя: на плате до переделки П-4 он соединён
+       с двумя выходами U4, и ноль отсюда был коротким замыканием — грелся
+       микроконтроллер (AUDIT H-13). После П-4 цепь держит R2, и вход
+       годится тоже. */
+    hal_gpio_mode(PIN_RS485_DE_RE, GPIO_INPUT);
 }
 
 void hal_uart_set_tx_policy(hal_uart_tx_policy_t policy)
@@ -974,11 +978,6 @@ ISR(USART_UDRE_vect)
         return;
     }
     UDR0 = (uint8_t)b;
-}
-
-void hal_uart_set_rs485_tx(uint8_t tx_mode)
-{
-    hal_gpio_write(PIN_RS485_DE_RE, tx_mode ? GPIO_HIGH : GPIO_LOW);
 }
 
 /* ====================================================================

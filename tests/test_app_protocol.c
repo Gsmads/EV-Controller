@@ -56,7 +56,6 @@ void    hal_uart_write(uint8_t d) { (void)hal_uart_write_buf(&d, 1); }
 void    hal_uart_init(uint32_t b) { (void)b; }
 uint8_t hal_uart_available(void) { return (uint8_t)(rx_len - rx_pos); }
 void    hal_uart_flush_rx(void) { rx_pos = rx_len; }
-void    hal_uart_set_rs485_tx(uint8_t m) { (void)m; }
 uint16_t hal_uart_tx_dropped(void) { return 0; }
 
 static uint32_t mock_millis_value;
@@ -745,6 +744,46 @@ void test_save_and_reset_only_at_standstill(void) {
     ASSERT_EQ(SAFETY_LOCKED, svc_safety_get_state(), "после сброса — блокировка старта");
 }
 
+/** Команды, подтверждённые ACK, в порядке отправки ответов */
+static uint8_t acked_in_order(uint8_t *out, uint8_t max) {
+    uint8_t n_acks = 0;
+    uint16_t start = 0;
+    for (uint16_t i = 0; i < tx_len; i++) {
+        if (tx[i] != PROTO_DELIMITER) continue;
+        uint16_t unit_len = i - start;
+        if (unit_len > 0 && unit_len <= PROTO_MAX_ENCODED) {
+            uint8_t dec[PROTO_MAX_PACKET];
+            int16_t n = util_cobs_decode(&tx[start], (uint8_t)unit_len, dec, sizeof(dec));
+            if (n >= 4 && dec[0] == RSP_ACK && n_acks < max) out[n_acks++] = dec[1];
+        }
+        start = i + 1;
+    }
+    return n_acks;
+}
+
+/* Запись кончилась, ответ на SAVE ещё не ушёл, а в приёмнике уже лежит
+   SET_PARAM. В EEPROM его значения нет, и порядок ответов обязан это
+   говорить: сначала ACK на SAVE, потом ACK на SET. Раньше было наоборот,
+   и новое значение выглядело сохранённым. */
+void test_save_ack_precedes_later_set_param(void) {
+    printf("--- test_save_ack_precedes_later_set_param ---\n");
+    reset_all();
+    send_cmd(CMD_SAVE_SETTINGS, NULL, 0);
+    while (cfg_settings_save_busy()) cfg_settings_save_step();
+    ASSERT_EQ(-1, find_response(RSP_ACK), "запись кончилась, ответа ещё нет");
+
+    uint16_t off = (uint16_t)offsetof(settings_t, motor_deadzone);
+    uint8_t pl[4] = { (uint8_t)(off & 0xFF), (uint8_t)(off >> 8), 1, 77 };
+    send_cmd(CMD_SET_PARAM, pl, 4);
+    uint8_t order[4] = { 0, 0, 0, 0 };
+    ASSERT_EQ(2, acked_in_order(order, 4), "ответов два");
+    ASSERT_EQ(CMD_SAVE_SETTINGS, order[0], "первым — ACK на SAVE");
+    ASSERT_EQ(CMD_SET_PARAM, order[1], "за ним — ACK на SET_PARAM");
+    ASSERT_EQ(77, cfg_settings_get()->motor_deadzone, "значение принято");
+    cfg_settings_init();
+    ASSERT_EQ(0, cfg_settings_get()->motor_deadzone == 77, "и в EEPROM его действительно нет");
+}
+
 /* Изношенная ячейка EEPROM: раньше SAVE оставался без ответа навсегда
    (AUDIT S-9). Теперь — отказ с кодом «память не записалась», и веб
    говорит, что после перезапуска будут умолчания. */
@@ -955,6 +994,7 @@ int main(void) {
     test_estop_release_refused_with_gas();
     test_lock_only_at_standstill_unlock_always();
     test_save_and_reset_only_at_standstill();
+    test_save_ack_precedes_later_set_param();
     test_save_on_worn_eeprom_is_nacked();
     test_set_param_rearms_interlock();
     test_unused_param_not_implemented();
