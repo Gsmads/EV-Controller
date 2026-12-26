@@ -432,6 +432,12 @@ bool wifi_mgr_is_ap_addr(uint32_t ip)
     return s_ap_if && esp_netif_get_ip_info(s_ap_if, &info) == ESP_OK && info.ip.addr == ip;
 }
 
+bool wifi_mgr_on_ap(uint32_t ip)
+{
+    esp_netif_ip_info_t info;
+    return s_ap_if && esp_netif_get_ip_info(s_ap_if, &info) == ESP_OK && wifi_on_ap(ip, info.ip.addr, info.netmask.addr);
+}
+
 int wifi_mgr_addr(char *ip, size_t cap)
 {
     if (cap == 0) return 0;
@@ -444,10 +450,11 @@ int wifi_mgr_addr(char *ip, size_t cap)
     return home ? 1 : st.ap_ip[0] ? 2 : 0;
 }
 
-size_t wifi_mgr_status_json(char *out, size_t cap)
+size_t wifi_mgr_status_json(uint8_t from_ap, char *out, size_t cap)
 {
     web_wifi_t st;
     snapshot(&st);
+    st.from_ap = from_ap;
     return web_json_wifi(&st, out, cap);
 }
 

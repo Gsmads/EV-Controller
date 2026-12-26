@@ -151,7 +151,10 @@
   function homeRows(s) {
     const rows = [];
     if (s.home === 'online') {
-      rows.push(...row('Адрес в ней', link(s.ip)), ...row('или по имени', link('ev-car.local')),
+      // С точки доступа пульт откроется и по домашнему адресу, но замолчит,
+      // как только пропадёт домашняя сеть (AUDIT W-23): туда не зовём
+      rows.push(...row('Адрес в ней', s.fromAp ? s.ip + ' — для устройств домашней сети' : link(s.ip)),
+                ...row('или по имени', link('ev-car.local')),
                 ...row('Сигнал роутера', ''));
       rows[rows.length - 1].id = 'signal';      // меняется каждый раз: пишет load()
     }

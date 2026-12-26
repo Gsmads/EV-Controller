@@ -137,3 +137,11 @@ const char *wifi_fail_text(uint8_t fail);
 
 /** @brief Пересекаются ли две сети: адреса и маски в любом, но одном порядке байт */
 uint8_t wifi_same_subnet(uint32_t ip_a, uint32_t mask_a, uint32_t ip_b, uint32_t mask_b);
+
+/**
+ * @brief Устройство с адресом ip — на точке доступа машины?
+ *
+ * По его адресу, а не по тому, который оно открыло: на точке доступа машина
+ * отзывается и на свой домашний адрес (AUDIT W-23).
+ */
+uint8_t wifi_on_ap(uint32_t ip, uint32_t ap_ip, uint32_t ap_mask);

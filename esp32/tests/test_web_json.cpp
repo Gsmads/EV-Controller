@@ -322,11 +322,14 @@ void test_wifi_state(void) {
     size_t n = web_json_wifi(&s, buf, sizeof(buf));
     ASSERT_STR("{\"type\":\"wifi\",\"home\":\"online\",\"ssid\":\"Дом \\\"5\\\"\",\"ip\":\"192.168.31.247\","
                "\"rssi\":-40,\"channel\":1,\"tkip\":true,\"lost\":2,"
-               "\"apSsid\":\"EV-Car-1A2B\",\"apIp\":\"192.168.4.1\",\"phones\":1,"
+               "\"apSsid\":\"EV-Car-1A2B\",\"apIp\":\"192.168.4.1\",\"phones\":1,\"fromAp\":false,"
                "\"saved\":[{\"ssid\":\"Дача\",\"why\":\"роутер не принял пароль\",\"reason\":15},"
                "{\"ssid\":\"Дом \\\"5\\\"\",\"why\":\"\",\"reason\":0}]}", buf, "в сети, вторая сохранённая — с причиной");
     ASSERT_EQ(strlen(buf), n, "длина");
     ASSERT_EQ(0, web_json_wifi(&s, buf, 60), "не влезло — 0, а не обрезанный JSON");
+    s.from_ap = 1;
+    web_json_wifi(&s, buf, sizeof(buf));
+    ASSERT_EQ(1, strstr(buf, "\"fromAp\":true") != 0, "страница открыта с точки доступа машины");
 
     memset(&s, 0, sizeof(s));
     web_json_wifi(&s, buf, sizeof(buf));

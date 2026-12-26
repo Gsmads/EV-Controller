@@ -224,3 +224,8 @@ uint8_t wifi_same_subnet(uint32_t ip_a, uint32_t mask_a, uint32_t ip_b, uint32_t
     uint32_t mask = mask_a & mask_b;                    /* сравнивать по более широкой сети */
     return ((ip_a ^ ip_b) & mask) == 0;
 }
+
+uint8_t wifi_on_ap(uint32_t ip, uint32_t ap_ip, uint32_t ap_mask)
+{
+    return ap_mask != 0 && wifi_same_subnet(ip, ap_mask, ap_ip, ap_mask);
+}

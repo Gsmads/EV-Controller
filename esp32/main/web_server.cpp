@@ -112,18 +112,34 @@ static void new_add(int fd)
     esp_timer_start_once(s_new_timer, WS_CHECK_US);     /* уже заведён — не ошибка */
 }
 
-/** Вкладка открыта через точку доступа машины, а не из домашней сети: с какого
-    своего адреса плата ей отвечает. Не узнали — считаем, что через неё: ошибка
-    в эту сторону только откладывает поиск домашней сети на ходу (ADR-0058) */
-static uint8_t via_ap(int fd)
+/** Адрес IPv4 соединения: устройства (peer) или свой, на который оно пришло; 0 — не узнали */
+static uint32_t addr_of(int fd, bool peer)
 {
     struct sockaddr_storage a;
     socklen_t len = sizeof(a);
-    if (getsockname(fd, (struct sockaddr *)&a, &len) != 0) return 1;
+    int r = peer ? getpeername(fd, (struct sockaddr *)&a, &len) : getsockname(fd, (struct sockaddr *)&a, &len);
+    if (r != 0) return 0;
     uint32_t ip;
     if (a.ss_family == AF_INET) memcpy(&ip, &((const struct sockaddr_in *)&a)->sin_addr, sizeof(ip));
     else memcpy(&ip, (const uint8_t *)&((const struct sockaddr_in6 *)&a)->sin6_addr + 12, sizeof(ip));  /* ::ffff:a.b.c.d */
-    return wifi_mgr_is_ap_addr(ip) ? 1 : 0;
+    return ip;
+}
+
+/** Вкладка пришла на адрес точки доступа. На ней отзывается и домашний адрес, но
+    пришедшая на него с домашней сетью и пропадёт: поиск сети ей только поможет.
+    Не узнали — считаем, что на адрес точки доступа: ошибка в эту сторону только
+    откладывает поиск на ходу (ADR-0058) */
+static uint8_t via_ap(int fd)
+{
+    uint32_t ip = addr_of(fd, false);
+    return ip == 0 || wifi_mgr_is_ap_addr(ip);
+}
+
+/** Устройство — на точке доступа машины, какой бы её адрес оно ни открыло (AUDIT W-23) */
+static uint8_t on_ap(int fd)
+{
+    uint32_t ip = addr_of(fd, true);
+    return ip == 0 || wifi_mgr_on_ap(ip);
 }
 
 /** Рукопожатие прошло: место для вкладки и весть мосту. Повтор — прежнее место.
@@ -430,7 +446,7 @@ static esp_err_t reply(httpd_req_t *req, int ok, const char *msg)
 static esp_err_t api_wifi_get(httpd_req_t *req)
 {
     char buf[WEB_WIFI_JSON_MAX];
-    size_t n = wifi_mgr_status_json(buf, sizeof(buf));
+    size_t n = wifi_mgr_status_json(on_ap(httpd_req_to_sockfd(req)), buf, sizeof(buf));
     if (n == 0) return httpd_resp_send_500(req);
     httpd_resp_set_type(req, "application/json");
     httpd_resp_set_hdr(req, "Cache-Control", "no-cache");

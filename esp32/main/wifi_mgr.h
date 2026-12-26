@@ -26,10 +26,11 @@ void wifi_mgr_start(void);
 
 /**
  * @brief Состояние для страницы /wifi: JSON web_json_wifi()
- * @param cap WEB_WIFI_JSON_MAX хватает на самый длинный ответ
+ * @param from_ap 1 — спрашивает устройство на точке доступа машины
+ * @param cap     WEB_WIFI_JSON_MAX хватает на самый длинный ответ
  * @return Длина; 0 — не поместилось
  */
-size_t wifi_mgr_status_json(char *out, size_t cap);
+size_t wifi_mgr_status_json(uint8_t from_ap, char *out, size_t cap);
 
 /**
  * @brief Адрес машины — для дисплея (ADR-0054)
@@ -42,6 +43,9 @@ int wifi_mgr_addr(char *ip, size_t cap);
 
 /** @brief Свой ли это адрес у точки доступа машины: порядок байт — как в lwIP */
 bool wifi_mgr_is_ap_addr(uint32_t ip);
+
+/** @brief На точке доступа ли машины устройство с этим адресом: порядок байт — как в lwIP */
+bool wifi_mgr_on_ap(uint32_t ip);
 
 /** @brief Запомнить сеть первой в списке и подключиться к ней */
 esp_err_t wifi_mgr_save_network(const char *ssid, const char *pass);

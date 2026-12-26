@@ -320,6 +320,7 @@ size_t web_json_wifi(const web_wifi_t *s, char *out, size_t cap)
     jw_text(&w, "apSsid", s->ap_ssid);
     jw_text(&w, "apIp", s->ap_ip);
     jw_int(&w, "phones", s->phones);
+    jw_bool(&w, "fromAp", s->from_ap);
     jw_key(&w, "saved");
     jw_str(&w, "[");
     for (uint8_t i = 0; i < s->saved_n && i < WIFI_PLAN_NETS_MAX; i++) {
