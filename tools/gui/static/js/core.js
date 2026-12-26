@@ -17,6 +17,9 @@ export const WS_URL = `ws://${location.hostname || 'localhost'}:8765`;
 const TELEMETRY_STALE_MS = 1000;
 
 export function createCore() {
+  // Все файлы страницы дошли: следующая неполная загрузка снова имеет пять попыток (AUDIT W-21)
+  try { sessionStorage.removeItem('evReload'); } catch (e) { /* хранилище закрыто */ }
+
   const store     = new Store();
   const transport = new Transport(WS_URL);
   const protocol  = new Protocol(transport);
