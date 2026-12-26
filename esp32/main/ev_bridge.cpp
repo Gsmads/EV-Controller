@@ -21,6 +21,7 @@
 #include "esp_timer.h"
 #include "esp_log.h"
 #include "esp_random.h"
+#include "esp_heap_caps.h"
 
 #include <string.h>
 
@@ -184,11 +185,14 @@ static void log_summary(void)
 {
     static const char *const LINK[] = { "ещё не выходила на связь", "на связи", "молчит" };
     uint8_t st = nano_link_state(&s_bridge.link);
-    ESP_LOGI(TAG, "Nano %s; пакетов %lu, ошибок CRC %lu, мусора %lu; страниц %u; потеряно событий %lu",
+    ESP_LOGI(TAG, "Nano %s; пакетов %lu, ошибок CRC %lu, мусора %lu; страниц %u; потеряно событий %lu; "
+                  "ОЗУ свободно %u, наименьшее %u",
              st < 3 ? LINK[st] : "?",
              (unsigned long)s_bridge.rx.packets, (unsigned long)s_bridge.rx.crc_errors,
              (unsigned long)s_bridge.rx.junk, (unsigned)web_bridge_pages_open(&s_bridge),
-             (unsigned long)s_dropped);
+             (unsigned long)s_dropped,
+             (unsigned)heap_caps_get_free_size(MALLOC_CAP_8BIT),
+             (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_8BIT));
 }
 
 /** Запрос страницы /wifi: проверка PIN — в ядре, вместе со счётом неверных */
