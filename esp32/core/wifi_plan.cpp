@@ -1,6 +1,6 @@
 /**
  * @file wifi_plan.cpp
- * @brief Когда подключаться к домашней сети (ADR-0058)
+ * @brief Когда подключаться к домашней сети и когда нужна своя точка доступа (ADR-0058)
  */
 #include "wifi_plan.h"
 
@@ -95,6 +95,9 @@ wifi_action_t wifi_plan_tick(wifi_plan_t *p, uint32_t now_ms, const wifi_plan_in
 {
     uint8_t busy = held(p, now_ms, in);
     uint32_t spent = now_ms - p->since;
+    /* Без домашней сети к машине иначе не попасть, а на ходу телефон рядом может
+       до этой сети и не доставать. Событие об обрыве могло и потеряться: linked */
+    if (p->state != WIFI_PLAN_ONLINE || !in->linked || in->moving) p->ap_off = 0;
     switch (p->state) {
     case WIFI_PLAN_ONLINE:
         return WIFI_DO_NOTHING;
@@ -186,6 +189,16 @@ void wifi_plan_set_nets(wifi_plan_t *p, uint8_t nets, uint32_t now_ms)
 void wifi_plan_retry(wifi_plan_t *p, uint32_t now_ms)
 {
     if (p->state == WIFI_PLAN_PAUSE || p->state == WIFI_PLAN_HELD || p->state == WIFI_PLAN_STOPPED) restart(p, now_ms);
+}
+
+void wifi_plan_ap(wifi_plan_t *p, uint8_t on) { p->ap_off = !on; }
+
+const char *wifi_ap_keep_text(uint8_t state, uint8_t from_ap, uint8_t pults)
+{
+    if (state != WIFI_PLAN_ONLINE) return "Выключить можно, когда машина в домашней сети: иначе к ней не подключиться.";
+    if (from_ap) return "Выключить можно, открыв эту страницу из домашней сети: тогда видно, что машина открывается и оттуда.";
+    if (pults)   return "Выключить можно, когда закроют пульт, открытый с точки доступа: на нём E-STOP.";
+    return "";
 }
 
 wifi_fail_t wifi_fail_of(uint8_t reason)

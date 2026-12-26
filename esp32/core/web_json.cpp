@@ -319,6 +319,8 @@ size_t web_json_wifi(const web_wifi_t *s, char *out, size_t cap)
     jw_int(&w, "lost", s->lost);
     jw_text(&w, "apSsid", s->ap_ssid);
     jw_text(&w, "apIp", s->ap_ip);
+    jw_bool(&w, "apOn", s->ap_on);
+    jw_text(&w, "apKeep", s->ap_on ? wifi_ap_keep_text(s->state, s->from_ap, s->pults) : "");
     jw_int(&w, "phones", s->phones);
     jw_bool(&w, "fromAp", s->from_ap);
     jw_key(&w, "saved");

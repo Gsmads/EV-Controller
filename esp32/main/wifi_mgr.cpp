@@ -1,11 +1,11 @@
 /**
  * @file wifi_mgr.cpp
- * @brief WiFi машины: своя точка доступа всегда, домашняя сеть — в дополнение (ADR-0058)
+ * @brief WiFi машины: своя точка доступа и домашняя сеть — вместе (ADR-0058)
  *
- * Когда подключаться к домашней сети, решает ядро (esp32/core/wifi_plan,
- * тесты на компьютере). Здесь — сам WiFi: события драйвера и просьбы
- * страницы идут через очередь в одну задачу, она же держит снимок состояния
- * для страницы /wifi и дисплея.
+ * Когда подключаться к домашней сети и когда нужна точка доступа, решает ядро
+ * (esp32/core/wifi_plan, тесты на компьютере). Здесь — сам WiFi: события
+ * драйвера и просьбы страницы идут через очередь в одну задачу, она же держит
+ * снимок состояния для страницы /wifi и дисплея.
  */
 #include "wifi_mgr.h"
 #include "wifi_plan.h"
@@ -37,6 +37,7 @@ static const char *TAG = "wifi";
 #define TICK_MS      200        /* такт задачи: WIFI_PLAN_* — сотни миллисекунд и больше */
 #define START_MS     3000u      /* ожидание включения WiFi */
 #define RESTART_MS   5000       /* WiFi не включился — попробовать ещё раз */
+#define AP_RETRY_MS  1000u      /* точка доступа не переключилась — через столько снова */
 #define HOME_DWELL_MS 150       /* при поиске: столько на своём канале между чужими (30–150) */
 
 static_assert(WIFI_SAVED_MAX == WIFI_PLAN_NETS_MAX, "сетей в ядре и во флеше — поровну");
@@ -47,10 +48,10 @@ typedef struct {
 } net_t;
 
 /* События драйвера и просьбы страницы — задаче WiFi */
-enum { EV_STARTED = 1, EV_JOINED, EV_GOT_IP, EV_LOST, EV_NETS, EV_RETRY };
+enum { EV_STARTED = 1, EV_JOINED, EV_GOT_IP, EV_LOST, EV_NETS, EV_RETRY, EV_AP };
 typedef struct {
     uint8_t type;
-    uint8_t arg;               /* EV_LOST — код причины; EV_GOT_IP — адреса совпали с точкой доступа */
+    uint8_t arg;               /* EV_LOST — код причины; EV_GOT_IP — адреса совпали с точкой доступа; EV_AP — включить */
 } wifi_ev_t;
 
 static net_t              s_saved[WIFI_SAVED_MAX];   /* под s_lock: пишет страница, читает задача WiFi */
@@ -189,8 +190,8 @@ static void on_event(void *arg, esp_event_base_t base, int32_t id, void *data)
  *  Задача WiFi
  * ==================================================================== */
 
-/** Точка доступа и клиент домашней сети — сразу оба: режим на ходу не меняется */
-static bool radio_start(void)
+/** Имя и пароль точки доступа. Можно только после того, как она в режиме WiFi есть */
+static esp_err_t ap_config(void)
 {
     wifi_config_t c;
     memset(&c, 0, sizeof(c));
@@ -200,18 +201,47 @@ static bool radio_start(void)
     c.ap.channel = 1;                       /* в домашней сети — канал роутера: радио одно */
     c.ap.max_connection = 4;
     c.ap.authmode = WIFI_AUTH_WPA2_PSK;
+    return esp_wifi_set_config(WIFI_IF_AP, &c);
+}
+
+/** Без сна (AUDIT W-18): со сном команды и E-STOP из домашней сети ждут
+    маяка роутера, а рассылки для всех — «у кого этот адрес?», «кто
+    ev-car.local?» — могут теряться. Экономить незачем: питание от машины */
+static void no_sleep(void)
+{
+    if (esp_wifi_set_ps(WIFI_PS_NONE) != ESP_OK) ESP_LOGW(TAG, "Сон WiFi не выключился");
+}
+
+/** Точка доступа и клиент домашней сети — сразу оба */
+static bool radio_start(void)
+{
     esp_err_t r = esp_wifi_set_mode(WIFI_MODE_APSTA);
-    if (r == ESP_OK) r = esp_wifi_set_config(WIFI_IF_AP, &c);
+    if (r == ESP_OK) r = ap_config();
     if (r == ESP_OK) r = esp_wifi_start();
     if (r != ESP_OK) {
         ESP_LOGE(TAG, "WiFi не включился: %s", esp_err_to_name(r));
         return false;
     }
-    /* Без сна (AUDIT W-18): со сном команды и E-STOP из домашней сети ждут
-       маяка роутера, а рассылки для всех — «у кого этот адрес?», «кто
-       ev-car.local?» — могут теряться. Экономить незачем: питание от машины */
-    if (esp_wifi_set_ps(WIFI_PS_NONE) != ESP_OK) ESP_LOGW(TAG, "Сон WiFi не выключился");
+    no_sleep();
     ESP_LOGI(TAG, "Своя точка доступа «%s», адрес 192.168.4.1", s_ap_ssid);
+    return true;
+}
+
+/** Включить или выключить точку доступа при работающем WiFi: клиент домашней сети остаётся */
+static bool ap_switch(bool on)
+{
+    esp_err_t r = esp_wifi_set_mode(on ? WIFI_MODE_APSTA : WIFI_MODE_STA);
+    if (r == ESP_OK && on) {
+        r = ap_config();
+        if (r != ESP_OK) esp_wifi_set_mode(WIFI_MODE_STA);      /* без нашего пароля ей быть нельзя */
+    }
+    if (r != ESP_OK) {
+        ESP_LOGE(TAG, "Точка доступа не %s: %s", on ? "включилась" : "выключилась", esp_err_to_name(r));
+        return false;
+    }
+    no_sleep();
+    if (on) ESP_LOGI(TAG, "Своя точка доступа снова включена");
+    else ESP_LOGI(TAG, "Своя точка доступа выключена: включится, когда машина поедет, потеряет домашнюю сеть или перезапустится");
     return true;
 }
 
@@ -270,7 +300,7 @@ static void put_ip(char out[16], esp_netif_t *nif)
 }
 
 /** Снимок состояния для страницы /wifi и дисплея */
-static void publish(const wifi_plan_t *p, const wifi_ap_record_t *router)
+static void publish(const wifi_plan_t *p, const wifi_ap_record_t *router, bool ap_on)
 {
     web_wifi_t st;
     memset(&st, 0, sizeof(st));
@@ -279,9 +309,12 @@ static void publish(const wifi_plan_t *p, const wifi_ap_record_t *router)
     memcpy(st.fail, p->fail, sizeof(st.fail));      /* закрытая сеть без пароля — ниже */
     memcpy(st.reason, p->reason, sizeof(st.reason));
     st.lost = p->lost;
-    st.phones = phones_on_ap();
     memcpy(st.ap_ssid, s_ap_ssid, sizeof(st.ap_ssid));
-    put_ip(st.ap_ip, s_ap_if);
+    if (ap_on) {
+        st.ap_on = 1;
+        st.phones = phones_on_ap();
+        put_ip(st.ap_ip, s_ap_if);
+    }
     if (p->state == WIFI_PLAN_ONLINE) {
         put_ip(st.ip, s_sta_if);
         st.rssi = router->rssi;
@@ -325,8 +358,8 @@ static void wifi_task(void *arg)
 
     static wifi_plan_t plan;
     static wifi_ap_record_t router;
-    bool started = false;
-    uint32_t t0 = now_ms();
+    bool started = false, ap_on = true;
+    uint32_t t0 = now_ms(), ap_failed = t0 - AP_RETRY_MS;
     wifi_plan_init(&plan, (uint8_t)s_saved_n, t0);
     for (;;) {
         wifi_ev_t ev;
@@ -354,12 +387,20 @@ static void wifi_task(void *arg)
                 wifi_plan_set_nets(&plan, ev.arg, t);
                 break;
             case EV_RETRY:   wifi_plan_retry(&plan, t); break;
+            case EV_AP:      wifi_plan_ap(&plan, ev.arg); break;
             default: break;
             }
         }
         if (started || (uint32_t)(t - t0) >= START_MS) {
             uint8_t was = plan.state, idx = plan.idx;
-            switch (wifi_plan_tick(&plan, t, &in)) {
+            wifi_action_t what = wifi_plan_tick(&plan, t, &in);
+            /* Сразу, до подключения к сети: посреди него режим WiFi не менять */
+            bool ap_want = !plan.ap_off;
+            if (ap_want != ap_on && t - ap_failed >= AP_RETRY_MS) {
+                if (ap_switch(ap_want)) ap_on = ap_want;
+                else ap_failed = t;
+            }
+            switch (what) {
             case WIFI_DO_CONNECT:
                 if (!sta_connect(plan.idx)) on_lost(&plan, 0, now_ms());
                 break;
@@ -371,7 +412,7 @@ static void wifi_task(void *arg)
             default: break;
             }
         }
-        publish(&plan, &router);
+        publish(&plan, &router, ap_on);
     }
 }
 
@@ -450,13 +491,23 @@ int wifi_mgr_addr(char *ip, size_t cap)
     return home ? 1 : st.ap_ip[0] ? 2 : 0;
 }
 
-size_t wifi_mgr_status_json(uint8_t from_ap, char *out, size_t cap)
+size_t wifi_mgr_status_json(uint8_t from_ap, uint8_t pults, char *out, size_t cap)
 {
     web_wifi_t st;
     snapshot(&st);
     st.from_ap = from_ap;
+    st.pults = pults;
     return web_json_wifi(&st, out, cap);
 }
+
+const char *wifi_mgr_ap_keep(uint8_t from_ap, uint8_t pults)
+{
+    web_wifi_t st;
+    snapshot(&st);
+    return wifi_ap_keep_text(st.state, from_ap, pults);
+}
+
+void wifi_mgr_ap(bool on) { post(EV_AP, on ? 1 : 0); }
 
 esp_err_t wifi_mgr_save_network(const char *ssid, const char *pass)
 {

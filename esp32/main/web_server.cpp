@@ -142,6 +142,17 @@ static uint8_t on_ap(int fd)
     return ip == 0 || wifi_mgr_on_ap(ip);
 }
 
+/** Сколько пультов открыто с таких устройств */
+static uint8_t pults_on_ap(void)
+{
+    uint8_t n = 0;
+    for (uint8_t i = 0; i < CTL_MAX_CLIENTS; i++) {
+        int fd = fd_of(i);
+        if (fd >= 0 && on_ap(fd)) n++;
+    }
+    return n;
+}
+
 /** Рукопожатие прошло: место для вкладки и весть мосту. Повтор — прежнее место.
     @return место; -1 — мест нет */
 static int tab_open(int fd)
@@ -446,7 +457,7 @@ static esp_err_t reply(httpd_req_t *req, int ok, const char *msg)
 static esp_err_t api_wifi_get(httpd_req_t *req)
 {
     char buf[WEB_WIFI_JSON_MAX];
-    size_t n = wifi_mgr_status_json(on_ap(httpd_req_to_sockfd(req)), buf, sizeof(buf));
+    size_t n = wifi_mgr_status_json(on_ap(httpd_req_to_sockfd(req)), pults_on_ap(), buf, sizeof(buf));
     if (n == 0) return httpd_resp_send_500(req);
     httpd_resp_set_type(req, "application/json");
     httpd_resp_set_hdr(req, "Cache-Control", "no-cache");
@@ -491,6 +502,16 @@ static esp_err_t api_wifi_post(httpd_req_t *req)
     if (strcmp(action, "retry") == 0) {
         wifi_mgr_retry();
         return reply(req, 1, "Ищу домашнюю сеть. Связь с точкой доступа машины может прерваться на несколько секунд");
+    }
+    if (strcmp(action, "ap_off") == 0) {
+        const char *keep = wifi_mgr_ap_keep(on_ap(httpd_req_to_sockfd(req)), pults_on_ap());
+        if (keep[0]) return reply(req, 0, keep);
+        wifi_mgr_ap(false);
+        return reply(req, 1, "Выключаю точку доступа");
+    }
+    if (strcmp(action, "ap_on") == 0) {
+        wifi_mgr_ap(true);
+        return reply(req, 1, "Включаю точку доступа");
     }
     if (strcmp(action, "ap") == 0) {
         if (form_get(body, "pass", pass, sizeof(pass)) != 1 || strlen(pass) < 8 || strlen(pass) > 63)

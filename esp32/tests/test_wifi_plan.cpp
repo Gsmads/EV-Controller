@@ -407,6 +407,76 @@ void test_same_subnet(void) {
     ASSERT_EQ(0, wifi_on_ap(IP(192, 168, 4, 2), 0, 0), "точка доступа ещё без адреса — не на ней");
 }
 
+/* Кнопка «Выключить точку доступа» (ADR-0058, п. 8): выключена она, только пока
+   машина стоит и сама в домашней сети. Иначе включается: с неё E-STOP */
+void test_ap_button(void) {
+    printf("--- test_ap_button ---\n");
+    fresh(2);
+    wifi_plan_ap(&P, 0);
+    tick(now);
+    ASSERT_EQ(0, P.ap_off, "домашней сети ещё нет — точка доступа остаётся");
+    online();
+    IN.linked = 1;
+    tick(now);
+    ASSERT_EQ(0, P.ap_off, "и в сети сама не выключается");
+    wifi_plan_ap(&P, 0);
+    run(600000, 0);
+    ASSERT_EQ(1, P.ap_off, "выключили — выключена, пока ничего не случилось");
+    ASSERT_EQ(0, connects + disconnects, "домашней связи это не касается");
+    wifi_plan_got_ip(&P, WIFI_IP_OK, now);
+    tick(now);
+    ASSERT_EQ(1, P.ap_off, "роутер продлил адрес — по-прежнему выключена");
+    wifi_plan_ap(&P, 1);
+    tick(now);
+    ASSERT_EQ(0, P.ap_off, "включили кнопкой");
+
+    wifi_plan_ap(&P, 0); tick(now);
+    IN.moving = 1; tick(now);
+    ASSERT_EQ(0, P.ap_off, "машина поехала — точка доступа включается на том же такте");
+    wifi_plan_ap(&P, 0); tick(now);
+    ASSERT_EQ(0, P.ap_off, "на ходу не выключается");
+    IN.moving = 0; run(60000, 0);
+    ASSERT_EQ(0, P.ap_off, "остановилась — сама снова не выключается");
+
+    wifi_plan_ap(&P, 0); tick(now);
+    ASSERT_EQ(1, P.ap_off, "стоит в сети — выключается снова");
+    IN.linked = 0;
+    wifi_plan_lost(&P, BEACON_TIMEOUT, now); tick(now);
+    ASSERT_EQ(0, P.ap_off, "домашняя сеть пропала — включается на том же такте");
+    run(2000, 0);
+    wifi_plan_joined(&P); wifi_plan_got_ip(&P, WIFI_IP_OK, now); IN.linked = 1; run(60000, 0);
+    ASSERT_EQ(WIFI_PLAN_ONLINE, P.state, "снова в сети");
+    ASSERT_EQ(0, P.ap_off, "а точка доступа остаётся включённой");
+
+    wifi_plan_ap(&P, 0); tick(now);
+    IN.linked = 0; tick(now);
+    ASSERT_EQ(0, P.ap_off, "связи с роутером нет, а событие об этом потерялось — включается всё равно");
+    IN.linked = 1;
+
+    wifi_plan_ap(&P, 0); tick(now);
+    wifi_plan_set_nets(&P, 2, now); tick(now);
+    ASSERT_EQ(0, P.ap_off, "сеть сменили — включается до того, как прежняя отключится");
+    ASSERT_EQ(WIFI_PLAN_LEAVING, P.state, "прежняя ещё не отключена");
+
+    fresh(1); online(); IN.linked = 1;
+    wifi_plan_ap(&P, 0); tick(now);
+    wifi_plan_got_ip(&P, WIFI_IP_SAME_SUBNET, now); tick(now);
+    ASSERT_EQ(0, P.ap_off, "роутер сменил адреса на такие же, как у точки доступа, — включается");
+}
+
+/* Почему сейчас не выключить: это же видит человек на странице вместо кнопки */
+void test_ap_keep(void) {
+    printf("--- test_ap_keep ---\n");
+    ASSERT_STR("", wifi_ap_keep_text(WIFI_PLAN_ONLINE, 0, 0), "в домашней сети и страница открыта оттуда — можно");
+    for (int st = 0; st <= WIFI_PLAN_STOPPED; st++)
+        ASSERT_EQ(st != WIFI_PLAN_ONLINE, wifi_ap_keep_text((uint8_t)st, 0, 0)[0] != 0, "без домашней сети — нельзя");
+    ASSERT_EQ(1, wifi_ap_keep_text(WIFI_PLAN_ONLINE, 1, 0)[0] != 0, "страница открыта с самой точки доступа — нельзя");
+    ASSERT_EQ(1, wifi_ap_keep_text(WIFI_PLAN_ONLINE, 0, 1)[0] != 0, "на ней открыт чей-то пульт — нельзя: с него E-STOP");
+    ASSERT_EQ(1, strcmp(wifi_ap_keep_text(WIFI_PLAN_ONLINE, 1, 1), wifi_ap_keep_text(WIFI_PLAN_ONLINE, 0, 1)) != 0,
+              "страница с точки доступа — сначала о ней: пульт может быть и её собственный");
+    ASSERT_STR(wifi_ap_keep_text(WIFI_PLAN_PAUSE, 0, 0), wifi_ap_keep_text(WIFI_PLAN_PAUSE, 1, 3), "а без домашней сети — сначала о сети");
+}
+
 void test_reasons(void) {
     printf("--- test_reasons ---\n");
     static const struct { uint8_t reason, fail; } R[] = {
@@ -457,8 +527,10 @@ static void d_step(void) {
     else if (D.st == D_CONN) { D.st = D_ONLINE; d_event(2, 0); }
     else if (!AIR[D.net].visible) { D.st = D_IDLE; d_event(3, BEACON_TIMEOUT); }
 }
+static int ap_lost;                     /* точка доступа была выключена, когда её быть обязана */
 static uint32_t busy_while_driving;     /* сколько подряд шёл поиск на ходу при пульте на точке доступа */
 static uint32_t worst_busy;
+static uint32_t ap_offs;                /* сколько тактов она была выключена: проверка не пустая */
 static uint32_t tick_at;                /* следующий виток задачи: 200 мс после прошлого или по событию */
 
 static void live(uint32_t ms) {
@@ -477,6 +549,8 @@ static void live(uint32_t ms) {
             tick_at = now + 200;
             IN.linked = D.st >= D_CONN;
             wifi_action_t a = tick(now);
+            if (P.ap_off && (D.st < D_CONN || IN.moving || P.state != WIFI_PLAN_ONLINE)) ap_lost++;
+            if (P.ap_off) ap_offs++;
             if (a == WIFI_DO_DISCONNECT) d_disconnect();
             else if (a == WIFI_DO_CONNECT && !d_connect(P.idx)) { d_disconnect(); wifi_plan_lost(&P, 0, now); }
         }
@@ -490,7 +564,8 @@ void test_random_against_driver(void) {
     printf("--- test_random_against_driver ---\n");
     int wrong = 0;
     uint32_t bad_seed = 0;
-    worst_busy = 0;
+    worst_busy = ap_offs = 0;
+    ap_lost = 0;
     for (uint32_t s = 1; s <= 4000; s++) {
         seed = s * 7919u;
         memset(&D, 0, sizeof(D));
@@ -502,7 +577,7 @@ void test_random_against_driver(void) {
         busy_while_driving = 0;
         tick_at = now + rnd(10) * 20;
         for (int a = 0, n = 3 + (int)rnd(12); a < n; a++) {
-            switch (rnd(8)) {
+            switch (rnd(10)) {
             case 0: case 1: {                           /* сохранить сеть: она — первой */
                 int id = (int)rnd(5), list[WIFI_PLAN_NETS_MAX], k = 0;
                 list[k++] = id;
@@ -515,6 +590,7 @@ void test_random_against_driver(void) {
             case 3: wifi_plan_retry(&P, now); break;
             case 4: IN.pults = (uint8_t)rnd(3); break;
             case 5: IN.moving = (uint8_t)rnd(2); break;
+            case 6: case 7: wifi_plan_ap(&P, (uint8_t)(rnd(4) == 0)); break;
             default: { int id = (int)rnd(5); AIR[id].visible = (int)rnd(2); AIR[id].good = GOOD[rnd(6)]; break; }
             }
             static const uint32_t STEP[] = { 60, 200, 600, 1500, 4000, 9000, 20000, 90000 };
@@ -531,7 +607,10 @@ void test_random_against_driver(void) {
     ASSERT_EQ(0, wrong, "после любых событий план и драйвер сходятся, и машина в сети");
     if (wrong) printf("  первый такой — номер %u\n", (unsigned)bad_seed);
     ASSERT_EQ(1, worst_busy <= 220u, "на ходу при пульте на точке доступа поиск живёт не дольше такта");
-    printf("  4000 последовательностей; дольше всего поиск на ходу — %u мс\n", (unsigned)worst_busy);
+    ASSERT_EQ(0, ap_lost, "точка доступа не выключена ни на ходу, ни без домашней сети");
+    ASSERT_EQ(1, ap_offs > 1000u, "и выключенной она бывала: проверка не пустая");
+    printf("  4000 последовательностей; дольше всего поиск на ходу — %u мс; точка доступа выключена %u тактов\n",
+           (unsigned)worst_busy, (unsigned)ap_offs);
 }
 
 int main(void) {
@@ -550,6 +629,8 @@ int main(void) {
     test_change_while_online();
     test_driver_disagrees();
     test_same_subnet();
+    test_ap_button();
+    test_ap_keep();
     test_reasons();
     test_random_against_driver();
     printf("\n  Results: %d passed, %d failed\n", pass, fail);

@@ -24,6 +24,7 @@
   ul.devices li small { color: #4a5263; }
   ul.devices li button { margin: 0; padding: 6px 10px; font-size: .9em; }
   .msg { min-height: 1.2em; font-weight: 600; }
+  #apmsg:empty { display: none; }
   #auth dd, #home dd, #homestate { word-break: break-word; overflow-wrap: anywhere; }  /* break-word — для старых Safari */
   #hint { margin: 10px 0 0; padding: 8px 10px; border-radius: 6px; background: #fff6df; }
   [hidden] { display: none !important; }
@@ -37,8 +38,9 @@
   <section>
     <h2>Точка доступа машины</h2>
     <dl id="own"><dt>Имя</dt><dd>…</dd></dl>
-    <p>Включена всегда: к машине можно подключиться напрямую, что бы ни было
-       с домашней сетью.</p>
+    <p id="aptext"></p>
+    <button id="apbtn" hidden></button>
+    <p id="apmsg" class="msg"></p>
   </section>
 
   <section>
@@ -56,8 +58,8 @@
       <input id="pass" name="pass" type="password" maxlength="64">
       <button type="submit">Сохранить и подключиться</button>
     </form>
-    <button id="forget" class="danger">Забыть все сети</button>
     <p id="homemsg" class="msg"></p>
+    <button id="forget" class="danger">Забыть все сети</button>
   </section>
 
   <section>
@@ -119,8 +121,12 @@
   const homeState = document.getElementById('homestate');
   const hint = document.getElementById('hint'), retry = document.getElementById('retry');
   const homeMsg = document.getElementById('homemsg'), ownMsg = document.getElementById('ownmsg');
-  let agreedAt = 0;       // когда машина согласилась: дальше говорит состояние. Отказ ждёт следующего нажатия
+  const apText = document.getElementById('aptext'), apBtn = document.getElementById('apbtn');
+  const apMsg = document.getElementById('apmsg');
+  const AP_BACK = 'Включится сама, когда машина поедет, потеряет домашнюю сеть или её включат заново.';
+  let agreed = null;      // где и когда машина согласилась: дальше говорит состояние. Отказ ждёт следующего нажатия
   let drawn = '';         // по какому ответу нарисованы строки
+  let seen = null;        // последний ответ
 
   function signal(dbm) {
     const word = dbm >= -60 ? 'отличный' : dbm >= -70 ? 'хороший' : dbm >= -80 ? 'слабый' : 'очень слабый';
@@ -187,22 +193,28 @@
       homeState.textContent = 'Нет ответа от машины, спрашиваю снова…';
       home.replaceChildren();
       drawn = '';
-      hint.hidden = retry.hidden = true;
+      hint.hidden = retry.hidden = apBtn.hidden = true;
       return;
     }
+    seen = s;
     // Те же строки не рисуем заново: пропало бы выделение, а ссылка — из-под пальца
     const rows = JSON.stringify({ ...s, rssi: 0 });
     if (rows !== drawn) {
       drawn = rows;
-      own.replaceChildren(...row('Имя', s.apSsid), ...row('Адрес', link(s.apIp)),
-                          ...row('Подключено устройств', String(s.phones)));
+      own.replaceChildren(...row('Имя', s.apSsid));
+      if (s.apOn) own.append(...row('Адрес', link(s.apIp)), ...row('Подключено устройств', String(s.phones)));
+      apText.textContent = s.apOn
+        ? 'Включается вместе с машиной: к ней можно подключиться напрямую, что бы ни было с домашней сетью. ' + s.apKeep
+        : 'Выключена. ' + AP_BACK;
+      apBtn.textContent = s.apOn ? 'Выключить' : 'Включить';
+      apBtn.hidden = s.apOn && s.apKeep !== '';
       homeState.textContent = homeText(s);
       home.replaceChildren(...homeRows(s));
     }
     if (s.home === 'online') document.getElementById('signal').textContent = signal(s.rssi) + ', канал ' + s.channel;
-    if (agreedAt && Date.now() - agreedAt > 5000 && s.home !== 'connecting' && s.home !== 'leaving') {
-      homeMsg.textContent = '';
-      agreedAt = 0;
+    if (agreed && Date.now() - agreed.at > 5000 && s.home !== 'connecting' && s.home !== 'leaving') {
+      agreed.out.textContent = '';
+      agreed = null;
     }
     retry.hidden = !['pause', 'held', 'stopped'].includes(s.home);
     // Подсказка, а не диагноз: с таким роутером многое работает и так (AUDIT W-18)
@@ -218,19 +230,26 @@
   }
 
   async function post(fields, out) {
+    if (agreed) agreed.out.textContent = '';
+    agreed = null;
     out.textContent = 'Отправляю…';
-    agreedAt = 0;
     try {
       const a = await ask(8000, { method: 'POST', body: new URLSearchParams(fields) });
       out.textContent = a.msg;
-      if (a.ok) agreedAt = Date.now();
+      if (a.ok && out !== ownMsg) agreed = { out, at: Date.now() };    // про новый пароль — пусть останется
     } catch (e) {
       out.textContent = e.name === 'AbortError' ? 'Машина не ответила: дошло ли, видно по состоянию.' : 'Не отправлено: ' + e.message;
     }
-    load();
+    await load();
+    out.scrollIntoView({ block: 'nearest' });       // строки выше могли вырасти и увести ответ за край экрана
   }
 
   retry.addEventListener('click', () => post({ action: 'retry' }, homeMsg));
+  apBtn.addEventListener('click', () => {
+    if (!seen.apOn) { post({ action: 'ap_on' }, apMsg); return; }
+    const cut = seen.phones ? ' Устройства на ней отключатся: ' + seen.phones + '.' : '';
+    if (confirm('Выключить точку доступа машины?' + cut + ' ' + AP_BACK)) post({ action: 'ap_off' }, apMsg);
+  });
   document.getElementById('save').addEventListener('submit', (e) => {
     e.preventDefault();
     post({ action: 'save', ssid: e.target.ssid.value, pass: e.target.pass.value }, homeMsg);
