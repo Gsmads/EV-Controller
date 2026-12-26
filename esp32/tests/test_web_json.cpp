@@ -353,6 +353,33 @@ void test_wifi_state(void) {
     printf("  самый длинный ответ — %u байт из %u\n", (unsigned)longest, (unsigned)WEB_WIFI_JSON_MAX);
 }
 
+/* Отставшей вкладке сервер пропускает телеметрию: через 0,1 с будет новая. Остальное
+   пропустить нельзя (AUDIT W-22) */
+void test_telemetry_may_be_skipped(void) {
+    printf("--- test_telemetry_may_be_skipped ---\n");
+    char buf[1536];
+    telemetry_packet_t t;
+    memset(&t, 0, sizeof(t));
+    size_t n = web_json_telemetry(&t, sizeof(t), buf, sizeof(buf));
+    ASSERT_EQ(1, n > 0, "телеметрия собрана");
+    ASSERT_EQ(1, web_json_is_telemetry(buf, n), "телеметрию пропустить можно");
+
+    n = web_json_ack(CMD_EMERGENCY_STOP, buf, sizeof(buf));
+    ASSERT_EQ(0, web_json_is_telemetry(buf, n), "ответ на E-STOP — нет");
+    n = web_json_nack(CMD_EMERGENCY_STOP, 1, buf, sizeof(buf));
+    ASSERT_EQ(0, web_json_is_telemetry(buf, n), "отказ — нет");
+    n = web_json_control(1, 1, buf, sizeof(buf));
+    ASSERT_EQ(0, web_json_is_telemetry(buf, n), "кто управляет — нет");
+    n = web_json_status(1, "UART", 100000, 0, buf, sizeof(buf));
+    ASSERT_EQ(0, web_json_is_telemetry(buf, n), "связь с Nano — нет");
+    n = web_json_log("telemetry", 9, buf, sizeof(buf));
+    ASSERT_EQ(0, web_json_is_telemetry(buf, n), "слово в тексте журнала — ещё не телеметрия");
+
+    n = web_json_telemetry(&t, sizeof(t), buf, sizeof(buf));
+    ASSERT_EQ(0, web_json_is_telemetry(buf, 5), "обрывок — нет, и за его конец не читаем");
+    ASSERT_EQ(0, web_json_is_telemetry(buf, 0), "пусто — нет");
+}
+
 int main(int argc, char **argv) {
     if (argc > 1 && strcmp(argv[1], "--dump") == 0) return dump();
     printf("=== test_web_json ===\n");
@@ -365,6 +392,7 @@ int main(int argc, char **argv) {
     test_lights_messages();
     test_lights_state();
     test_wifi_state();
+    test_telemetry_may_be_skipped();
     printf("\n  Results: %d passed, %d failed\n", pass, fail);
     return fail ? 1 : 0;
 }

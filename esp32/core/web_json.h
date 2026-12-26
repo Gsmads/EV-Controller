@@ -82,6 +82,14 @@ const char *web_json_command_name(uint8_t cmd);
  */
 size_t web_json_telemetry(const telemetry_packet_t *t, uint8_t len, char *out, size_t cap);
 
+/**
+ * @brief Это телеметрия?
+ *
+ * Только её сервер вправе пропустить вкладке, которая не успевает принимать:
+ * через 0,1 с будет новая (AUDIT W-22). Ответы, кто управляет, связь — нет.
+ */
+int web_json_is_telemetry(const char *json, size_t len);
+
 /** {"type":"ack","cmd":N} */
 size_t web_json_ack(uint8_t cmd, char *out, size_t cap);
 

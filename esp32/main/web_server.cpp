@@ -32,7 +32,9 @@ static const char *TAG = "web";
 #define WS_SOCKETS       6        /* не больше CTL_MAX_CLIENTS */
 #define WS_CHECK_US      30000    /* как часто смотреть, стало ли новое соединение вкладкой */
 #define WS_MSG_MAX       512u     /* сообщения веба — десятки байт */
+#define WS_RECV_WAIT_S   1        /* сколько ждать недосланный кусок сообщения: остальные вкладки ждут вместе с нами */
 #define OUT_SLOTS        12       /* буферы отправки: кадр телеметрии на 6 вкладок и ответы */
+#define OUT_KICK_MS      200u     /* задание серверу потерялось — дать новое */
 
 static httpd_handle_t s_http;
 static httpd_handle_t s_ws;
@@ -42,6 +44,7 @@ static httpd_handle_t s_ws;
  * ==================================================================== */
 
 static int               s_fd[CTL_MAX_CLIENTS];
+static volatile uint8_t  s_missed[CTL_MAX_CLIENTS];  /* вкладка пропустила важное: см. «Отправка вкладкам» */
 static SemaphoreHandle_t s_lock;
 static StaticSemaphore_t s_lock_buf;
 
@@ -50,7 +53,7 @@ static int slot_take(int fd)
     int slot = -1;
     xSemaphoreTake(s_lock, portMAX_DELAY);
     for (int i = 0; i < (int)CTL_MAX_CLIENTS; i++) {
-        if (s_fd[i] < 0) { s_fd[i] = fd; slot = i; break; }
+        if (s_fd[i] < 0) { s_fd[i] = fd; s_missed[i] = 0; slot = i; break; }
     }
     xSemaphoreGive(s_lock);
     return slot;
@@ -159,18 +162,27 @@ static void on_new_timer(void *arg)
  *  WebSocket
  * ==================================================================== */
 
+/** Отправка без ожидания: ею сервер шлёт и своё (рукопожатие, PONG). Ушло не
+    всё — ошибка: границу кадра уже не найти */
+static int ws_send_now(httpd_handle_t hd, int fd, const char *buf, size_t len, int flags)
+{
+    (void)hd;
+    int n = send(fd, buf, len, flags | MSG_DONTWAIT);
+    return n == (int)len ? n : HTTPD_SOCK_ERR_FAIL;
+}
+
 /** Мёртвую вкладку (телефон ушёл из зоны WiFi) TCP замечает за ~5 с,
     а не за минуты: управление освобождается вовремя. TCP_NODELAY — чтобы
     короткие ответы (ACK на E-STOP) не ждали склейки пакетов. */
 static esp_err_t ws_open_fn(httpd_handle_t hd, int fd)
 {
-    (void)hd;
     int on = 1, idle = 2, intvl = 1, cnt = 3;
     setsockopt(fd, SOL_SOCKET, SO_KEEPALIVE, &on, sizeof(on));
     setsockopt(fd, IPPROTO_TCP, TCP_KEEPIDLE, &idle, sizeof(idle));
     setsockopt(fd, IPPROTO_TCP, TCP_KEEPINTVL, &intvl, sizeof(intvl));
     setsockopt(fd, IPPROTO_TCP, TCP_KEEPCNT, &cnt, sizeof(cnt));
     setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &on, sizeof(on));
+    httpd_sess_set_send_override(hd, fd, ws_send_now);
     new_add(fd);
     return ESP_OK;
 }
@@ -206,46 +218,120 @@ static esp_err_t ws_handler(httpd_req_t *req)
     return ESP_OK;
 }
 
+/* ====================================================================
+ *  Отправка вкладкам
+ *
+ *  Задача сервера одна на всех. Пока она ждала бы, что одна вкладка примет
+ *  данные, команды остальных не читаются, и E-STOP тоже: завис один телефон —
+ *  E-STOP с другого шёл до 5 с (AUDIT W-22). Поэтому не ждём никого:
+ *   - телеметрия уходит, пока в буфере соединения свободна половина: вкладка
+ *     отстала — пропустим, через 0,1 с будет новая. Другая половина остаётся
+ *     коротким и важным ответам;
+ *   - ответ не поместился — вкладка пропустила важное. Как только она снова
+ *     принимает данные, закрываем соединение: подключится сама и получит всё
+ *     заново. Не раньше: у ушедшего телефона незаконченное закрытие держало бы
+ *     память минутами, а так TCP сам бросит его за ~5 с.
+ *
+ *  Сообщение уходит одним send() вместе с заголовком кадра. Функция сервера
+ *  шлёт их порознь, а это вдвое больше пакетов, и «есть место» у lwIP считает
+ *  и пакеты (8): вкладка, которая подтверждает не сразу, выглядела бы отставшей.
+ *
+ *  Кладёт только задача моста, забирает только задача сервера.
+ * ==================================================================== */
+
+#define WS_HEAD_MAX 4u
+
 typedef struct {
-    int          fd;
-    size_t       len;
-    volatile int busy;          /* ставит задача моста, снимает задача сервера */
-    char         data[WEB_BRIDGE_JSON_MAX];
+    size_t  len;                /* вместе с заголовком */
+    uint8_t client;
+    uint8_t may_skip;           /* телеметрия */
+    char    frame[WS_HEAD_MAX + WEB_BRIDGE_JSON_MAX];
 } ws_out_t;
 
-static ws_out_t          s_out[OUT_SLOTS];
-static volatile uint32_t s_out_dropped;
+static_assert(WEB_BRIDGE_JSON_MAX <= UINT16_MAX, "длина сообщения — в заголовке из 4 байт");
+#ifdef TCP_SNDLOWAT
+static_assert(WS_HEAD_MAX + WEB_BRIDGE_JSON_MAX <= TCP_SNDLOWAT, "«есть место» у lwIP — это место под целый кадр");
+#endif
 
-static void ws_send_work(void *arg)
+static ws_out_t s_out[OUT_SLOTS];
+static uint32_t s_out_put;      /* сообщений положено */
+static uint32_t s_out_got;      /* сообщений забрано */
+static uint32_t s_out_kick_ms;  /* когда серверу дано задание */
+
+static uint32_t now_ms(void) { return (uint32_t)(esp_timer_get_time() / 1000); }
+
+/** Заголовок текстового кадра от сервера (RFC 6455, §5.2). @return его длина */
+static size_t ws_head(char *h, size_t len)
 {
-    ws_out_t *o = (ws_out_t *)arg;
-    httpd_ws_frame_t f;
-    memset(&f, 0, sizeof(f));
-    f.final = true;
-    f.type = HTTPD_WS_TYPE_TEXT;
-    f.payload = (uint8_t *)o->data;
-    f.len = o->len;
-    httpd_ws_send_frame_async(s_ws, o->fd, &f);
-    __atomic_store_n(&o->busy, 0, __ATOMIC_RELEASE);
+    h[0] = (char)0x81;                                  /* последний кусок, текст */
+    if (len < 126) { h[1] = (char)len; return 2; }
+    h[1] = 126;
+    h[2] = (char)(len >> 8);
+    h[3] = (char)(len & 0xFF);
+    return 4;
+}
+
+/** Прямо сейчас: to_write — примет ещё один кадр целиком; иначе — от вкладки есть непрочитанное */
+static bool ready(int fd, bool to_write)
+{
+    fd_set s;
+    FD_ZERO(&s);
+    FD_SET(fd, &s);
+    struct timeval at_once = { 0, 0 };
+    return select(fd + 1, to_write ? NULL : &s, to_write ? &s : NULL, NULL, &at_once) == 1;
+}
+
+static void ws_send_one(const ws_out_t *o)
+{
+    int fd = fd_of(o->client);
+    if (fd < 0) return;                                 /* вкладка успела закрыться */
+    if (s_missed[o->client]) {
+        /* Непрочитанное — сначала: там может быть E-STOP, а закрытие его выбросит */
+        if (ready(fd, true) && !ready(fd, false)) {
+            ESP_LOGW(TAG, "вкладка %u отстала и пропустила ответ: закрываю, подключится сама", o->client);
+            shutdown(fd, SHUT_RDWR);                    /* дальше сервер закроет сам: ws_close_fn */
+        }
+        return;
+    }
+    if (o->may_skip && !ready(fd, true)) return;
+    if (httpd_socket_send(s_ws, fd, o->frame, o->len, 0) < 0) s_missed[o->client] = 1;
+}
+
+/** Всё, что накопилось, по порядку */
+static void ws_flush(void *arg)
+{
+    (void)arg;
+    uint32_t got = s_out_got;
+    while (got != __atomic_load_n(&s_out_put, __ATOMIC_SEQ_CST)) {
+        ws_send_one(&s_out[got % OUT_SLOTS]);
+        __atomic_store_n(&s_out_got, ++got, __ATOMIC_SEQ_CST);
+    }
 }
 
 void web_ws_send(uint8_t client, const char *json, size_t len)
 {
-    if (!s_ws || client >= CTL_MAX_CLIENTS || len > WEB_BRIDGE_JSON_MAX) return;
-    int fd = fd_of(client);
-    if (fd < 0) return;
-    for (int i = 0; i < OUT_SLOTS; i++) {
-        ws_out_t *o = &s_out[i];
-        if (__atomic_load_n(&o->busy, __ATOMIC_ACQUIRE)) continue;
-        o->fd = fd;
-        o->len = len;
-        memcpy(o->data, json, len);
-        __atomic_store_n(&o->busy, 1, __ATOMIC_RELEASE);
-        if (httpd_queue_work(s_ws, ws_send_work, o) == ESP_OK) return;
-        __atomic_store_n(&o->busy, 0, __ATOMIC_RELEASE);
-        break;
+    if (!s_ws || client >= CTL_MAX_CLIENTS || len > WEB_BRIDGE_JSON_MAX || fd_of(client) < 0) return;
+    uint32_t put = s_out_put, now = now_ms();
+    uint8_t may_skip = web_json_is_telemetry(json, len) ? 1 : 0;
+    bool full = put - __atomic_load_n(&s_out_got, __ATOMIC_SEQ_CST) >= OUT_SLOTS;
+    if (full) {
+        if (!may_skip) s_missed[client] = 1;
+    } else {
+        ws_out_t *o = &s_out[put % OUT_SLOTS];
+        size_t head = ws_head(o->frame, len);
+        memcpy(o->frame + head, json, len);
+        o->len = head + len;
+        o->client = client;
+        o->may_skip = may_skip;
+        __atomic_store_n(&s_out_put, put + 1, __ATOMIC_SEQ_CST);
     }
-    s_out_dropped = s_out_dropped + 1;
+    /* Одно задание забирает всё. Очередь заданий у сервера короткая (6), и
+       лишние он теряет: до ESP-IDF 5.5.4 — молча. Поэтому задание — когда
+       было пусто, или прежнее, похоже, потерялось */
+    bool idle = !full && __atomic_load_n(&s_out_got, __ATOMIC_SEQ_CST) == put;
+    if (!idle && now - s_out_kick_ms < OUT_KICK_MS) return;
+    s_out_kick_ms = now;
+    httpd_queue_work(s_ws, ws_flush, NULL);             /* не вышло — через OUT_KICK_MS снова */
 }
 
 /* ====================================================================
@@ -715,6 +801,7 @@ void web_server_start(void)
     wc.max_open_sockets = WS_SOCKETS;
     wc.open_fn = ws_open_fn;
     wc.close_fn = ws_close_fn;
+    wc.recv_wait_timeout = WS_RECV_WAIT_S;
     wc.stack_size = 6144;
     if (httpd_start(&s_ws, &wc) == ESP_OK) {
         httpd_uri_t u;

@@ -220,6 +220,12 @@ size_t web_json_nack(uint8_t cmd, uint8_t err, char *out, size_t cap)
     return jw_end(&w);
 }
 
+int web_json_is_telemetry(const char *json, size_t len)
+{
+    static const char HEAD[] = "{\"type\":\"telemetry\",";
+    return len >= sizeof(HEAD) - 1 && memcmp(json, HEAD, sizeof(HEAD) - 1) == 0;
+}
+
 size_t web_json_pong(char *out, size_t cap)
 {
     jw_t w;
