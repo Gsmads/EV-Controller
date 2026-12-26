@@ -24,7 +24,7 @@
   ul.devices li small { color: #4a5263; }
   ul.devices li button { margin: 0; padding: 6px 10px; font-size: .9em; }
   .msg { min-height: 1.2em; font-weight: 600; }
-  #auth dd, #home dd { word-break: normal; }
+  #auth dd, #home dd, #homestate { word-break: break-word; overflow-wrap: anywhere; }  /* break-word — для старых Safari */
   #hint { margin: 10px 0 0; padding: 8px 10px; border-radius: 6px; background: #fff6df; }
   [hidden] { display: none !important; }
   a { color: #2f6fde; }
@@ -52,7 +52,7 @@
     <form id="save">
       <label for="ssid">Имя сети</label>
       <input id="ssid" name="ssid" maxlength="32" required>
-      <label for="pass">Пароль</label>
+      <label for="pass">Пароль (пусто — сеть без пароля)</label>
       <input id="pass" name="pass" type="password" maxlength="64">
       <button type="submit">Сохранить и подключиться</button>
     </form>
@@ -99,7 +99,6 @@
   <p><a href="/">Пульт</a> · <a href="/lights">Свет</a> · <a href="/update">Обновление прошивки</a></p>
 </main>
 <script>
-
   function row(name, value) {
     const dt = document.createElement('dt');
     dt.textContent = name;
@@ -120,7 +119,8 @@
   const homeState = document.getElementById('homestate');
   const hint = document.getElementById('hint'), retry = document.getElementById('retry');
   const homeMsg = document.getElementById('homemsg'), ownMsg = document.getElementById('ownmsg');
-  let repliedAt = 0;      // когда машина ответила на кнопку: дальше говорит состояние
+  let agreedAt = 0;       // когда машина согласилась: дальше говорит состояние. Отказ ждёт следующего нажатия
+  let drawn = '';         // по какому ответу нарисованы строки
 
   function signal(dbm) {
     const word = dbm >= -60 ? 'отличный' : dbm >= -70 ? 'хороший' : dbm >= -80 ? 'слабый' : 'очень слабый';
@@ -141,8 +141,8 @@
       connecting: 'Подключаюсь к ' + net + '…' + (bad ? ' В прошлый раз не вышло: ' + bad + '.' : ''),
       online: 'Подключена: ' + net + '.',
       pause: net + ': связи нет.' + failed + ' Скоро попробую снова.',
-      held: net + ': поиск отложен. К точке доступа машины подключены устройства, а поиск сети ' +
-            'на секунды подвешивает им связь.' + failed,
+      held: net + ': поиск отложен. Машина едет, а пульт открыт через её точку доступа: поиск ' +
+            'на секунды подвешивал бы его. Остановится — поищу.' + failed,
       leaving: 'Отключаюсь от прежней сети…',
       stopped: net + ' не подойдёт.' + failed,
     }[s.home] || s.home;
@@ -152,7 +152,8 @@
     const rows = [];
     if (s.home === 'online') {
       rows.push(...row('Адрес в ней', link(s.ip)), ...row('или по имени', link('ev-car.local')),
-                ...row('Сигнал роутера', signal(s.rssi) + ', канал ' + s.channel));
+                ...row('Сигнал роутера', ''));
+      rows[rows.length - 1].id = 'signal';      // меняется каждый раз: пишет load()
     }
     if (s.lost) rows.push(...row('Обрывов с включения', String(s.lost)));
     const others = s.saved.filter((n) => n.ssid !== s.ssid);
@@ -164,22 +165,42 @@
     return rows;
   }
 
+  /** Вопрос машине, но не дольше ms: телефон, потерявший точку доступа, ждал бы минутами */
+  async function ask(ms, options) {
+    const stop = new AbortController();
+    const timer = setTimeout(() => stop.abort(), ms);
+    try {
+      return await (await fetch('/api/wifi', { cache: 'no-store', signal: stop.signal, ...options })).json();
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
   async function load() {
     let s;
     try {
-      const r = await fetch('/api/wifi', { cache: 'no-store', signal: AbortSignal.timeout(4000) });
-      s = await r.json();
+      s = await ask(4000);
     } catch (e) {
       homeState.textContent = 'Нет ответа от машины, спрашиваю снова…';
       home.replaceChildren();
+      drawn = '';
       hint.hidden = retry.hidden = true;
       return;
     }
-    own.replaceChildren(...row('Имя', s.apSsid), ...row('Адрес', link(s.apIp)),
-                        ...row('Подключено устройств', String(s.phones)));
-    homeState.textContent = homeText(s);
-    home.replaceChildren(...homeRows(s));
-    if (Date.now() - repliedAt > 5000 && s.home !== 'connecting' && s.home !== 'leaving') homeMsg.textContent = '';
+    // Те же строки не рисуем заново: пропало бы выделение, а ссылка — из-под пальца
+    const rows = JSON.stringify({ ...s, rssi: 0 });
+    if (rows !== drawn) {
+      drawn = rows;
+      own.replaceChildren(...row('Имя', s.apSsid), ...row('Адрес', link(s.apIp)),
+                          ...row('Подключено устройств', String(s.phones)));
+      homeState.textContent = homeText(s);
+      home.replaceChildren(...homeRows(s));
+    }
+    if (s.home === 'online') document.getElementById('signal').textContent = signal(s.rssi) + ', канал ' + s.channel;
+    if (agreedAt && Date.now() - agreedAt > 5000 && s.home !== 'connecting' && s.home !== 'leaving') {
+      homeMsg.textContent = '';
+      agreedAt = 0;
+    }
     retry.hidden = !['pause', 'held', 'stopped'].includes(s.home);
     // Подсказка, а не диагноз: с таким роутером многое работает и так (AUDIT W-18)
     hint.hidden = !(s.home === 'online' && s.tkip);
@@ -195,14 +216,14 @@
 
   async function post(fields, out) {
     out.textContent = 'Отправляю…';
+    agreedAt = 0;
     try {
-      const r = await fetch('/api/wifi', { method: 'POST', body: new URLSearchParams(fields) });
-      const a = await r.json();
+      const a = await ask(8000, { method: 'POST', body: new URLSearchParams(fields) });
       out.textContent = a.msg;
+      if (a.ok) agreedAt = Date.now();
     } catch (e) {
-      out.textContent = 'Не отправлено: ' + e.message;
+      out.textContent = e.name === 'AbortError' ? 'Машина не ответила: дошло ли, видно по состоянию.' : 'Не отправлено: ' + e.message;
     }
-    repliedAt = Date.now();
     load();
   }
 
