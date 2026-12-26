@@ -17,6 +17,9 @@ export const WS_URL = `ws://${location.hostname || 'localhost'}:8765`;
 const TELEMETRY_STALE_MS = 1000;
 
 export function createCore() {
+  // Все файлы страницы дошли: следующая неполная загрузка снова имеет пять попыток (AUDIT W-21)
+  try { sessionStorage.removeItem('evReload'); } catch (e) { /* хранилище закрыто */ }
+
   const store     = new Store();
   const transport = new Transport(WS_URL);
   const protocol  = new Protocol(transport);
@@ -30,10 +33,16 @@ export function createCore() {
   }, 250);
 
   transport.addEventListener('connection', (e) => {
-    store.update({ connection: { connected: e.detail.connected } });
-    if (!e.detail.connected) markStale();
-    // Доверенное устройство разрешает запуск само при подключении (ADR-0048)
-    if (e.detail.connected) protocol.hello();
+    if (e.detail.connected) {
+      // Открытое соединение — ещё не связь: её подтверждает первый же ответ
+      // (status или телеметрия). Молчащая плата иначе выглядела бы живой, а
+      // E-STOP с этой страницы до неё не доходил (AUDIT W-20).
+      // Доверенное устройство разрешает запуск само при подключении (ADR-0048)
+      protocol.hello();
+    } else {
+      store.update({ connection: { connected: false } });
+      markStale();
+    }
   });
 
   transport.addEventListener('message', (e) => {
@@ -41,7 +50,7 @@ export function createCore() {
     switch (msg.type) {
       case 'telemetry':
         lastTelemetryAt = Date.now();
-        store.update({ telemetry: { ...msg, fresh: true } });
+        store.update({ connection: { connected: true }, telemetry: { ...msg, fresh: true } });
         break;
       case 'status':
         store.update({

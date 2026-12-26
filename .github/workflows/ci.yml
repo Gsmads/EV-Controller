@@ -82,6 +82,10 @@ jobs:
         working-directory: esp32/tests
         run: make run
 
+      # Мост на компьютере (AUDIT W-24): pyserial и websockets — заглушки
+      - name: Мост — рассылка вкладкам
+        run: python3 tools/gui/test_server.py
+
       # Первая настоящая сборка под целевой контроллер. До ADR-0025 её не
       # было вовсе: HAL звал функции ядра Arduino, а ядра в CI нет. Теперь
       # прошивка собирается avr-g++ и компонуется — значит проверяются и
@@ -105,9 +109,15 @@ jobs:
   # здесь нет: шаг доказывает, что оболочка вокруг ядра собирается и
   # компонуется, а веб вшивается в прошивку.
   esp32-firmware:
-    name: Прошивка ESP32 (ESP-IDF)
+    name: Прошивка ESP32 (ESP-IDF ${{ matrix.idf }})
     runs-on: ubuntu-latest
-    container: espressif/idf:v5.5.3
+    strategy:
+      fail-fast: false
+      matrix:
+        # 6.1.1 — на ней собирает владелец. 5.5.3 — с неё проект начат; у этих
+        # версий разный веб-сервер (AUDIT W-20). Список — и в esp32/CMakeLists.txt
+        idf: ["6.1.1", "5.5.3"]
+    container: espressif/idf:v${{ matrix.idf }}
     steps:
       - name: Получить код
         uses: actions/checkout@v5
@@ -128,8 +138,11 @@ jobs:
           idf.py size
 
       # ev_block1.bin — для обновления по WiFi (страница /update, ADR-0050);
-      # остальное — для первой заливки по USB (esptool и flasher_args.json)
+      # остальное — для первой заливки по USB (esptool и flasher_args.json).
+      # Только от новой ESP-IDF: загрузчик не обязан запускать прошивку,
+      # собранную более старой, чем он сам, а наоборот — запускает
       - name: Файлы прошивки
+        if: matrix.idf == '6.1.1'
         uses: actions/upload-artifact@v4
         with:
           name: esp32-firmware-${{ github.sha }}

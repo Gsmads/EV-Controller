@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>WiFi и запуск машины</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='3' fill='%23111827'/%3E%3Cpath d='M9 1 4 9h3l-1 6 6-8H8z' fill='%2334d399'/%3E%3C/svg%3E">
 <style>
   body { font-family: system-ui, sans-serif; margin: 0; padding: 16px; background: #f4f5f7; color: #1d2330; }
   main { max-width: 480px; margin: 0 auto; }
@@ -22,32 +23,42 @@
   ul.devices li span { flex: 1; }
   ul.devices li small { color: #4a5263; }
   ul.devices li button { margin: 0; padding: 6px 10px; font-size: .9em; }
-  #msg, #authmsg { min-height: 1.2em; font-weight: 600; }
-  #auth dd { word-break: normal; }
+  .msg { min-height: 1.2em; font-weight: 600; }
+  #apmsg:empty { display: none; }
+  #auth dd, #home dd, #homestate { word-break: break-word; overflow-wrap: anywhere; }  /* break-word — для старых Safari */
+  #hint { margin: 10px 0 0; padding: 8px 10px; border-radius: 6px; background: #fff6df; }
+  [hidden] { display: none !important; }
   a { color: #2f6fde; }
 </style>
 </head>
 <body>
 <main>
   <h1>WiFi и запуск машины</h1>
-  <p id="msg"></p>
 
   <section>
-    <h2>Сейчас</h2>
-    <dl id="status"><dt>Режим</dt><dd>…</dd></dl>
+    <h2>Точка доступа машины</h2>
+    <dl id="own"><dt>Имя</dt><dd>…</dd></dl>
+    <p id="aptext"></p>
+    <button id="apbtn" hidden></button>
+    <p id="apmsg" class="msg"></p>
   </section>
 
   <section>
     <h2>Домашняя сеть</h2>
-    <p>После сохранения машина перезапустит WiFi и подключится к этой сети.
-       Если сеть не найдётся, машина снова раздаст свою точку доступа.</p>
+    <p id="homestate">…</p>
+    <dl id="home"></dl>
+    <p id="hint" hidden></p>
+    <button id="retry" hidden>Подключиться сейчас</button>
+    <p>Другая сеть действует сразу, без перезапуска. Нужна сеть 2,4 ГГц:
+       5 ГГц эта плата не видит.</p>
     <form id="save">
       <label for="ssid">Имя сети</label>
       <input id="ssid" name="ssid" maxlength="32" required>
-      <label for="pass">Пароль</label>
+      <label for="pass">Пароль (пусто — сеть без пароля)</label>
       <input id="pass" name="pass" type="password" maxlength="64">
       <button type="submit">Сохранить и подключиться</button>
     </form>
+    <p id="homemsg" class="msg"></p>
     <button id="forget" class="danger">Забыть все сети</button>
   </section>
 
@@ -58,6 +69,7 @@
       <input id="appass" name="pass" type="password" minlength="8" maxlength="63" required>
       <button type="submit">Сменить</button>
     </form>
+    <p id="ownmsg" class="msg"></p>
   </section>
 
   <section>
@@ -83,60 +95,171 @@
     </form>
 
     <button id="forgetdev" class="danger">Забыть доверенные устройства</button>
-    <p id="authmsg"></p>
+    <p id="authmsg" class="msg"></p>
   </section>
 
   <p><a href="/">Пульт</a> · <a href="/lights">Свет</a> · <a href="/update">Обновление прошивки</a></p>
 </main>
 <script>
-  const msg = document.getElementById('msg');
-  const MODES = { sta: 'домашняя сеть', ap: 'своя точка доступа', none: 'WiFi выключен' };
-
   function row(name, value) {
     const dt = document.createElement('dt');
     dt.textContent = name;
     const dd = document.createElement('dd');
-    dd.textContent = value;
+    dd.append(value);
     return [dt, dd];
   }
 
+  function link(host) {
+    const a = document.createElement('a');
+    a.href = 'http://' + host + '/';
+    a.textContent = host;
+    return a;
+  }
+
+  // ---- WiFi (/api/wifi): точка доступа машины и домашняя сеть (ADR-0058) ----
+  const own = document.getElementById('own'), home = document.getElementById('home');
+  const homeState = document.getElementById('homestate');
+  const hint = document.getElementById('hint'), retry = document.getElementById('retry');
+  const homeMsg = document.getElementById('homemsg'), ownMsg = document.getElementById('ownmsg');
+  const apText = document.getElementById('aptext'), apBtn = document.getElementById('apbtn');
+  const apMsg = document.getElementById('apmsg');
+  const AP_BACK = 'Включится сама, когда машина поедет, потеряет домашнюю сеть или её включат заново.';
+  let agreed = null;      // где и когда машина согласилась: дальше говорит состояние. Отказ ждёт следующего нажатия
+  let drawn = '';         // по какому ответу нарисованы строки
+  let seen = null;        // последний ответ
+
+  function signal(dbm) {
+    const word = dbm >= -60 ? 'отличный' : dbm >= -70 ? 'хороший' : dbm >= -80 ? 'слабый' : 'очень слабый';
+    return word + ', −' + Math.abs(dbm) + ' дБм';
+  }
+
+  /** Почему с сетью не вышло в последний раз; вышло или не пробовали — пусто */
+  function why(net) {
+    return net && net.why ? net.why + (net.reason ? ' (код ' + net.reason + ')' : '') : '';
+  }
+
+  /** Что с домашней сетью — словами */
+  function homeText(s) {
+    const net = '«' + s.ssid + '»', bad = why(s.saved.find((n) => n.ssid === s.ssid));
+    const failed = bad ? ' Не вышло: ' + bad + '.' : '';
+    return {
+      none: 'Не задана.',
+      connecting: 'Подключаюсь к ' + net + '…' + (bad ? ' В прошлый раз не вышло: ' + bad + '.' : ''),
+      online: 'Подключена: ' + net + '.',
+      pause: net + ': связи нет.' + failed + ' Скоро попробую снова.',
+      held: net + ': поиск отложен. Машина едет, а пульт открыт через её точку доступа: поиск ' +
+            'на секунды подвешивал бы его. Остановится — поищу.' + failed,
+      leaving: 'Отключаюсь от прежней сети…',
+      stopped: net + ' не подойдёт.' + failed,
+    }[s.home] || s.home;
+  }
+
+  function homeRows(s) {
+    const rows = [];
+    if (s.home === 'online') {
+      // С точки доступа пульт откроется и по домашнему адресу, но замолчит,
+      // как только пропадёт домашняя сеть (AUDIT W-23): туда не зовём
+      rows.push(...row('Адрес в ней', s.fromAp ? s.ip + ' — для устройств домашней сети' : link(s.ip)),
+                ...row('или по имени', link('ev-car.local')),
+                ...row('Сигнал роутера', ''));
+      rows[rows.length - 1].id = 'signal';      // меняется каждый раз: пишет load()
+    }
+    if (s.lost) rows.push(...row('Обрывов с включения', String(s.lost)));
+    const others = s.saved.filter((n) => n.ssid !== s.ssid);
+    if (others.length) {
+      const list = document.createElement('span');
+      others.forEach((n, i) => list.append(i ? document.createElement('br') : '', '«' + n.ssid + '»' + (why(n) ? ' — ' + why(n) : '')));
+      rows.push(...row('Ещё сохранены', list));
+    }
+    return rows;
+  }
+
+  /** Вопрос машине, но не дольше ms: телефон, потерявший точку доступа, ждал бы минутами */
+  async function ask(ms, options) {
+    const stop = new AbortController();
+    const timer = setTimeout(() => stop.abort(), ms);
+    try {
+      return await (await fetch('/api/wifi', { cache: 'no-store', signal: stop.signal, ...options })).json();
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
   async function load() {
+    let s;
     try {
-      const r = await fetch('/api/wifi');
-      const s = await r.json();
-      const dl = document.getElementById('status');
-      dl.replaceChildren(
-        ...row('Режим', MODES[s.mode] || s.mode),
-        ...(s.mode === 'sta' ? row('Сеть', s.ssid) : []),
-        ...row('Адрес машины', s.ip || '—'),
-        ...row('Точка доступа', s.ap_ssid),
-        ...row('Сохранённые сети', s.saved.length ? s.saved.join(', ') : 'нет'));
+      s = await ask(4000);
     } catch (e) {
-      msg.textContent = 'Состояние не получено: ' + e.message;
+      homeState.textContent = 'Нет ответа от машины, спрашиваю снова…';
+      home.replaceChildren();
+      drawn = '';
+      hint.hidden = retry.hidden = apBtn.hidden = true;
+      return;
     }
+    seen = s;
+    // Те же строки не рисуем заново: пропало бы выделение, а ссылка — из-под пальца
+    const rows = JSON.stringify({ ...s, rssi: 0 });
+    if (rows !== drawn) {
+      drawn = rows;
+      own.replaceChildren(...row('Имя', s.apSsid));
+      if (s.apOn) own.append(...row('Адрес', link(s.apIp)), ...row('Подключено устройств', String(s.phones)));
+      apText.textContent = s.apOn
+        ? 'Включается вместе с машиной: к ней можно подключиться напрямую, что бы ни было с домашней сетью. ' + s.apKeep
+        : 'Выключена. ' + AP_BACK;
+      apBtn.textContent = s.apOn ? 'Выключить' : 'Включить';
+      apBtn.hidden = s.apOn && s.apKeep !== '';
+      homeState.textContent = homeText(s);
+      home.replaceChildren(...homeRows(s));
+    }
+    if (s.home === 'online') document.getElementById('signal').textContent = signal(s.rssi) + ', канал ' + s.channel;
+    if (agreed && Date.now() - agreed.at > 5000 && s.home !== 'connecting' && s.home !== 'leaving') {
+      agreed.out.textContent = '';
+      agreed = null;
+    }
+    retry.hidden = !['pause', 'held', 'stopped'].includes(s.home);
+    // Подсказка, а не диагноз: с таким роутером многое работает и так (AUDIT W-18)
+    hint.hidden = !(s.home === 'online' && s.tkip);
+    hint.textContent = 'Роутер в режиме WPA/WPA2. Если из домашней сети машина не открывается, ' +
+                       'выберите в настройках роутера «только WPA2».';
   }
 
-  async function post(fields) {
-    msg.textContent = 'Отправляю…';
-    try {
-      const r = await fetch('/api/wifi', { method: 'POST', body: new URLSearchParams(fields) });
-      const a = await r.json();
-      msg.textContent = a.msg;
-    } catch (e) {
-      msg.textContent = 'Не отправлено: ' + e.message;
-    }
+  /** Состояние меняется само: сеть ищется, находится, пропадает */
+  async function watch() {
+    await load();
+    setTimeout(watch, 2000);
   }
 
+  async function post(fields, out) {
+    if (agreed) agreed.out.textContent = '';
+    agreed = null;
+    out.textContent = 'Отправляю…';
+    try {
+      const a = await ask(8000, { method: 'POST', body: new URLSearchParams(fields) });
+      out.textContent = a.msg;
+      if (a.ok && out !== ownMsg) agreed = { out, at: Date.now() };    // про новый пароль — пусть останется
+    } catch (e) {
+      out.textContent = e.name === 'AbortError' ? 'Машина не ответила: дошло ли, видно по состоянию.' : 'Не отправлено: ' + e.message;
+    }
+    await load();
+    out.scrollIntoView({ block: 'nearest' });       // строки выше могли вырасти и увести ответ за край экрана
+  }
+
+  retry.addEventListener('click', () => post({ action: 'retry' }, homeMsg));
+  apBtn.addEventListener('click', () => {
+    if (!seen.apOn) { post({ action: 'ap_on' }, apMsg); return; }
+    const cut = seen.phones ? ' Устройства на ней отключатся: ' + seen.phones + '.' : '';
+    if (confirm('Выключить точку доступа машины?' + cut + ' ' + AP_BACK)) post({ action: 'ap_off' }, apMsg);
+  });
   document.getElementById('save').addEventListener('submit', (e) => {
     e.preventDefault();
-    post({ action: 'save', ssid: e.target.ssid.value, pass: e.target.pass.value });
+    post({ action: 'save', ssid: e.target.ssid.value, pass: e.target.pass.value }, homeMsg);
   });
   document.getElementById('forget').addEventListener('click', () => {
-    if (confirm('Забыть все сохранённые сети? Машина будет раздавать свою точку доступа.')) post({ action: 'forget' });
+    if (confirm('Забыть все сохранённые сети? Останется только точка доступа машины.')) post({ action: 'forget' }, homeMsg);
   });
   document.getElementById('ap').addEventListener('submit', (e) => {
     e.preventDefault();
-    post({ action: 'ap', pass: e.target.pass.value });
+    post({ action: 'ap', pass: e.target.pass.value }, ownMsg);
   });
 
   // ---- Разрешение запуска (/api/auth) ----
@@ -221,7 +344,7 @@
   document.getElementById('forgetdev').addEventListener('click', () => {
     if (confirm('Забыть все доверенные устройства? На каждом снова понадобится PIN.')) postAuth({ action: 'forget' });
   });
-  load();
+  watch();
   loadAuth();
 </script>
 </body>

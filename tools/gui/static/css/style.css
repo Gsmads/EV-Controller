@@ -85,6 +85,7 @@ a.tab { text-decoration: none; }
 /* Настройки приняты, но не сохранены в EEPROM (AUDIT W-17) */
 .tab.unsaved::after { content: "●"; margin-left: 6px; color: var(--accent-warning); }
 .esp-links { margin-left: 12px; padding-left: 12px; border-left: 1px solid var(--border-emphasis); }
+.esp-links[hidden] { display: none; }   /* .tabs { display: flex } сильнее атрибута hidden */
 
 .status-cluster {
   margin-left: auto; display: flex; align-items: center; gap: 24px;

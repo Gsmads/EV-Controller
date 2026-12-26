@@ -68,6 +68,11 @@ UART_BAUD_DEFAULT = 100000        # cfg_board.h, ADR-0056 (было 250000, ADR-
 # должен уже погаснуть, иначе загрузчик — это полный газ на вывешенном
 # колесе (AUDIT H-1, ADR-0028 §7).
 SERIAL_REOPEN_DELAY_S = 2.0
+
+# Сколько байтов вкладка может не забрать, прежде чем мост её отключит:
+# около 7 с телеметрии. Здоровая вкладка забирает всё сразу, а отключённая
+# подключается заново сама.
+TAB_BUFFER_MAX = 64 * 1024
 FAULT_BENCH = 0x0004              # app_control.h: выходы 595 в режиме стенда
 PROTO_MAX_PAYLOAD = 60
 PROTO_MAX_PACKET = 1 + PROTO_MAX_PAYLOAD + 2      # cmd + payload + CRC = 63
@@ -700,12 +705,9 @@ class EVServer:
             self.telemetry_log = None
 
     async def broadcast_control(self):
-        """Разослать каждой вкладке её состояние управления."""
-        for c in list(self.clients):
-            try:
-                await c.send(json.dumps(self.control_status(c)))
-            except Exception:
-                pass
+        """Разослать каждой вкладке её состояние управления, никого не дожидаясь."""
+        for c in self.clients:
+            websockets.broadcast([c], json.dumps(self.control_status(c)))
 
     async def refuse_not_controller(self, ws, cmd_name: str):
         """Отказ вкладке без управления — в виде NACK с кодом моста."""
@@ -809,15 +811,20 @@ class EVServer:
     # ---- Broadcast ----
 
     async def broadcast(self, msg: dict):
-        """Отправить JSON-сообщение всем подключённым клиентам."""
+        """Отправить JSON-сообщение всем вкладкам, никого не дожидаясь (AUDIT W-24).
+
+        ws.send() ждёт, пока вкладка примет данные, а зависшая вкладка или
+        телефон, вышедший из зоны WiFi, не примут их никогда. Поэтому данные
+        ложатся в буфер каждой вкладки, а отставшую мост отключает сам:
+        библиотека этого не сделает — её ping ждёт места в том же буфере.
+        """
         if not self.clients:
             return
-        data = json.dumps(msg)
-        # Параллельная отправка всем
-        await asyncio.gather(
-            *(ws.send(data) for ws in self.clients),
-            return_exceptions=True
-        )
+        websockets.broadcast(self.clients, json.dumps(msg))
+        for ws in self.clients:
+            if ws.transport.get_write_buffer_size() > TAB_BUFFER_MAX:
+                self.log.warning(f"Client {ws.remote_address} does not read, disconnected")
+                ws.transport.abort()
 
     async def broadcast_status(self, state: str, error: str = None):
         await self.broadcast({
