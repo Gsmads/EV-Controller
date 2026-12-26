@@ -82,6 +82,10 @@ jobs:
         working-directory: esp32/tests
         run: make run
 
+      # Мост на компьютере (AUDIT W-24): pyserial и websockets — заглушки
+      - name: Мост — рассылка вкладкам
+        run: python3 tools/gui/test_server.py
+
       # Первая настоящая сборка под целевой контроллер. До ADR-0025 её не
       # было вовсе: HAL звал функции ядра Arduino, а ядра в CI нет. Теперь
       # прошивка собирается avr-g++ и компонуется — значит проверяются и

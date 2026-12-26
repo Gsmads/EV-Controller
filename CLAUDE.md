@@ -131,6 +131,7 @@ cd firmware && make flash PORT=/dev/ttyUSB0
 ```bash
 cd tools/gui && pip install -r requirements.txt && python server.py
 # http://localhost:8000
+python3 tools/gui/test_server.py     # мост: рассылка вкладкам, без железа и библиотек
 ```
 
 Ядро прошивки ESP32 (ADR-0046):

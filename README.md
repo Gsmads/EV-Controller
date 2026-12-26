@@ -532,14 +532,15 @@ python server.py                    # ищет порт сам; или --port CO
 
 ### Тесты
 
-Нужны `g++`, `make` и Python 3 (сверка с мостом), больше ничего:
+Нужны `g++`, `make` и Python 3, больше ничего:
 
 ```bash
-cd tests && make run           # прошивка Nano: 1584 проверки, ~5 секунд
-cd esp32/tests && make run     # ядро ESP32: 1127 проверок и сверка JSON с мостом
+cd tests && make run                # прошивка Nano: 1584 проверки, ~5 секунд
+cd esp32/tests && make run          # ядро ESP32 и сверка JSON с мостом
+python3 tools/gui/test_server.py    # мост: рассылка вкладкам
 ```
 
-Оба набора и сборки обеих прошивок идут в CI на каждый pull request и
+Все три и сборки обеих прошивок идут в CI на каждый pull request и
 push в `main`.
 
 > **Перед первым включением с моторами** — [docs/HARDWARE_BRINGUP.md](docs/HARDWARE_BRINGUP.md),
