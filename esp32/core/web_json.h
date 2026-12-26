@@ -11,7 +11,8 @@
  *     моста; {"cmd": "takeControl"} — передача управления (ADR-0041).
  *
  * Только у ESP32, у моста их нет: hello и поля разрешения запуска
- * (ADR-0048), свет — {"cmd":"lights",…} и {"type":"lights",…} (ADR-0049).
+ * (ADR-0048), свет — {"cmd":"lights",…} и {"type":"lights",…} (ADR-0049),
+ * {"type":"wifi",…} — ответ /api/wifi (ADR-0058).
  *
  * Совпадение с мостом проверяет check_json_vs_bridge.py: телеметрия —
  * на случайных кадрах против parse_telemetry моста, имена команд — против
@@ -28,6 +29,7 @@
 #include <stdint.h>
 #include <stddef.h>
 #include "app_protocol.h"
+#include "wifi_plan.h"
 #include "lights.h"
 
 /** Что пришло от веба */
@@ -110,6 +112,35 @@ size_t web_json_status(uint8_t connected, const char *port, uint32_t baud,
  * реле битами в этот миг; test — идёт подбор фонаря.
  */
 size_t web_json_lights(const lights_t *l, char *out, size_t cap);
+
+/** Снимок WiFi для страницы /wifi: собирает оболочка (esp32/main/wifi_mgr) */
+typedef struct {
+    uint8_t  state;                        /**< wifi_plan_state_t */
+    uint8_t  cur;                          /**< номер сети в saved: подключены или подключаемся */
+    uint8_t  tkip;                         /**< рассылки роутер шифрует TKIP (режим WPA/WPA2) */
+    uint8_t  channel;                      /**< канал роутера; 0 — не подключены */
+    int8_t   rssi;                         /**< сигнал роутера, дБм; 0 — не подключены */
+    uint16_t lost;                         /**< обрывов с включения */
+    uint8_t  phones;                       /**< устройств на точке доступа машины */
+    uint8_t  saved_n;
+    char     ip[16];                       /**< адрес в домашней сети; пусто — нет */
+    char     ap_ssid[33];
+    char     ap_ip[16];
+    char     saved[WIFI_PLAN_NETS_MAX][33];
+    uint8_t  fail[WIFI_PLAN_NETS_MAX];     /**< wifi_fail_t: почему с сетью не вышло в последний раз */
+    uint8_t  reason[WIFI_PLAN_NETS_MAX];   /**< код драйвера у неудачи; 0 — нет */
+} web_wifi_t;
+
+/**
+ * @brief {"type":"wifi",…} — WiFi машины (ADR-0058)
+ *
+ * home — "none", "connecting", "online", "pause", "held", "leaving",
+ * "stopped" (wifi_plan_state_t); ssid — о какой сети речь; saved — все
+ * сохранённые. why — причина последней неудачи словами, пусто — нет её,
+ * reason — код драйвера. WEB_WIFI_JSON_MAX хватает на самый длинный ответ.
+ */
+#define WEB_WIFI_JSON_MAX 1600
+size_t web_json_wifi(const web_wifi_t *s, char *out, size_t cap);
 
 /** {"type":"token","token":…} — метка доверенного устройства для этой вкладки (ADR-0048) */
 size_t web_json_token(const uint8_t *token, size_t token_len, char *out, size_t cap);

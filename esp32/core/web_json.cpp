@@ -291,6 +291,43 @@ size_t web_json_lights(const lights_t *l, char *out, size_t cap)
     return jw_end(&w);
 }
 
+static const char *const WIFI_STATES[] = { "none", "connecting", "online", "pause", "held", "leaving", "stopped" };
+
+static void jw_text(jw_t *w, const char *key, const char *s)
+{
+    jw_key(w, key);
+    jw_quoted(w, s, strlen(s));
+}
+
+size_t web_json_wifi(const web_wifi_t *s, char *out, size_t cap)
+{
+    jw_t w;
+    uint8_t cur = s->cur < WIFI_PLAN_NETS_MAX ? s->cur : 0;
+    jw_begin(&w, out, cap, "wifi");
+    jw_name(&w, "home", WIFI_STATES, 7, s->state, WIFI_PLAN_NONE);
+    jw_text(&w, "ssid", cur < s->saved_n ? s->saved[cur] : "");
+    jw_text(&w, "ip", s->ip);
+    jw_int(&w, "rssi", s->rssi);
+    jw_int(&w, "channel", s->channel);
+    jw_bool(&w, "tkip", s->tkip);
+    jw_int(&w, "lost", s->lost);
+    jw_text(&w, "apSsid", s->ap_ssid);
+    jw_text(&w, "apIp", s->ap_ip);
+    jw_int(&w, "phones", s->phones);
+    jw_key(&w, "saved");
+    jw_str(&w, "[");
+    for (uint8_t i = 0; i < s->saved_n && i < WIFI_PLAN_NETS_MAX; i++) {
+        jw_str(&w, i ? ",{" : "{");
+        w.fields = 0;
+        jw_text(&w, "ssid", s->saved[i]);
+        jw_text(&w, "why", wifi_fail_text(s->fail[i]));
+        jw_int(&w, "reason", s->reason[i]);
+        jw_str(&w, "}");
+    }
+    jw_str(&w, "]");
+    return jw_end(&w);
+}
+
 size_t web_json_control(uint8_t you, uint8_t held, char *out, size_t cap)
 {
     jw_t w;

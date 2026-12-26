@@ -6,7 +6,7 @@
  * компьютере: страница по HTTP, а данные — WebSocket на порту 8765 того же
  * адреса (js/app.js). Поэтому веб работает с ESP32 без правок.
  *
- * Страница /wifi и /api/wifi — настройки WiFi машины (ADR-0047 E6).
+ * Страница /wifi и /api/wifi — настройки WiFi машины (ADR-0058).
  */
 #pragma once
 #include <stddef.h>

@@ -303,6 +303,56 @@ void test_lights_state(void) {
     ASSERT_EQ(0, web_json_lights(&l, buf, 40), "не влезло — 0, а не обрезанный JSON");
 }
 
+void test_wifi_state(void) {
+    printf("--- test_wifi_state ---\n");
+    web_wifi_t s;
+    memset(&s, 0, sizeof(s));
+    s.state = WIFI_PLAN_ONLINE;
+    strcpy(s.saved[0], "Дача");
+    strcpy(s.saved[1], "Дом \"5\"");
+    s.saved_n = 2;
+    s.cur = 1;
+    s.fail[0] = WIFI_FAIL_PASSWORD; s.reason[0] = 15;
+    strcpy(s.ip, "192.168.31.247");
+    s.rssi = -40; s.channel = 1; s.tkip = 1; s.lost = 2;
+    strcpy(s.ap_ssid, "EV-Car-1A2B");
+    strcpy(s.ap_ip, "192.168.4.1");
+    s.phones = 1;
+    char buf[WEB_WIFI_JSON_MAX];
+    size_t n = web_json_wifi(&s, buf, sizeof(buf));
+    ASSERT_STR("{\"type\":\"wifi\",\"home\":\"online\",\"ssid\":\"Дом \\\"5\\\"\",\"ip\":\"192.168.31.247\","
+               "\"rssi\":-40,\"channel\":1,\"tkip\":true,\"lost\":2,"
+               "\"apSsid\":\"EV-Car-1A2B\",\"apIp\":\"192.168.4.1\",\"phones\":1,"
+               "\"saved\":[{\"ssid\":\"Дача\",\"why\":\"роутер не принял пароль\",\"reason\":15},"
+               "{\"ssid\":\"Дом \\\"5\\\"\",\"why\":\"\",\"reason\":0}]}", buf, "в сети, вторая сохранённая — с причиной");
+    ASSERT_EQ(strlen(buf), n, "длина");
+    ASSERT_EQ(0, web_json_wifi(&s, buf, 60), "не влезло — 0, а не обрезанный JSON");
+
+    memset(&s, 0, sizeof(s));
+    web_json_wifi(&s, buf, sizeof(buf));
+    ASSERT_EQ(1, strstr(buf, "\"home\":\"none\",\"ssid\":\"\"") != 0, "сетей нет");
+    ASSERT_EQ(1, strstr(buf, "\"saved\":[]}") != 0, "и список пуст");
+    s.cur = 200; s.saved_n = 1; strcpy(s.saved[0], "Дом");
+    web_json_wifi(&s, buf, sizeof(buf));
+    ASSERT_EQ(1, strstr(buf, "\"ssid\":\"Дом\"") != 0, "чужой номер не читает мимо списка");
+
+    /* Самое длинное, что бывает: имена по 32 знака, каждый экранируется, у каждой сети — причина */
+    memset(&s, 0, sizeof(s));
+    s.state = WIFI_PLAN_CONNECTING;
+    memset(s.ap_ssid, '"', 32);
+    s.saved_n = WIFI_PLAN_NETS_MAX;
+    size_t longest = 0;
+    for (int f = 0; f <= WIFI_FAIL_SAME_SUBNET; f++) {
+        for (int i = 0; i < WIFI_PLAN_NETS_MAX; i++) { memset(s.saved[i], '"', 32); s.fail[i] = (uint8_t)f; s.reason[i] = 255; }
+        strcpy(s.ip, "192.168.100.100"); strcpy(s.ap_ip, "192.168.100.100");
+        s.rssi = -127; s.channel = 13; s.tkip = 1; s.lost = 65535; s.phones = 10;
+        n = web_json_wifi(&s, buf, sizeof(buf));
+        ASSERT_EQ(1, n > 0, "самый длинный ответ помещается");
+        if (n > longest) longest = n;
+    }
+    printf("  самый длинный ответ — %u байт из %u\n", (unsigned)longest, (unsigned)WEB_WIFI_JSON_MAX);
+}
+
 int main(int argc, char **argv) {
     if (argc > 1 && strcmp(argv[1], "--dump") == 0) return dump();
     printf("=== test_web_json ===\n");
@@ -314,6 +364,7 @@ int main(int argc, char **argv) {
     test_telemetry_steer();
     test_lights_messages();
     test_lights_state();
+    test_wifi_state();
     printf("\n  Results: %d passed, %d failed\n", pass, fail);
     return fail ? 1 : 0;
 }

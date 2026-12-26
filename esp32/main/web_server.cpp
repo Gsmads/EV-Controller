@@ -8,6 +8,7 @@
 #include "ev_bridge.h"
 #include "wifi_mgr.h"
 #include "web_bridge.h"         /* WEB_BRIDGE_JSON_MAX, CTL_MAX_CLIENTS */
+#include "web_json.h"           /* WEB_WIFI_JSON_MAX */
 #include "ota.h"
 
 #include "esp_http_server.h"
@@ -200,7 +201,7 @@ static esp_err_t file_get(httpd_req_t *req)
 }
 
 /* ====================================================================
- *  /api/wifi — страница /wifi (ADR-0047 E6)
+ *  /api/wifi — страница /wifi (ADR-0058)
  * ==================================================================== */
 
 static int hexval(char c)
@@ -272,7 +273,7 @@ static esp_err_t reply(httpd_req_t *req, int ok, const char *msg)
 
 static esp_err_t api_wifi_get(httpd_req_t *req)
 {
-    char buf[512];
+    char buf[WEB_WIFI_JSON_MAX];
     size_t n = wifi_mgr_status_json(buf, sizeof(buf));
     httpd_resp_set_type(req, "application/json");
     httpd_resp_set_hdr(req, "Cache-Control", "no-cache");
@@ -292,7 +293,8 @@ static esp_err_t api_wifi_post(httpd_req_t *req)
     }
     body[got] = 0;
 
-    /* Смена WiFi перезапускает ESP32: на ходу Nano на 2–3 с потеряла бы пульт */
+    /* Новая сеть переводит точку доступа на канал роутера, а новый пароль
+       перезапускает ESP32: на ходу пульт с E-STOP на это время пропал бы */
     if (ev_bridge_moving()) return reply(req, 0, "Машина едет: WiFi меняется только на стоянке");
 
     char action[16], ssid[33], pass[65];
@@ -304,14 +306,16 @@ static esp_err_t api_wifi_post(httpd_req_t *req)
         if (form_get(body, "pass", pass, sizeof(pass)) < 0 || (pass[0] && strlen(pass) < 8))
             return reply(req, 0, "Пароль сети — от 8 до 64 знаков или пусто для открытой сети");
         if (wifi_mgr_save_network(ssid, pass) != ESP_OK) return reply(req, 0, "Не сохранилось");
-        restart_soon();
-        return reply(req, 1, "Сохранено. Машина перезапускается и подключается к сети. "
-                             "Не нашлась — снова раздаст свою точку доступа");
+        return reply(req, 1, "Сохранено, подключаюсь. Точка доступа машины перейдёт на канал роутера: "
+                             "связь с ней может прерваться на несколько секунд");
     }
     if (strcmp(action, "forget") == 0) {
         if (wifi_mgr_forget_all() != ESP_OK) return reply(req, 0, "Не получилось");
-        restart_soon();
-        return reply(req, 1, "Сети забыты. Машина перезапускается и раздаёт свою точку доступа");
+        return reply(req, 1, "Сети забыты. Осталась точка доступа машины");
+    }
+    if (strcmp(action, "retry") == 0) {
+        wifi_mgr_retry();
+        return reply(req, 1, "Ищу домашнюю сеть. Связь с точкой доступа машины может прерваться на несколько секунд");
     }
     if (strcmp(action, "ap") == 0) {
         if (form_get(body, "pass", pass, sizeof(pass)) != 1 || strlen(pass) < 8 || strlen(pass) > 63)
